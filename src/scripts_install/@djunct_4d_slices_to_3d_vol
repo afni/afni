@@ -23,8 +23,11 @@ set this_prog = @djunct_4d_slices_to_3d_vol
 #   + rename to this
 #   + use "-pass" to avoid null arguments
 #
-set rev_dat = "Aug 28, 2018"; set version = "1.3"
+#set rev_dat = "Aug 28, 2018"; set version = "1.3"
 #   + use update xyz -> ijk prog
+#
+set rev_dat = "Nov 29, 2026"; set version = "1.4"
+#   + update to work with RGB format brick/volume
 #
 # ----------------- find AFNI and set viewer ---------------------
 
@@ -337,24 +340,38 @@ foreach jj ( `seq 1 1 $Nff` )
         # "burst" each time series of slices into separate files...
         set nvol   = `3dinfo -nv  "${sin}"`
         set maxind = `3dinfo -nvi "${sin}"`
+        # Preserve stored RGB colors in the copy operations below.
+        set sin_datum = `3dinfo -datum "${sin}[0]"`
 
         if ( $nvol == $Nvfinal ) then 
             foreach idx ( `seq 0 1 $maxind` ) 
                 set idxpad = `printf "%05d" $idx`
-                3dcalc \
-                    -a "${sin}[$idx]"      \
-                    -expr 'a'              \
-                    -prefix ${soutp}_${idxpad}.nii
+                if ( "$sin_datum" == "rgb" ) then
+                    3dbucket                                                \
+                        -prefix ${soutp}_${idxpad}.nii                      \
+                        "${sin}[$idx]"
+                else
+                    3dcalc                                                  \
+                        -a      "${sin}[$idx]"                              \
+                        -expr   'a'                                         \
+                        -prefix ${soutp}_${idxpad}.nii
+                endif
             end
         else if ( $nvol == 1 ) then
             # numbering doesn't really matter here-- just need enough
             # slices made/copied
             foreach idx ( `seq 1 1 $Nvfinal` ) 
                 set idxpad = `printf "%05d" $idx`
-                3dcalc \
-                    -a "${sin}"            \
-                    -expr 'a'              \
-                    -prefix ${soutp}_${idxpad}.nii
+                if ( "$sin_datum" == "rgb" ) then
+                    3dbucket                                                \
+                        -prefix ${soutp}_${idxpad}.nii                      \
+                        "${sin}"
+                else
+                    3dcalc                                                  \
+                        -a      "${sin}"                                    \
+                        -expr   'a'                                         \
+                        -prefix ${soutp}_${idxpad}.nii
+                endif
             end
         else
             echo "** ERROR: The number of volumes is somehow wrong??"
@@ -398,11 +415,15 @@ foreach jj ( `seq 1 1 $Nff` )
                 -prefix $vout                  \
                 -${zpadord[$ii]} $Npad         \
                 "$vin"
+        else if ( "$sin_datum" == "rgb" ) then
+            3dcopy                                                          \
+                "$vin"                                                      \
+                "$vout"
         else
-            3dcalc                             \
-                -a "$vin"                      \
-                -expr 'a'                      \
-                -prefix $vout 
+            3dcalc                                                          \
+                -a      "$vin"                                              \
+                -expr   'a'                                                 \
+                -prefix $vout
         endif
 
         #### do we need to reset origin???
