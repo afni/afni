@@ -1210,6 +1210,7 @@ int main(int argc, char *argv[]) {
    }
 
    if( thr_type == -2 ) { // in case of bisidedness
+      // above logic for defining cim applies here, so just use it
       cim2 = mri_copy(cim);
 
       car2 = mri_data_pointer(cim2);
