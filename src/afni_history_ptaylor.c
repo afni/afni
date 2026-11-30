@@ -104,12 +104,6 @@ afni_history_struct ptaylor_history[] = {
    "Check more failures instead of continuing after them.\n"
 },
 
-{ 5, Nov , 2026 , PT , "afni-general" , MICRO , TYPE_GENERAL,
-   "Add shared guidance for AI coding agents.",
-   "Repository development guidance, in AGENTS.md.\n"
-   "Thanks, pmolfese!\n"
-},
-
 { 5, Nov , 2026 , PT , "apqc_make_tcsh.py" , MINOR , TYPE_BUG_FIX,
    "Fix APQC checks for variance lines, templates and coefficient dsets.",
    "Also apply RAI-to-RAS+ coordinate selection consistently in NiiVue.\n"
@@ -120,27 +114,9 @@ afni_history_struct ptaylor_history[] = {
    "Add the variance-line QC tables and associated viewing information.\n"
 },
 
-{ 3, Nov , 2026 , PT , "afni-general" , MAJOR , TYPE_BUG_FIX,
-   "Fix NIfTI time-axis consistency and failed-write status reporting.",
-   "Keep time axis consistent with sub-bricks; 3dvolreg fails on write\n"
-   "errors.\n"
-   "Thanks, cindykrafft!\n"
-},
-
-{ 3, Nov , 2026 , PT , "3dTstat" , MAJOR , TYPE_BUG_FIX,
-   "Fix several statistical calculations.",
-   "Correct DW denominator, tdiff detrending conventions and nzmean NaNs.\n"
-   "Thanks, cindykrafft!\n"
-},
-
 { 30, Oct , 2026 , PT , "physio_calc.py" , MINOR , TYPE_ENHANCE,
    "Improve peak/trough review, interval statistics and output logs.",
    "Prevent duplicate extrema; report interval median and MAD in plots.\n"
-},
-
-{ 28, Oct , 2026 , PT , "1dplot.py" , MINOR , TYPE_ENHANCE,
-   "Add RSA-specific plots.",
-   "Thanks, pmolfese!\n"
 },
 
 { 28, Oct , 2026 , PT , "afni" , MINOR , TYPE_ENHANCE,
@@ -158,33 +134,9 @@ afni_history_struct ptaylor_history[] = {
    "Addresses a rare, idealized tensor case, with a checking script.\n"
 },
 
-{ 26, Oct , 2026 , PT , "afni-general" , MAJOR , TYPE_BUG_FIX,
-   "Fix statistical edge cases in 3dttest++ and 3dGroupInCorr.",
-   "Paired zskip zeroing, BminusA negation slots and t-to-z saturation.\n"
-   "Thanks, cindykrafft!\n"
-},
-
 { 26, Oct , 2026 , PT , "csfft_OMP.c" , MAJOR , TYPE_BUG_FIX,
    "Enforce independent twiddle storage across FFT cases.",
    "Update the OpenMP FFT implementation and add a checking script.\n"
-},
-
-{ 26, Oct , 2026 , PT , "3dBrickStat" , MAJOR , TYPE_BUG_FIX,
-   "Fix automask scan truncation and absolute-value integer truncation.",
-   "Correct the voxel scan and absolute-value handling.\n"
-   "Thanks, cindykrafft!\n"
-},
-
-{ 26, Oct , 2026 , PT , "3dmaskave" , MINOR , TYPE_BUG_FIX,
-   "Fix one-past-end reads at extreme percentiles.",
-   "Also affects the underlying mri_percents routines.\n"
-   "Thanks, cindykrafft!\n"
-},
-
-{ 26, Oct , 2026 , PT , "afni-general" , MINOR , TYPE_BUG_FIX,
-   "Fix assorted numerical and indexing errors.",
-   "Affects armacor, 3dXClustSim, edt_coerce, 3dpc and 3dDWItoDT.\n"
-   "Thanks, cindykrafft!\n"
 },
 
 { 26, Oct , 2026 , PT , "afni_refacer2" , MINOR , TYPE_ENHANCE,
@@ -208,11 +160,6 @@ afni_history_struct ptaylor_history[] = {
    "Separate slice/volume regressors; add RVTRRF/HRCRF and input checks.\n"
 },
 
-{ 1, Oct , 2026 , PT , "afni-general" , MINOR , TYPE_ENHANCE,
-   "Allow building ptaylor programs without SUMA and X.",
-   "Thanks, octomike!\n"
-},
-
 { 19, Sep , 2026 , PT , "apsearch" , MINOR , TYPE_BUG_FIX,
    "Repair completion-file writing and empty-file updates.",
    "Also update build dependencies and handling of empty argument lists.\n"
@@ -221,11 +168,6 @@ afni_history_struct ptaylor_history[] = {
 { 11, Sep , 2026 , PT , "3dWarpDrive" , MINOR , TYPE_NEW_OPT,
    "Add '-setup_mask' for slicewise erosion/dilation.",
    "Includes a new supporting automask function.\n"
-},
-
-{ 5, Sep , 2026 , PT , "afni-general" , MINOR , TYPE_BUG_FIX,
-   "Fix an incompatible-pointer-types build error.",
-   "Thanks, ghisvail!\n"
 },
 
 { 4, Sep , 2026 , PT , "afni-general" , MINOR , TYPE_ENHANCE,
@@ -254,12 +196,6 @@ afni_history_struct ptaylor_history[] = {
    "Regenerate prog_opts.c with apsearch.\n"
 },
 
-{ 28, Aug , 2026 , PT , "3dReHo" , MAJOR , TYPE_BUG_FIX,
-   "Fix rank tie handling in CalcRanksForReHo.",
-   "Correct rank tie handling in the affected cases.\n"
-   "Thanks, cindykrafft!\n"
-},
-
 { 28, Aug , 2026 , PT , "@chauffeur_afni" , MINOR , TYPE_MODIFY,
    "Enable pbar_thr_alpha by default.",
    "Apply the threshold/alpha representation to saved colorbars by default.\n"
@@ -268,11 +204,6 @@ afni_history_struct ptaylor_history[] = {
 { 28, Aug , 2026 , PT , "afni-general" , MINOR , TYPE_BUG_FIX,
    "Guard against rare divisions by zero in rsfc.c.",
    "Improve numerical handling of the affected RSFC case.\n"
-},
-
-{ 27, Aug , 2026 , PT , "3dReHo" , MAJOR , TYPE_BUG_FIX,
-   "Correct ties at the end of the ranked values.",
-   "Thanks, kevindtran1!\n"
 },
 
 { 27, Aug , 2026 , PT , "afni-general" , MINOR , TYPE_BUG_FIX,
@@ -1082,12 +1013,6 @@ afni_history_struct ptaylor_history[] = {
    "Supporting dataTable-checking functionality.\n"
 },
 
-{ 27, Oct , 2023 , PT , "@chauffeur_afni" , MINOR , TYPE_BUG_FIX,
-   "Fix func_resample flag logic.",
-   "Correct resampling-option handling.\n"
-   "Thanks, kmorwood!\n"
-},
-
 { 2, Oct , 2023 , PT , "meica.py" , MINOR , TYPE_BUG_FIX,
    "Fix mixed space/tab indentation.",
    "Correct an indentation problem in the Python code.\n"
@@ -1357,20 +1282,9 @@ afni_history_struct ptaylor_history[] = {
    "Make these continuous color maps available in SUMA.\n"
 },
 
-{ 21, June , 2022 , PT , "open_apqc.py" , MAJOR , TYPE_NEW_PROG,
-   "Add a program for opening and serving APQC HTML pages.",
-   "Also update APQC HTML JavaScript; developed with T Hanayik.\n"
-   "Thanks, hanayik!\n"
-},
-
 { 21, June , 2022 , PT , "afni-general" , MICRO , TYPE_BUG_FIX,
    "Update a CI dependency URL from git+git to git+https.",
    "Address a new CircleCI installation error.\n"
-},
-
-{ 5, Apr , 2022 , PT , "afni-general" , MINOR , TYPE_ENHANCE,
-   "Add support for reading out an atlas label table.",
-   "Thanks, schoffelen!\n"
 },
 
 { 20, Mar , 2022 , PT , "lib_format_cmd_str.py" , MINOR , TYPE_ENHANCE,
@@ -1542,11 +1456,6 @@ afni_history_struct ptaylor_history[] = {
    "Support readable command presentation and later shared formatting use.\n"
 },
 
-{ 11, Jan , 2022 , PT , "3dDiff" , MAJOR , TYPE_NEW_PROG,
-   "Add 3dDiff.",
-   "Thanks, jbteves!\n"
-},
-
 { 27, Dec , 2021 , PT , "afni-general" , MICRO , TYPE_MODIFY,
    "Display help on stdout for additional older programs.",
    "Use printf instead of fprintf(stderr); includes balloon.\n"
@@ -1600,24 +1509,9 @@ afni_history_struct ptaylor_history[] = {
    "additions.\n"
 },
 
-{ 21, June , 2021 , PT , "SurfLayers" , MAJOR , TYPE_NEW_PROG,
-   "Add SurfLayers and quickspecSL.",
-   "Thanks, samtorrisi!\n"
-},
-
-{ 26, Feb , 2021 , PT , "3dMEPFM" , MINOR , TYPE_MODIFY,
-   "Load genlasso only when rho differs from zero.",
-   "Thanks, eurunuela!\n"
-},
-
 { 22, Feb , 2021 , PT , "SUMA" , MINOR , TYPE_BUG_FIX,
    "Fix two comparisons that should have been assignments.",
    "Address clang warnings about unused equality comparisons.\n"
-},
-
-{ 20, Feb , 2021 , PT , "3dMEPFM" , MINOR , TYPE_ENHANCE,
-   "Add an integration operator.",
-   "Thanks, eurunuela!\n"
 },
 
 { 1, Feb , 2021 , PT , "3dedge3" , MINOR , TYPE_NEW_OPT,
@@ -2090,11 +1984,6 @@ afni_history_struct ptaylor_history[] = {
    "Demo authors: RC Reynolds, SJ Gotts, AW Gilmore, DR Glen, PA Taylor.\n"
 },
 
-{ 18, June , 2021 , PT , "@Install_SURFLAYERS_DEMO1" , MINOR , TYPE_GENERAL,
-   "Created by Sam Torrisi.  Help added, temp placeholder data now in place.",
-   "Will add full demo data soon...\n"
-},
-
 { 15, June , 2021 , PT , "@radial_correlate" , MINOR , TYPE_BUG_FIX,
    "Minor bug fix (never hit?), and avoid single line 'if' conds.",
    "Latter to avoid badness in some (older?) tcsh versions.\n"
@@ -2205,11 +2094,6 @@ afni_history_struct ptaylor_history[] = {
    "To avoid badness in some (older?) tcsh versions.\n"
 },
 
-{ 15, June , 2021 , PT , "@AddEdge" , MINOR , TYPE_GENERAL,
-   "Avoid single line 'if' conds.",
-   "To avoid badness in some (older?) tcsh versions.\n"
-},
-
 { 15, June , 2021 , PT , "@ExamineGenFeatDists" , MINOR , TYPE_GENERAL,
    "Avoid single line 'if' conds.",
    "To avoid badness in some (older?) tcsh versions.\n"
@@ -2226,16 +2110,6 @@ afni_history_struct ptaylor_history[] = {
 },
 
 { 15, June , 2021 , PT , "@MakeLabelTable" , MINOR , TYPE_GENERAL,
-   "Avoid single line 'if' conds.",
-   "To avoid badness in some (older?) tcsh versions.\n"
-},
-
-{ 15, June , 2021 , PT , "@SUMA_Make_Spec_FS" , MINOR , TYPE_GENERAL,
-   "Avoid single line 'if' conds.",
-   "To avoid badness in some (older?) tcsh versions.\n"
-},
-
-{ 15, June , 2021 , PT , "@SUMA_Make_Spec_SF" , MINOR , TYPE_GENERAL,
    "Avoid single line 'if' conds.",
    "To avoid badness in some (older?) tcsh versions.\n"
 },
@@ -2275,22 +2149,12 @@ afni_history_struct ptaylor_history[] = {
    "To avoid badness in some (older?) tcsh versions.\n"
 },
 
-{ 15, June , 2021 , PT , "@fix_FSsphere" , MINOR , TYPE_GENERAL,
-   "Avoid single line 'if' conds.",
-   "To avoid badness in some (older?) tcsh versions.\n"
-},
-
 { 15, June , 2021 , PT , "@move.to.series.dirs" , MINOR , TYPE_GENERAL,
    "Avoid single line 'if' conds.",
    "To avoid badness in some (older?) tcsh versions.\n"
 },
 
 { 15, June , 2021 , PT , "@snapshot_volreg" , MINOR , TYPE_GENERAL,
-   "Avoid single line 'if' conds.",
-   "To avoid badness in some (older?) tcsh versions.\n"
-},
-
-{ 15, June , 2021 , PT , "@update.afni.binaries" , MINOR , TYPE_GENERAL,
    "Avoid single line 'if' conds.",
    "To avoid badness in some (older?) tcsh versions.\n"
 },
@@ -3986,11 +3850,6 @@ afni_history_struct ptaylor_history[] = {
    "Maybe slightly prettier/more unifized output.\n"
 },
 
-{ 21, Feb , 2019 , PT , "3dMEPFM" , MAJOR , TYPE_NEW_PROG,
-   "Add multiecho sparse paradigm-free mapping/deconvolution.",
-   "R program contributed by C Caballero Gaudes for multiecho FMRI data.\n"
-},
-
 { 19, Feb , 2019 , PT , "apqc_make_html.py" , SUPERDUPER , TYPE_GENERAL,
    "Much functionality changed/improved (hopefully).",
    "More output, better formats, help and HTML framework.\n"
@@ -5309,7 +5168,6 @@ afni_history_struct ptaylor_history[] = {
    "Need parentheses around a couple entries.\n"
 },
 
-
 { 29, Apr , 2014 , PT , "3dROIMaker" , MINOR , TYPE_NEW_OPT,
    "Freedom in neighbor defs; also can keep just N peak values per ROI.",
    "User can specify face, edge or vertex ngbs. Also, search for N max vals.\n"
@@ -5553,6 +5411,5 @@ afni_history_struct ptaylor_history[] = {
    "with the 2^(ROI number) labelling system within subbrick outputs.\n"
  },
 
- 
  { 99,99,99, NULL,NULL, 99,99, NULL,NULL}  /** the end (do not delete) **/
 } ;
