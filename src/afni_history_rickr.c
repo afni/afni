@@ -53,6 +53,11 @@
 
 afni_history_struct rickr_history[] = {
 
+ { 30, Nov, 2026, RCR, "afni_history", MINOR, TYPE_ENHANCE,
+   "add history setup for P Molfese and Other Coders",
+   NULL
+ } ,
+
  { 27, Nov, 2026, RCR, "timing_tool.py", MINOR, TYPE_BUG_FIX,
    "minor cleanups and length verification",
    NULL
