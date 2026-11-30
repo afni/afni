@@ -53,6 +53,7 @@
 #define JKR "JK Rajendra"    /* AKA discoraj */
 #define PDL "PD Lauren"      /* AKA Peter */
 #define PJM "PJ Molfese"     /* AKA Pete */
+#define OC  "Other Coders"   /* AKA Coders without a history file */
 
 /* importance levels */
 #define MIN_PROG_LEVEL  1  /* min in list */
@@ -109,6 +110,7 @@ extern afni_history_struct ziad_history[];
 extern afni_history_struct discoraj_history[];
 extern afni_history_struct laurenpd_history[];
 extern afni_history_struct pmolfese_history[];
+extern afni_history_struct others_history[];
 
 
 /*----------------------------------------------------------------------*/
