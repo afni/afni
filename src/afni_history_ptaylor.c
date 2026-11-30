@@ -69,6 +69,21 @@
 afni_history_struct ptaylor_history[] = {
 /*=====BELOW THIS LINE=====*/
 
+{ 30, Nov , 2026 , PT , "afni" , MINOR , TYPE_ENHANCE,
+   "Enable more RGB-type handling in the GUI.",
+   "Specific updates relate to clusterizing and thresholding RGB data.\n"
+},
+
+{ 30, Nov , 2026 , PT , "@chauffeur_afni" , MINOR , TYPE_ENHANCE,
+   "Enable more RGB-type handling in snapshotting.",
+   "Specific updates relate to clusterizing and thresholding RGB data.\n"
+},
+
+{ 30, Nov , 2026 , PT , "3dClusterize" , MINOR , TYPE_ENHANCE,
+   "Enable more RGB-type handling.",
+   "Specific updates relate to clusterizing and thresholding RGB data.\n"
+},
+
 { 23, Nov , 2026 , PT , "physio_calc.py" , MINOR , TYPE_NEW_OPT,
    "Add '-do_scale_regress' to center and scale output regressors.",
    "On by default, to improve numerical stability; save scaling in review.\n"
