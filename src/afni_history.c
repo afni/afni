@@ -31,9 +31,10 @@ static char g_history[] =
   "1.12 28 Jul 2020 [rickr] : added laurenpd: PDL\n"
   "1.13 25 Aug 2020 [rickr] : added TYPE_REMOVE, TYPE_REINSTATE\n"
   "1.14  2 Sep 2020 [rickr] : added -show_type, -show_type_names\n"
+  "1.15 30 Nov 2026 [rickr] : added pmolfese: PJM, added other coders: OC\n"
 };
 
-static char g_version[] = "afni_history version 1.14, 2 Sep 2020";
+static char g_version[] = "afni_history version 1.15, 30 Nov 2026";
 
 static char * g_author_list[] = {
     "rwcox",    "RWC",  RWC,
@@ -45,7 +46,9 @@ static char * g_author_list[] = {
     "bpittman", "BGP",  BGP,
     "ptaylor",  "PT" ,  PT,
     "discoraj", "JKR",  JKR,
-    "laurenpd", "PDL",  PDL
+    "laurenpd", "PDL",  PDL,
+    "pmolfese", "PJM",  PJM,
+    "others",   "OC",   OC
 };
 
 /* ======================================================================= */
@@ -328,6 +331,19 @@ char * convert_author(char * name)
     if( !strcmp(name, "laurenpd") ) return PDL;
     if( !strcmp(name, "Peter") )    return PDL;
     if( !strcmp(name, "peter") )    return PDL;
+
+    if( !strcmp(name, "PJM") )      return PJM;
+    if( !strcmp(name, "pmolfese") ) return PJM;
+    if( !strcmp(name, "Pete") )     return PJM;
+    if( !strcmp(name, "pete") )     return PJM;
+    if( !strcmp(name, "PeteM") )    return PJM;
+    if( !strcmp(name, "petem") )    return PJM;
+
+    if( !strcmp(name, "OC") )       return OC;
+    if( !strcmp(name, "Others") )   return OC;
+    if( !strcmp(name, "others") )   return OC;
+    if( !strcmp(name, "OtherCoders") ) return OC;
+    if( !strcmp(name, "othercoders") ) return OC;
 
     return name;   /* give up and stick with what we have */
 }
@@ -1669,6 +1685,8 @@ int init_histlist( global_data * gd )
     plist[c].hlist = discoraj_history;  plist[c++].author = JKR;
     plist[c].hlist = gangc_history;     plist[c++].author = GC;
     plist[c].hlist = laurenpd_history;  plist[c++].author = PDL;
+    plist[c].hlist = others_history;    plist[c++].author = OC;
+    plist[c].hlist = pmolfese_history;  plist[c++].author = PJM;
     plist[c].hlist = ptaylor_history;   plist[c++].author = PT;
     plist[c].hlist = rickr_history;     plist[c++].author = RCR;
     plist[c].hlist = rwcox_history;     plist[c++].author = RWC;
