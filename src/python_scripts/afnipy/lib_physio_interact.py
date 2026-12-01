@@ -88,7 +88,7 @@ are just made up of 1D arrays of peak and trough locations.
 
 Key+mouse bindings being used:
 
-  '5' : refresh interval bands, outlier regions and extrema outlines
+  '5' : interpolate green regions, refresh vertices, refresh ival bands
 
   '4' : delete the vertex (peak or trough) nearest to mouse point
 
@@ -103,7 +103,7 @@ Key+mouse bindings being used:
 
   Shift+left-click and drag : mark a green interval in this panel
 
-  Ctrl+z : undo the last green interval in this panel
+  Ctrl+z : undo the last unsaved green interval in this panel
 
 NB: when deleting a vertex, the mouse must be hovering close to the
 desired location (within eps_del).  Similarly, when adding a vertex,
@@ -179,6 +179,7 @@ There will always be at least one vertex left (which is, in fact, a
         self.refresh_bands = None
         self.band_geometry = {'p': None, 't': None}
         self.user_rect_list = []    # completed green interval selections
+        self.saved_user_rect_intervals = []  # fitted coverage cannot be undone
         self.user_rect = None        # green rectangle currently being dragged
         self.user_rect_start = None  # starting x coordinate of Shift+drag
 
@@ -399,6 +400,88 @@ There will always be at least one vertex left (which is, in fact, a
         else:
             self.user_rect.set_xy(xy)
 
+    def set_user_rect_list(self, intervals, saved_intervals=None):
+        """Replace completed green rectangles with the supplied intervals.
+
+        Parameters
+        ----------
+        intervals : array-like
+            Validated (left, right) time bounds for this panel.  These
+            can be merged intervals or previously saved selections.
+        saved_intervals : array-like or None
+            Successfully fitted bounds clipped to this panel.  Their
+            coverage survives Ctrl+z, including a failed merged refit.
+            None retains the current saved bounds.
+
+        Returns
+        -------
+        is_fail : int
+            0 for success.  Heights are set by draw_user_rect_list().
+            Merged rectangles keep the order of their most recent member,
+            so Ctrl+z continues to remove the latest selection first.
+
+        """
+        if saved_intervals is not None:
+            self.saved_user_rect_intervals = list(saved_intervals)
+        bounds = list(intervals)
+        for left, right in self.saved_user_rect_intervals:
+            if not any(lo <= left and right <= hi for lo, hi in bounds):
+                bounds.append((left, right))
+        old_bounds = [rect.get_xy()[[0, 2], 0] for rect in self.user_rect_list]
+        order = []
+        for left, right in bounds:
+            matches = [ii for ii, (lo, hi) in enumerate(old_bounds)
+                       if right >= lo and left <= hi]
+            order.append(max(matches) if matches else -1)
+        for user_rect in self.user_rect_list:
+            user_rect.remove()
+        self.user_rect_list = []
+        for ii in np.argsort(order, kind='mergesort'):
+            left, right = bounds[ii]
+            xy = [(left, 0), (left, 1), (right, 1), (right, 0)]
+            user_rect = Polygon(xy, facecolor='lightgreen',
+                                edgecolor='none', alpha=0.4,
+                                zorder=0.75, animated=True)
+            self.ax.add_patch(user_rect)
+            self.user_rect_list.append(user_rect)
+        return 0
+
+    def set_extrema_xy(self, lab, coords):
+        """Replace real extrema while preserving the polygon anchor.
+
+        Parameters
+        ----------
+        lab : str
+            'p' for peaks or 't' for troughs.
+        coords : np.ndarray
+            Array with shape (N, 2), containing sample times and values
+            owned by this panel.  The anchor and closure are not included.
+
+        Returns
+        -------
+        is_fail : int
+            0 for success, nonzero for an invalid label.  A missing trough
+            polygon is created when respiratory interpolation adds minima.
+
+        """
+        if lab not in ('p', 't'):
+            return 1
+        anchor = self.poly['p'].get_xy()[0]
+        if self.poly[lab] is None:
+            poly = Polygon([anchor], color=(0, 0, 0, 0),
+                           label=lab, animated=True)
+            self.ax.add_patch(poly)
+            self.poly[lab] = poly
+            style = dict_plotP if lab == 'p' else dict_plotT
+            self.line[lab] = Line2D([], [], **style)
+            self.ax.add_line(self.line[lab])
+            self.line[lab].set_visible(self.vert_on)
+            self.tid = poly.add_callback(self.poly_changedT)
+        self.poly[lab].set_xy(np.vstack((anchor, coords)))
+        xy = self.poly[lab].get_xy()
+        self.line[lab].set_data(xy[:, 0], xy[:, 1])
+        return 0
+
     def redraw(self):
         """Refresh this panel after an edit or interval selection.
 
@@ -539,10 +622,13 @@ There will always be at least one vertex left (which is, in fact, a
         if self.user_rect_start is not None:
             self.update_user_rect(event)
             xy = self.user_rect.get_xy()
-            if xy[0, 0] != xy[2, 0]:
+            left, right = xy[0, 0], xy[2, 0]
+            saved = any(lo <= left and right <= hi
+                        for lo, hi in self.saved_user_rect_intervals)
+            if left != right and not saved:
                 self.user_rect_list.append(self.user_rect)
             else:
-                self.user_rect.remove()  # ignore a click without a drag
+                self.user_rect.remove()  # ignore empty or already saved coverage
             self.user_rect = None
             self.user_rect_start = None
             self.redraw()
@@ -564,12 +650,22 @@ There will always be at least one vertex left (which is, in fact, a
             return
 
         if event.key == 'ctrl+z':
-            if self.user_rect_list:
-                self.user_rect_list.pop().remove()
-                self.redraw()
+            for ii in range(len(self.user_rect_list)-1, -1, -1):
+                left, right = self.user_rect_list[ii].get_xy()[[0, 2], 0]
+                if any(lo <= left and right <= hi
+                       for lo, hi in self.saved_user_rect_intervals):
+                    continue
+                self.user_rect_list.pop(ii).remove()
+                bounds = [rect.get_xy()[[0, 2], 0] for rect in self.user_rect_list]
+                is_fail = self.set_user_rect_list(bounds)
+                if not is_fail:
+                    self.redraw()
+                break
 
         elif event.key == '5' and self.refresh_bands is not None:
-            self.refresh_bands()
+            is_fail = self.refresh_bands()
+            if is_fail:
+                return
 
         elif event.key == '4':
             # delete either 'p' or 't' element

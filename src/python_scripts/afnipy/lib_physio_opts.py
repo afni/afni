@@ -578,6 +578,16 @@ QC coloration in plots ~1~
     gray background      : not a QC issue at all, but just highlights
                            regions of physio data/plot that are outside of
                            where the EPI dataset occurs
+
+    green background     : this is one the user draws, by holding down the
+                           Shift key, and the left-clicking and dragging. 
+                           The interval covered will be highlighted in
+                           green. This marks a region where the signal is
+                           not to be trusted, and it will be redrawn with
+                           a simple sinusoid of reasonable period (based on
+                           surrounding data), and peaks+troughs added within
+                           it. This is a way for the user to deal with 
+                           artifactual/bad data. 
   
   In the interactive mode, when the user hits the '5' key, all of the above
   QC properties are recalculated and updated in the plot.

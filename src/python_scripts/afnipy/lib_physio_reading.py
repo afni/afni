@@ -57,22 +57,25 @@ times can be useful in those calculations.
         self.fname      = fname               # str, fname, just for info
 
         self.ts_orig    = np.array(ts_orig)   # arr, original time series
+        self.ts_orig_ref = np.zeros(0, dtype=float) # pre-interpolation samples
+        self.user_rect_intervals = []         # green time intervals for QC
+        self.saved_user_rect_intervals = []   # successfully interpolated intervals
         self.samp_freq  = float(samp_freq)    # float, sampling freq (in Hz)
-        self.start_time = start_time         # float, time offset (<=0, in s)
-                                             # from start of MRI
-        self.min_bps    = min_bps            # float, min beats/breaths per sec
-        self.max_bps    = max_bps            # float, max beats/breaths per sec
+        self.start_time = start_time          # float, time offset (<=0, in s)
+                                              # from start of MRI
+        self.min_bps    = min_bps             # float, min beats/breaths per sec
+        self.max_bps    = max_bps             # float, max beats/breaths per sec
         self.ts_unfilt  = np.array(ts_unfilt) # arr, store raw ts
         self.ts_orig_bp = np.zeros(0, dtype=float) # arr, orig ts post-bandpass
-        self.bp_idx_freq_mode = 0.           # flt, peak freq idx in bandpass
-        self.bp_sig_fac = bp_sig_fac         # float, scale sigma in bandpass
+        self.bp_idx_freq_mode = 0.            # flt, peak freq idx in bandpass
+        self.bp_sig_fac = bp_sig_fac          # float, scale sigma in bandpass
 
-        self.duration_vol = duration_vol     # float, length of MRI in sec
-        self.vol_tr       = vol_tr           # float, MRI TR in sec
+        self.duration_vol = duration_vol      # float, length of MRI in sec
+        self.vol_tr       = vol_tr            # float, MRI TR in sec
 
         # plotting specific
-        self.img_idx   = 0                   # int, for naming QC plots
-        self.img_dot_freq = img_dot_freq     # flt, pt density in plts
+        self.img_idx   = 0                    # int, for naming QC plots
+        self.img_dot_freq = img_dot_freq      # flt, pt density in plts
 
         # array selectors, for slicewise regressors.  Basically, these 
         # contain a tuple for each slice:  label, list_of_ind

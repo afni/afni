@@ -6,6 +6,7 @@ import json
 from   afnipy  import lib_physio_defs    as DEF
 from   afnipy  import lib_physio_util    as lpu
 from   afnipy  import lib_physio_outliers as lpout
+from   afnipy  import lib_physio_interp   as lpinterp
 from   afnipy  import lib_format_cmd_str as lfcs
 from   afnipy  import afni_base          as ab
 
@@ -261,6 +262,23 @@ opts and info stored there.
     D['bad remove frac']  = "{:.6f}".format(pcobj.bad_nrem[label]/nts)
     D['bad fix num']      = "{:d}".format(pcobj.bad_nfix[label])
     D['bad fix frac']     = "{:.6f}".format(pcobj.bad_nfix[label]/nts)
+
+    D[list(D.keys())[-1]] += '\n'  # insert space, attached to last value
+
+    # Count saved fits only; pending green boxes have not changed the data.
+    intervals = getattr(tsobj, 'saved_user_rect_intervals', [])
+    troughs = tsobj.troughs if label == 'resp' else []
+    is_fail, region_num, region_time, peak_num, trough_num = \
+        lpinterp.interp_review_stats(tsobj.tvalues, intervals, tsobj.peaks,
+                                    troughs, tsobj.duration_vol)
+    if is_fail:
+        ab.WP('could not summarize saved interpolation regions')
+    D['interp region num'] = 'NA' if is_fail else str(region_num)
+    D['interp region time (dset span)'] = \
+        'NA' if is_fail else '{:.6f}'.format(region_time)
+    D['interp peak num'] = 'NA' if is_fail else str(peak_num)
+    if label == 'resp':
+        D['interp trough num'] = 'NA' if is_fail else str(trough_num)
 
     D[list(D.keys())[-1]] += '\n'  # insert space, attached to last value
 
