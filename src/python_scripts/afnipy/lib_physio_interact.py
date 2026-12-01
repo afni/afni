@@ -311,6 +311,16 @@ There will always be at least one vertex left (which is, in fact, a
             self.ax.draw_artist(self.poly['t'])
             self.ax.draw_artist(self.line['t'])
 
+        # Restore the frame above the interval bands (otherwise the upper
+        # boundary of the panel is obscured in interactive mode) 
+        for spine in self.ax.spines.values():
+            # Drag updates restore only ax.bbox.  Clip the repaint there,
+            # so antialiasing outside it does not build up on repeated draws.
+            clip_box = spine.get_clip_box()
+            spine.set_clip_box(self.ax.bbox)
+            self.ax.draw_artist(spine)
+            spine.set_clip_box(clip_box)
+
     def poly_changedP(self, poly):
         """This method is called whenever the peak-related pathpatch object is
         called."""
