@@ -81,6 +81,8 @@ TEXT_interact_key_mouse = '''Key+mouse bindings being used:
             1  : toggle vertex visibility+editability on and off
    Left-click  : select closest vertex, which can then be dragged along
                 the reference line.
+   Shift+left-click and drag : mark a green interval in this panel
+       Ctrl+z  : undo the last green interval in this panel
 
    Some additional Matplotlib keyboard shortcuts:
             f  : toggle fullscreen view of panel

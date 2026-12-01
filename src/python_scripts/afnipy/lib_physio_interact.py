@@ -101,6 +101,10 @@ Key+mouse bindings being used:
   Left-click : select closest vertex, which can then be dragged along
         the reference line.
 
+  Shift+left-click and drag : mark a green interval in this panel
+
+  Ctrl+z : undo the last green interval in this panel
+
 NB: when deleting a vertex, the mouse must be hovering close to the
 desired location (within eps_del).  Similarly, when adding a vertex,
 the mouse must be close to the reference line (within eps_ref).  When
@@ -145,6 +149,8 @@ There will always be at least one vertex left (which is, in fact, a
 
         self.ax      = None         # subplot axis obj, contains most stuff
         self.refline = None         # reference line, Line2D obj
+        self.orig_line = None       # original samples, visual reference only
+        self.plot_lines = []        # original, guide and current lines
 
         # two main ojs: vertex locations
         self.poly = {               # dict of Polygon objs
@@ -171,6 +177,10 @@ There will always be at least one vertex left (which is, in fact, a
         self.highlights = {'p': [], 't': []}  # animated outlier regions
         self.nonalt_pts = {'p': None, 't': None}  # larger colored triangles
         self.refresh_bands = None
+        self.band_geometry = {'p': None, 't': None}
+        self.user_rect_list = []    # completed green interval selections
+        self.user_rect = None        # green rectangle currently being dragged
+        self.user_rect_start = None  # starting x coordinate of Shift+drag
 
         # ----- check input(s) and parse
 
@@ -209,6 +219,17 @@ There will always be at least one vertex left (which is, in fact, a
         # a main obj: the reference line, to constrain locations of verts.
         ii = self.find_line_refline()
         self.refline = ax.lines[ii]
+
+        # Keep independent original samples; only refline constrains vertices.
+        self.orig_line = Line2D([], [])
+        self.orig_line.update_from(self.refline)
+        self.orig_line.set_data(copy.deepcopy(self.refline.get_data()))
+        self.orig_line.set(color='0.8', label='_nolegend_')
+        self.plot_lines = [self.orig_line] + list(ax.lines)
+        self.ax.add_line(self.orig_line)
+        # Draw lines after the yellow and green regions during blitting.
+        for line in self.plot_lines:
+            line.set_animated(True)
 
         # ----- setup [0]th polygon obj (-> peaks); is req and defines canvas
         ii = self.find_patch_poly('p')
@@ -295,13 +316,16 @@ There will always be at least one vertex left (which is, in fact, a
         # updated
 
     def draw_animated(self):
-        """Draw highlights, bands and markers over the static background."""
+        """Draw regions, bands, lines and markers over the static background."""
         for lab in ('p', 't'):
             for rect in self.highlights[lab]:
                 self.ax.draw_artist(rect)
+        self.draw_user_rect_list()
         for lab in ('p', 't'):
             for rect in self.bands[lab]:
                 self.ax.draw_artist(rect)
+        for line in self.plot_lines:
+            self.ax.draw_artist(line)
         for lab in ('p', 't'):
             if self.nonalt_pts[lab] is not None:
                 self.ax.draw_artist(self.nonalt_pts[lab])
@@ -320,6 +344,75 @@ There will always be at least one vertex left (which is, in fact, a
             spine.set_clip_box(self.ax.bbox)
             self.ax.draw_artist(spine)
             spine.set_clip_box(clip_box)
+
+    def draw_user_rect_list(self):
+        """Draw completed and current green selections below the plot lines.
+
+        Each rectangle spans the visible y range between the interval
+        colorboxes, when present.  Recompute these bounds on every draw
+        so selections follow zooming and changes to the panel limits.
+        Stored x coordinates remain unchanged by these redraws.
+
+        """
+        bottom, top = sorted(self.ax.get_ylim())
+        if self.band_geometry['p'] is not None:
+            top = np.clip(self.band_geometry['p'][0], bottom, top)
+        if self.band_geometry['t'] is not None:
+            bottom = np.clip(sum(self.band_geometry['t']), bottom, top)
+        user_rect_list = self.user_rect_list[:]
+        if self.user_rect is not None:
+            user_rect_list.append(self.user_rect)
+        for user_rect in user_rect_list:
+            xy = user_rect.get_xy()
+            left, right = xy[0, 0], xy[2, 0]
+            user_rect.set_xy([(left, bottom), (left, top),
+                         (right, top), (right, bottom)])
+            self.ax.draw_artist(user_rect)
+
+    def update_user_rect(self, event):
+        """Update the draft green rectangle from a mouse position.
+
+        Parameters
+        ----------
+        event : matplotlib.backend_bases.MouseEvent
+            Current motion or release event during a Shift+left drag.
+            Positions outside this panel are transformed to its data
+            coordinates and clipped to its x limits.  The fixed endpoint
+            is user_rect_start.  No samples or extrema are changed.
+
+        """
+        if event.x is None or event.y is None:
+            return
+        if event.inaxes == self.ax:
+            xstop = event.xdata
+        else:
+            xstop = self.ax.transData.inverted().transform(
+                (event.x, event.y))[0]
+        left, right = sorted(np.clip([self.user_rect_start, xstop],
+                                     *sorted(self.ax.get_xlim())))
+        xy = [(left, 0), (left, 1), (right, 1), (right, 0)]
+        if self.user_rect is None:
+            self.user_rect = Polygon(xy, facecolor='lightgreen',
+                                    edgecolor='none', alpha=0.4,
+                                    zorder=0.75, animated=True)
+            self.ax.add_patch(self.user_rect)
+        else:
+            self.user_rect.set_xy(xy)
+
+    def redraw(self):
+        """Refresh this panel after an edit or interval selection.
+
+        Restore its cached background and repaint the interactive layers
+        when blitting is supported.  Otherwise request a full draw, which
+        also rebuilds the background if one has not yet been captured.
+
+        """
+        if not self.canvas.supports_blit or not hasattr(self, 'background'):
+            self.canvas.draw_idle()
+            return
+        self.canvas.restore_region(self.background)
+        self.draw_animated()
+        self.canvas.blit(self.ax.bbox)
 
     def poly_changedP(self, poly):
         """This method is called whenever the peak-related pathpatch object is
@@ -409,8 +502,6 @@ There will always be at least one vertex left (which is, in fact, a
     def on_button_press(self, event):
         """Callback for mouse button presses."""
 
-        if not self.vert_on :
-            return
         if event.inaxes is None :
             return
         # each subplot/axis now only pays attention to clicks within itself
@@ -428,14 +519,35 @@ There will always be at least one vertex left (which is, in fact, a
         if self.ax.get_navigate_mode() != None :
             return
 
+        # Shift+drag selects an interval instead of moving an extremum.
+        if event.key and 'shift' in event.key.split('+'):
+            self.act_lab, self.act_ind = None, None
+            self.user_rect_start = event.xdata
+            self.update_user_rect(event)
+            self.redraw()
+            return
+        if not self.vert_on :
+            return
+
         # ... otherwise, update info on label+index that has been selected
         self.act_lab, self.act_ind = self.get_ind_under_point(event)
 
     def on_button_release(self, event):
         """Callback for mouse button releases."""
-        if not self.vert_on:
-            return
         if event.button != 1:
+            return
+        if self.user_rect_start is not None:
+            self.update_user_rect(event)
+            xy = self.user_rect.get_xy()
+            if xy[0, 0] != xy[2, 0]:
+                self.user_rect_list.append(self.user_rect)
+            else:
+                self.user_rect.remove()  # ignore a click without a drag
+            self.user_rect = None
+            self.user_rect_start = None
+            self.redraw()
+            return
+        if not self.vert_on:
             return
         self.act_lab, self.act_ind = None, None
 
@@ -451,7 +563,12 @@ There will always be at least one vertex left (which is, in fact, a
         if event.inaxes != self.ax.axes :
             return
 
-        if event.key == '5' and self.refresh_bands is not None:
+        if event.key == 'ctrl+z':
+            if self.user_rect_list:
+                self.user_rect_list.pop().remove()
+                self.redraw()
+
+        elif event.key == '5' and self.refresh_bands is not None:
             self.refresh_bands()
 
         elif event.key == '4':
@@ -565,6 +682,10 @@ There will always be at least one vertex left (which is, in fact, a
 
     def on_mouse_move(self, event):
         """Callback for mouse movements."""
+        if self.user_rect_start is not None:
+            self.update_user_rect(event)
+            self.redraw()
+            return
         if not self.vert_on:
             return
         if self.act_ind is None:
@@ -599,9 +720,7 @@ There will always be at least one vertex left (which is, in fact, a
         self.line[self.act_lab].set_data(zip(*self.poly[self.act_lab].xy))
 
         # updates in image (keep drawing both p and t each time)
-        self.canvas.restore_region(self.background)
-        self.draw_animated()
-        self.canvas.blit(self.ax.bbox)
+        self.redraw()
 
 
 if __name__ == '__main__':
