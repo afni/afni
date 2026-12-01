@@ -125,7 +125,7 @@ examples: ~1~
 
       Partition the stimulus timing file 'response_times.1D' into
       multiple timing files based on the labels in a partition file,
-      partitions.1D.  If partitions.txt contains (0, correct, incorrect),
+      partitions.txt.  If partitions.txt contains (0, correct, incorrect),
       there will be 2 output timing files, new_times_correct.1D and
       new_times_incorrect.1D.
       Times where the partition label is '0' will be skipped.
@@ -1260,7 +1260,7 @@ action options (apply to multi timing elements, only): ~1~
 
            part         : partition the first class of events according to the
                           predecessor classes - the output is a list of class
-                          indices for events the precede those of the first
+                          indices for events that precede those of the first
                           class
                           (this STYLE is esoteric, written for W Tseng)
 
