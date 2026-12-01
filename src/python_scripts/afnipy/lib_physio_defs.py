@@ -74,13 +74,15 @@ DEF_img_col_out   = '#fff96d'        # def color for outliers (yellowpatch)
 # key+mouse bindings for interactive peak/trough editing
 TEXT_interact_key_mouse = '''Key+mouse bindings being used:
 
-            5  : refresh peak/trough interval band colors after editing
+            5  : interpolate green regions, refresh vertices, refresh ival bands
             4  : delete the vertex (peak or trough) nearest to mouse point
             3  : add a peak vertex
             2  : add a trough vertex
             1  : toggle vertex visibility+editability on and off
    Left-click  : select closest vertex, which can then be dragged along
                 the reference line.
+   Shift+left-click and drag : mark a green interval, for interpolation
+       Ctrl+z  : undo the last unsaved green interval in this panel
 
    Some additional Matplotlib keyboard shortcuts:
             f  : toggle fullscreen view of panel
