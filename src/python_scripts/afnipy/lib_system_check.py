@@ -56,6 +56,8 @@ class SysInfo:
       self.afni_label      = ''
       self.afni_dir        = ''
       self.python_prog     = '' # path to program
+      self.R_ver           = '' # R version
+      self.R_ver_lib       = '' # R version for library
       self.os_dist         = ''
 
       # initialize a dict based on AFNI_version.txt : ver, sys, date, who
@@ -1180,6 +1182,7 @@ class SysInfo:
             # save some results
             if prog == 'afni': self.afni_ver = v
             if prog == 'python': self.python_prog = progpath
+            if prog == 'R': self.R_ver = self.extract_and_set_R_ver(v)
 
             nfound += 1
          elif show_missing:
@@ -1191,6 +1194,27 @@ class SysInfo:
       print('')
 
       return nfound
+
+   def extract_and_set_R_ver(self, vstr):
+      """extract the R version from the longer version string
+
+         R typically shows: R version A.B.C (date) --- stuff
+
+         So extract element 3 from a split string
+         If successful, set self.R_ver_lib.
+      """
+      vsplit = vstr.split()
+      if len(vsplit) < 3:
+         print("** failed to get R ver from : %s" % vstr)
+         return vstr
+
+      if vsplit[0] != 'R' or vsplit[1] != 'version':
+         print("** odd R version string : %s" % vstr)
+         return vstr
+
+      # good, so set and return
+      self.R_ver = vsplit[2]
+      return self.R_ver
 
    def set_afni_vinfo(self):
       """populate the afni_vinfo dict {'ver':'', 'sys':'', 'date','', 'who':''}
@@ -1282,7 +1306,7 @@ class SysInfo:
 
       return ver
 
-   def get_R_ver_for_lib(self, droot):
+   def get_R_ver_for_lib(self, droot, verb=1):
       """return the version of R used to build libraries under 'droot'
 
          droot should be a directory
@@ -1307,14 +1331,24 @@ class SysInfo:
          # use droot as testpack
          testpack = droot
 
-      # else if not a directory, fail
-      elif not os.path.isdir(droot):
-         print('** failed %s: not a directory: %s' % (ftxt, droot))
-         print('   (consider passing $R_LIBS)')
-         return ''
-
-      # else we have a directory, use globbing to get a file
+      # else, assume a directory and search for a file
       else:
+         # if not a directory, first check with R_LIBS
+         if not os.path.isdir(droot):
+            evar = 'R_LIBS'
+            if evar in os.environ:
+               rpath = '%s/%s' % (os.environ[evar], droot)
+               if os.path.isdir(rpath):
+                  droot = rpath
+
+         # if not a directory at this point, fail
+         if not os.path.isdir(droot):
+            print('** failed %s: not a directory: %s' % (ftxt, droot))
+            print('   (consider passing $R_LIBS)')
+            return ''
+
+         # we have a directory, use globbing to get a file
+
          # try a few ways, from the closest on up
          flist = glob.glob('%s/package.rds' % droot)
          if len(flist) == 0:
@@ -1334,7 +1368,7 @@ class SysInfo:
       Rargs = ['R', '-e', rcmd]
       Rfull = "R -e '%s'" % rcmd
 
-      if self.verb > 1:
+      if verb > 1:
          print('++ running: %s' % Rfull)
 
       try:
@@ -1354,7 +1388,7 @@ class SysInfo:
          print('** failed %s: no R -e output' % ftxt)
          return ''
 
-      if self.verb > 2:
+      if verb > 2:
          print("-- R output:\n%s\n" % outtext)
 
       # we have a list of output tokens, we might want something like:
@@ -1371,10 +1405,10 @@ class SysInfo:
             pass
          if len(ilist) in [2,3]:
             # SUCCESS!  wait, what were we here for again??? oh, vstr
-            if self.verb > 2: print("++ success: have ver %s" % vstr)
+            if verb > 2: print("++ success: have ver %s" % vstr)
             return vstr
 
-      if self.verb > 2: print("** %s failure" % ftxt)
+      if verb > 2: print("** %s failure" % ftxt)
 
       return ''
 
@@ -1997,9 +2031,42 @@ class SysInfo:
       if pver == bad_pver:
          self.comments.append('please update from bad %s ' % pstr)
 
+      # see if R and a library match version
+      if self.compare_R_vs_lib('data.table') == 2:
+         self.comments.append('R version does not match R_LIBS libraries')
+         self.comments.append(' R ver = %s, data.table R ver = %s' \
+                              % (self.R_ver, self.R_ver_lib))
+
       status, cout = UTIL.exec_tcsh_command("R RHOME")
       print('R RHOME : %s' % cout.strip())
       print('')
+
+   def compare_R_vs_lib(self, libname):
+      """check whether the R version match what was used for libname
+
+         return 0 if they match, 1 if insufficient to test, 2 if mismatch
+      """
+      # we should know R by now, if it is installed
+      if not self.R_ver:
+         return 1
+
+      # possibly set R_ver_lib
+      if not self.R_ver_lib:
+         self.R_ver_lib = self.get_R_ver_for_lib(libname, verb=0)
+
+      # if no library, no error
+      if not self.R_ver_lib:
+         return 1
+
+      # check that they are equal
+      if self.R_ver != self.R_ver_lib:
+         return 2
+
+      # they match
+      if self.verb > 1:
+         print("++ R and %s match with R version %s" % (libname, self.R_ver))
+
+      return 0
 
    def check_home_afni_files(self):
       print()
