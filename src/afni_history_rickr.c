@@ -55,7 +55,7 @@ afni_history_struct rickr_history[] = {
 
  {  2, Dec, 2026, RCR, "afni_system_check.py", MINOR, TYPE_ENHANCE,
    "verify that the R version matches that of data.table, if found",
-   NULL
+   "Also, terminate gently on ctrl-c or pipe closure (less)."
  } ,
 
  { 30, Nov, 2026, RCR, "afni_history", MINOR, TYPE_ENHANCE,
