@@ -282,6 +282,20 @@ opts and info stored there.
 
     D[list(D.keys())[-1]] += '\n'  # insert space, attached to last value
 
+    # Time shifts are distinct from the centering offsets reported below.
+    if label == 'resp':
+        for reg, do_out, shifts, nreg in [
+                ('rvt', pcobj.do_out_rvt, pcobj.rvt_shift_list,
+                 tsobj.n_regress_rvt),
+                ('rvtrrf', pcobj.do_out_rvtrrf, pcobj.rvtrrf_shift_list,
+                 tsobj.n_regress_rvtrrf)]:
+            if do_out:
+                D[reg + ' regress num'] = str(nreg)
+                D[reg + ' shift list (s)'] = \
+                    ' '.join('{:g}'.format(val) for val in shifts)
+        if pcobj.do_out_rvt or pcobj.do_out_rvtrrf:
+            D[list(D.keys())[-1]] += '\n'
+
     # info about scaling
     D['do scale regressors'] = "{:d}".format(int(pcobj.do_scale_regress))
     for reg, do_out in [('rvt', pcobj.do_out_rvt),

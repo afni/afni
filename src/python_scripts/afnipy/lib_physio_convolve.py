@@ -198,7 +198,7 @@ this list might grow over time), which can be seen with:
 
     return 0
 
-def convolve_with_kernel(x, delt=None, kernel=None):
+def convolve_with_kernel(x, delt=None, kernel=None, pad_value=None):
     """Convolve the array x with the response specified by the kernel
 label. See all_kernel_trange.keys() for the list of available kernels.
 We also have to know delt, the time step in x.  
@@ -207,10 +207,10 @@ In Birn et al. (2008), the RRF was convolved with the RVT time series
 that had already been downsampled to the FMRI TR, and we expect users
 to follow suit here.
 
-During the calculation, this function will pad x at both ends by the
-time scale it takes for the response to go to 0.  For example, for
-Birn et al. (2008)'s RRF, the duration is about 50 s.  This done by
-simply connecting x's mean linearly to the first or last time point.
+During the calculation, pad the beginning of x with a constant over the
+kernel's time range (about 50 s for the RRF).  The default constant is
+x's mean; pad_value can fix it when extra post-scan samples are included.
+The causal response requires no ending padding.
 
 Parameters
 ----------
@@ -222,6 +222,8 @@ delt : float
 kernel : str
     label of potential response functions, which are listed in
     all_kernel_trange.keys()
+pad_value : float or None
+    Optional value for the initial padding.  None uses the mean of x.
 
 Returns
 -------
@@ -241,7 +243,11 @@ z : array (of floats)
         ab.EP(msg)
 
     nx = len(x)
-    meanx = np.mean(x)
+
+    if pad_value is None :
+        meanx = np.mean(x)
+    else:
+        meanx = float(pad_value)
 
     # num time points to pad input, based on RRF time scale (plus t=0)
     trange  = all_kernel_trange[kernel]
