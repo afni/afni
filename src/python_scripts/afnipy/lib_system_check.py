@@ -2044,7 +2044,7 @@ class SysInfo:
    def compare_R_vs_lib(self, libname):
       """check whether the R version match what was used for libname
 
-         return 0 if they match, 1 if insufficient to test, 2 if mis-match
+         return 0 if they match, 1 if insufficient to test, 2 if mismatch
       """
       # we should know R by now, if it is installed
       if not self.R_ver:
