@@ -1717,11 +1717,16 @@ def makeCorrectedCardiacTimeSeries(cardiacTimeSeries, cardiacPeaks,
                                    outlier_ts_ranges, OutDir, samp_freq,
                                    moveToLocalPeaks):
     
+    orig = np.array(cardiacPeaks).copy() 
+    
     # Keep separate list of new points to display added points in green.
     added_points = []
     
     # Merge overlapping peaks
     merged_outlier_ts_ranges = merge_ranges(outlier_ts_ranges)
+    
+    print('cardiac correction: %d ranges -> %d merged' % (
+      len(outlier_ts_ranges), len(merged_outlier_ts_ranges)))
     
     # In every region identified as bad
     for bad_region in merged_outlier_ts_ranges:
@@ -1734,6 +1739,7 @@ def makeCorrectedCardiacTimeSeries(cardiacTimeSeries, cardiacPeaks,
         after  = cardiacPeaks[idx_end] if idx_end < len(cardiacPeaks) else None
         
         if before is None or after is None:
+            print('  skipped region', bad_region, '(touches recording edge)')
             continue
         
         # Use local RR intervals
@@ -1750,10 +1756,20 @@ def makeCorrectedCardiacTimeSeries(cardiacTimeSeries, cardiacPeaks,
         N_p = round((after - before) / local_rr)
         
         if N_p < 1:
+            print('  skipped region', bad_region, '(N_p < 1)')
             continue
         
         # Phase interpolation
         new_peaks = np.linspace(before, after, N_p+1)[1:-1]
+        
+        local_rr = np.median(np.concatenate((rr_before, rr_after)))
+        N_p = round((after - before) / local_rr)
+        if N_p < 1:
+            print('  skipped region', bad_region, '(N_p < 1)')
+            continue
+
+        # Remove cardiac peaks in bad region (only now that we will replace them)
+        cardiacPeaks = cardiacPeaks[(cardiacPeaks <= before) | (cardiacPeaks >= after)]        
         
         if moveToLocalPeaks:
             # Refine interpolated peaks by moving them to the nearest local maximum.
@@ -1802,6 +1818,13 @@ def makeCorrectedCardiacTimeSeries(cardiacTimeSeries, cardiacPeaks,
         np.round(added_points).astype(int)
     ))
     cardiacPeaks = np.sort(cardiacPeaks)
+    
+    print('cardiac correction summary: %d peaks added, %d original peaks gone, '
+              '%d output peaks not in original; moveToLocalPeaks=%s, samp_freq=%s' % (
+              len(added_points),
+              len(np.setdiff1d(orig, cardiacPeaks)),
+              len(np.setdiff1d(cardiacPeaks, orig)),
+              moveToLocalPeaks, samp_freq))
         
     # Return modified peaks
     return cardiacPeaks
@@ -2994,7 +3017,7 @@ if moveToLocalPeaks:
     
     cardiacPeaks = writeCardiacResultsToFiles(OutDir, cardiacTimeSeries, 
                     cardiacPeaks, samp_freq, peak_outliers, outlier_ts_ranges, 
-                    useClustering, False, als_baseline_display)
+                    False, als_baseline_display)
         
 ####################################
 # Process respiratory data with LECW
@@ -3106,6 +3129,10 @@ outputRegressors(originalCardiacPeaks, originalRespiratoryPeaks,
                  originalRespiratoryTroughs, cardiacTimeSeries, samp_freq, 
                  sys.argv, tag='Uncorrected')
 
+print('LECW card: orig %d peaks, corrected %d peaks, identical = %s' % (
+      len(originalCardiacPeaks), len(cardiacPeaks),
+      np.array_equal(originalCardiacPeaks, cardiacPeaks)))
+
 # 10. Output regressors using LECW corrected peaks and troughs
 outputRegressors(cardiacPeaks, LECW_resp_peaks, LECW_resp_troughs, 
                  cardiacTimeSeries, samp_freq, sys.argv, tag='LECW')
@@ -3124,6 +3151,24 @@ cardiacPeaks = np.array(copy.deepcopy(originalCardiacPeaks), dtype=int)
 respiratoryTimeSeries = np.array(copy.deepcopy(originalRespiratoryTimeSeries))
 respiratoryPeaks = np.array(copy.deepcopy(originalRespiratoryPeaks))
 respiratoryTroughs = np.array(copy.deepcopy(originalRespiratoryTroughs))
+
+# Output LECW cardiac peaks
+if OutDir[-1]=='/':
+    np.savetxt(OutDir + "LECW_CardiacPeaks.1D", cardiacPeaks, fmt="%.1f")
+else:
+    np.savetxt(OutDir + "/LECW_CardiacPeaks.1D", cardiacPeaks, fmt="%.1f")
+
+# Output LECW respiratory peaks
+if OutDir[-1]=='/':
+    np.savetxt(OutDir + "LECW_RespiratoryPeaks.1D", respiratoryPeaks, fmt="%.1f")
+else:
+    np.savetxt(OutDir + "/LECW_RespiratoryPeaks.1D", respiratoryPeaks, fmt="%.1f")
+
+# Output LECW respiratory troughs
+if OutDir[-1]=='/':
+    np.savetxt(OutDir + "LECW_RespiratoryTroughs.1D", respiratoryTroughs, fmt="%.1f")
+else:
+    np.savetxt(OutDir + "/LECW_RespiratoryTroughs.1D", respiratoryTroughs, fmt="%.1f")
 
 ##################################################
 # Mahalanobis Distance analysis for cardiac data
@@ -3455,3 +3500,21 @@ compareLECWwithMahalanobis(OutDir, respiratoryTimeSeries,
 # troughs (cardiac peaks are the same as for LECW)
 outputRegressors(cardiacPeaks, Mahalanobis_resp_peaks, Mahalanobis_resp_troughs, 
                  cardiacTimeSeries, samp_freq, sys.argv, tag='MAHALANOBIS')
+
+# Output Mahalanobis cardiac peaks
+if OutDir[-1]=='/':
+    np.savetxt(OutDir + "Mahalanobis_CardiacPeaks.1D", cardiacPeaks, fmt="%.1f")
+else:
+    np.savetxt(OutDir + "/Mahalanobis_CardiacPeaks.1D", cardiacPeaks, fmt="%.1f")
+
+# Output Mahalanobis respiratory peaks
+if OutDir[-1]=='/':
+    np.savetxt(OutDir + "Mahalanobis_RespiratoryPeaks.1D", respiratoryPeaks, fmt="%.1f")
+else:
+    np.savetxt(OutDir + "/Mahalanobis_RespiratoryPeaks.1D", respiratoryPeaks, fmt="%.1f")
+
+# Output Mahalanobis respiratory troughs
+if OutDir[-1]=='/':
+    np.savetxt(OutDir + "Mahalanobis_RespiratoryTroughs.1D", respiratoryTroughs, fmt="%.1f")
+else:
+    np.savetxt(OutDir + "/Mahalanobis_RespiratoryTroughs.1D", respiratoryTroughs, fmt="%.1f")
