@@ -1005,6 +1005,257 @@ opeaks : list
 
     return list(opeaks)
 
+def calcLocalSlopeConcavity(ts_orig):
+    """Calculate centered local slope and concavity on the original sample
+grid.
+
+Parameters
+----------
+ts_orig : array-like
+    Finite 1D original signal with at least three samples.  Derivatives
+    use sample-index units, without a sampling-time scale factor.
+
+Returns
+-------
+is_fail : int
+    0 for success, nonzero for an invalid signal.
+slope : np.ndarray
+    Local slopes, matching the input length.  Interior samples use
+    0.5*(y[i+1]-y[i-1]); endpoints use their one-sided first difference.
+concavity : np.ndarray
+    Local second differences y[i+1]-2*y[i]+y[i-1].  Positive values
+    indicate upward curvature, negative values downward curvature.
+    Endpoints use the first or last three samples, respectively.
+    Both arrays are empty on failure.  The input is not modified.
+
+    """
+
+    BAD_RETURN = (1, np.array([]), np.array([]))
+    try:
+        values = np.asarray(ts_orig, dtype=float)
+    except (TypeError, ValueError):
+        ab.EP1('time series must be a finite 1D array')
+        return BAD_RETURN
+
+    if values.ndim != 1 or len(values) < 3 or \
+       not np.all(np.isfinite(values)) :
+        ab.EP1('local slope and concavity require at least 3 finite samples')
+        return BAD_RETURN
+
+    slope = np.empty(len(values))
+    concavity = np.empty(len(values))
+    slope[1:-1] = 0.5*(values[2:]-values[:-2])
+    slope[0], slope[-1] = values[1]-values[0], values[-1]-values[-2]
+    concavity[1:-1] = values[2:]-2*values[1:-1]+values[:-2]
+    concavity[0], concavity[-1] = concavity[1], concavity[-2]
+
+    return 0, slope, concavity
+
+
+def filterNonaltVertices(peaks, troughs, ts_orig, verb=0):
+    """Remove wrong-concavity vertices from non-alternating respiratory runs.
+
+Process peaks first, then troughs using the retained peaks.  A batch is
+a maximal run with no opposite vertex strictly between consecutive
+indices.  Protect the batch's smallest absolute-slope vertex, then remove
+only the other vertices having the wrong sign of local concavity.
+
+Parameters
+----------
+peaks, troughs : array-like
+    1D integer sample indices into ts_orig.  Inputs may be unsorted;
+    duplicate indices within each type are removed before filtering.
+ts_orig : array-like
+    Finite 1D original signal, with at least three samples, used by
+    calcLocalSlopeConcavity().  The input signal and vertex lists are
+    not modified.
+verb : int
+    Verbosity level; values greater than one print removed vertices.
+
+Returns
+-------
+is_fail : int
+    0 for success, nonzero for invalid signal data or vertex indices.
+opeaks : list
+    Sorted retained sample indices, or empty lists on failure.  Within
+    each batch, the smallest absolute slope is protected; ties protect
+    the earliest index.  Remaining peaks are removed only for positive
+    concavity, and remaining troughs only for negative concavity.  Zero
+    concavity is retained.  At least one vertex survives each batch;
+    additional correct-concavity vertices can also remain.
+otroughs : list
+    same as opeaks, but for troughs
+    """
+
+    BAD_RETURN = (1, [], [])
+
+    is_fail, slope, concavity = calcLocalSlopeConcavity(ts_orig)
+    if is_fail:
+        return BAD_RETURN
+
+    try:
+        opeaks = np.asarray(peaks, dtype=float)
+        otroughs = np.asarray(troughs, dtype=float)
+    except (TypeError, ValueError):
+        ab.EP1('peak and trough indices must be 1D integer arrays')
+        return BAD_RETURN
+
+    for vertices in (opeaks, otroughs):
+        if (vertices.ndim != 1 or not np.all(np.isfinite(vertices)) or
+                np.any(vertices != np.floor(vertices)) or
+                np.any(vertices < 0) or np.any(vertices >= len(slope))) :
+            ab.EP1('peak or trough index is invalid for the time series')
+            return BAD_RETURN
+
+    opeaks   = np.unique(opeaks.astype(int))
+    otroughs = np.unique(otroughs.astype(int))
+
+    for is_troughs in (False, True):
+        vertices = otroughs if is_troughs else opeaks
+        opposite = opeaks if is_troughs else otroughs
+        if len(vertices) < 2 :
+            continue
+
+        # Only an opposite vertex strictly between the pair splits a batch.
+        splits = (np.searchsorted(opposite, vertices[1:], side='left') >
+                  np.searchsorted(opposite, vertices[:-1], side='right'))
+        batches = np.split(np.arange(len(vertices)), 
+                           np.flatnonzero(splits)+1)
+        keep = np.ones(len(vertices), dtype=bool)
+
+        for batch in batches:
+            if len(batch) < 2:
+                continue
+            order = np.argsort(np.abs(slope[vertices[batch]]), 
+                               kind='mergesort')
+            candidates = batch[order[1:]]   # always protect flattest vertex
+            curve = concavity[vertices[candidates]]
+            remove = candidates[curve < 0 if is_troughs else curve > 0]
+            keep[remove] = False
+
+            if verb > 1:
+                for index in vertices[remove]:
+                    if is_troughs :  ttt = 'trough'
+                    else:            ttt = 'peak'
+                    msg = '   -> remove non-alternating {}: '.format(ttt)
+                    msg+= 'idx = {}, '.format(index)
+                    msg+= 'slope = {}, '.format(slope[index])
+                    msg+= 'concavity = {}'.format(concavity[index])
+                    print(msg)
+
+        if is_troughs:  otroughs = vertices[keep]
+        else:           opeaks   = vertices[keep]
+
+    return 0, opeaks.tolist(), otroughs.tolist()
+
+
+def filterNonaltVertices2(peaks, troughs, ts_orig, verb=0):
+    """Filter non-alternating vertices using signs between candidate
+indices.
+
+Process peaks first, then troughs using the retained peaks.  In each
+non-alternating batch, protect the vertex with smallest absolute local
+slope.  Remove another candidate if all slopes, or all concavities, from
+the protected vertex through the candidate are nonnegative or nonpositive.
+Both endpoint samples are included in each sign test.
+
+Parameters
+----------
+peaks, troughs : array-like
+    1D integer sample indices into ts_orig.  Unsorted inputs and duplicate
+    indices within each type are accepted and normalized before filtering.
+ts_orig : array-like
+    Finite 1D original signal with at least three samples.  Local slopes
+    and concavities are calculated by calcLocalSlopeConcavity().  The
+    signal and input vertex lists are not modified.
+verb : int
+    Verbosity level; values greater than one print removed vertices.
+
+Returns
+-------
+is_fail : int
+    0 for success, nonzero for invalid signal data or vertex indices.
+opeaks : list
+    Sorted retained indices, or empty lists on failure.  Each batch keeps
+    its smallest absolute-slope vertex; ties protect the earliest index.
+    Each other candidate is compared with that fixed protected vertex,
+    using all samples between them, including both endpoints.  Either
+    derivative having one sign throughout removes the candidate; zeros
+    are allowed, including an entirely zero interval.  Adjacent indices
+    are tested using their two endpoint samples.  At least one vertex
+    survives each batch, but complete alternation is not required.
+otroughs: list
+    same as opeaks, but for troughs
+
+    """
+
+    BAD_RETURN = (1, [], [])
+
+    is_fail, slope, concavity = calcLocalSlopeConcavity(ts_orig)
+    if is_fail:
+        return BAD_RETURN
+
+    try:
+        opeaks = np.asarray(peaks, dtype=float)
+        otroughs = np.asarray(troughs, dtype=float)
+    except (TypeError, ValueError):
+        ab.EP1('peak and trough indices must be 1D integer arrays')
+        return BAD_RETURN
+
+    for vertices in (opeaks, otroughs):
+        if (vertices.ndim != 1 or not np.all(np.isfinite(vertices)) or
+                np.any(vertices != np.floor(vertices)) or
+                np.any(vertices < 0) or np.any(vertices >= len(slope))) :
+            ab.EP1('peak or trough index is invalid for the time series')
+            return BAD_RETURN
+
+    opeaks   = np.unique(opeaks.astype(int))
+    otroughs = np.unique(otroughs.astype(int))
+
+    for is_troughs in (False, True):
+        vertices = otroughs if is_troughs else opeaks
+        opposite = opeaks if is_troughs else otroughs
+        if len(vertices) < 2 :
+            continue
+
+        splits = (np.searchsorted(opposite, vertices[1:], side='left') >
+                  np.searchsorted(opposite, vertices[:-1], side='right'))
+        batches = np.split(np.arange(len(vertices)), np.flatnonzero(splits)+1)
+        keep = np.ones(len(vertices), dtype=bool)
+
+        for batch in batches:
+            if len(batch) < 2 :
+                continue
+            order = np.argsort(np.abs(slope[vertices[batch]]), kind='mergesort')
+            protected = vertices[batch[order[0]]]
+            for candidate in batch[order[1:]]:
+                index = vertices[candidate]
+                left, right = sorted((protected, index))
+                # Include both candidate vertices in each sign test.
+                slopes = slope[left:right+1]
+                curves = concavity[left:right+1]
+                same_slope = np.all(slopes >= 0) or np.all(slopes <= 0)
+                same_curve = np.all(curves >= 0) or np.all(curves <= 0)
+                if not (same_slope or same_curve) :
+                    continue
+                keep[candidate] = False
+
+                if verb > 1:
+                    if is_troughs :  ttt = 'trough'
+                    else:            ttt = 'peak'
+                    msg = '   -> remove non-alternating {}: '.format(ttt)
+                    msg+= 'idx = {}, '.format(index)
+                    msg+= 'protected = {}, '.format(protected)
+                    msg+= 'same slope sign = {}, '.format(same_slope)
+                    msg+= 'same concavity sign = {}'.format(same_curve)
+                    print(msg)
+
+        if is_troughs:  otroughs = vertices[keep]
+        else:           opeaks   = vertices[keep]
+
+    return 0, opeaks.tolist(), otroughs.tolist()
+
+
 def addMissingPeaks(peaks, x, is_troughs=False, window_scale=1.75 , verb=0):
     """Use the information about the statistics of the intervals of peaks
 (or troughs) to estimate where missing peaks (or troughs) should be

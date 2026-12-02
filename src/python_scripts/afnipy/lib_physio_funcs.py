@@ -653,6 +653,61 @@ is_ok : int
                                               pcobj=pcobj,
                                               verb=verb)
 
+
+    if label == 'resp' :
+        # this branch checks for features involving both peaks+troughs,
+        # e.g., non-alternating vertex types
+
+        # --------------
+        count+= 1
+        lab_title = 'Non-alternating vertex filter, 1'
+        lab_short = 'nonalt_filt_vertices'
+        if verb :   ab.IP('({}) {}'.format(label, lab_title))
+        is_fail, peaks, troughs = lpp.filterNonaltVertices(peaks,
+                                                          troughs,
+                                                          tsobj.ts_orig,
+                                                          verb=verb)
+        if is_fail :  return BAD_RETURN
+        if check_empty_list(peaks, count, lab_title, label) :
+            return BAD_RETURN
+        if check_empty_list(troughs, count, lab_title, label) :
+            return BAD_RETURN
+
+        if pcobj.img_verb > 1 :
+            fname, title = make_str_ts_peak_trough(label, count,
+                                                   lab_title, lab_short,
+                                                   prefix=prefix, odir=imdir)
+            lpplt.makefig_tsobj_peaks_troughs(tsobj, peaks=peaks,
+                                              troughs=troughs,
+                                              title=title, fname=fname,
+                                              pcobj=pcobj,
+                                              verb=verb)
+
+        # --------------
+        count+= 1
+        lab_title = 'Non-alternating vertex filter, 2'
+        lab_short = 'nonalt_filt_vertices2'
+        if verb :   ab.IP('({}) {}'.format(label, lab_title))
+        is_fail, peaks, troughs = lpp.filterNonaltVertices2(peaks,
+                                                           troughs,
+                                                           tsobj.ts_orig,
+                                                           verb=verb)
+        if is_fail :  return BAD_RETURN
+        if check_empty_list(peaks, count, lab_title, label) :
+            return BAD_RETURN
+        if check_empty_list(troughs, count, lab_title, label) :
+            return BAD_RETURN
+
+        if pcobj.img_verb > 1 :
+            fname, title = make_str_ts_peak_trough(label, count,
+                                                   lab_title, lab_short,
+                                                   prefix=prefix, odir=imdir)
+            lpplt.makefig_tsobj_peaks_troughs(tsobj, peaks=peaks,
+                                              troughs=troughs,
+                                              title=title, fname=fname,
+                                              pcobj=pcobj,
+                                              verb=verb)
+
 ###### [PT: Nov 22, 2023] Disable this for now.  Too many datasets
 ###### have too many gaps and instances of large variability for doing
 ###### this *without* also checking for a local bump on which a trough
