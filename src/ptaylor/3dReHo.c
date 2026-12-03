@@ -86,7 +86,8 @@ void usage_ReHo(int detail)
 "* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *\n"
 "\n"
 "  + COMMAND:  3dReHo -prefix PREFIX -inset FILE {-nneigh 7|19|27}    \\\n"
-"                 {-chi_sq}  {-mask MASK}  {-in_rois INROIS} \n"
+"                 {-chi_sq}  {-mask MASK}  {-in_rois INROIS}          \\\n"
+"                 {-do_write_censor_file} \n"
 "\n"
 "* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *\n"
 "\n"
@@ -95,6 +96,10 @@ void usage_ReHo(int detail)
 "    -inset  FILE    :time series file. \n\n"
 "    -chi_sq         :switch to output Friedman chi-sq value per voxel\n"
 "                     as a subbrick.\n"
+"    -do_write_censor_file :write a record of the censoring/compression\n"
+"                     used into a single column 1D file, PREFIX_censor.1D.\n"
+"                     There is one row per volume in the inset data:\n"
+"                     1 = retained, 0 = all-zero volume removed.\n"
 "    -mask   MASK    :can include a whole brain mask within which to\n"
 "                     calculate ReHo. Otherwise, data should be masked\n"
 "                     already.\n"
@@ -207,12 +212,14 @@ int main(int argc, char *argv[]) {
   char in_mask[THD_MAX_NAME];
   char in_rois[THD_MAX_NAME];
   char out_rois[THD_MAX_NAME];
+  char pref_censor[THD_MAX_NAME];
 
   /* navigate censoring */
   THD_3dim_dataset *insetTIME_CEN=NULL;
   int *cen_arr=NULL;
   int ncen=0;
   int tmp=0;
+  int DO_WRITE_CENSOR_FILE=0;
 
   FILE *fout0;
   float **INDEX; // hold ranks
@@ -268,6 +275,11 @@ int main(int argc, char *argv[]) {
 		
     if( strcmp(argv[iarg],"-chi_sq") == 0) {
       CHI_ON=1;
+      iarg++ ; continue ;
+    }
+
+    if( strcmp(argv[iarg],"-do_write_censor_file") == 0 ) {
+      DO_WRITE_CENSOR_FILE=1;
       iarg++ ; continue ;
     }
 
@@ -452,6 +464,14 @@ int main(int argc, char *argv[]) {
      prefix = strdup("REHO");
      if( prefix == NULL )
         ERROR_exit("Could not allocate default prefix.");
+  }
+
+  if( DO_WRITE_CENSOR_FILE ) {
+     tmp = snprintf(pref_censor,sizeof(pref_censor),"%s_censor.1D",prefix);
+     if( (tmp < 0) || ((size_t)tmp >= sizeof(pref_censor)) )
+        ERROR_exit("Censor output filename is too long.");
+     if( !THD_ok_overwrite() && THD_is_ondisk(pref_censor) )
+        ERROR_exit("Can't overwrite existing censor file '%s'",pref_censor);
   }
 
   /* read in and check the inset; then compress it, in case censoring was
@@ -789,6 +809,24 @@ int main(int argc, char *argv[]) {
     EDIT_BRICK_LABEL(outsetREHO,1,"frchisq");      
   THD_load_statistics(outsetREHO);
   tross_Make_History("3dReHo", argc, argv, outsetREHO);
+
+  if( DO_WRITE_CENSOR_FILE ) {
+     fout1 = fopen_maybe(pref_censor);
+     if( fout1 == NULL )
+        ERROR_exit("Could not open censor file '%s'",pref_censor);
+
+     for( n=0 ; n<ncen ; n++ )
+        fprintf(fout1,"%d\n",cen_arr[n]);
+
+     if( (fflush(fout1) != 0) || ferror(fout1) ) {
+        fclose_maybe(fout1);
+        ERROR_exit("Could not write censor file '%s'",pref_censor);
+     }
+     fclose_maybe(fout1);
+     fout1=NULL;
+     INFO_message("Wrote censor file: %s",pref_censor);
+  }
+
   THD_write_3dim_dataset(NULL, NULL, outsetREHO, True);
 
   if(HAVE_ROIS>0) {
