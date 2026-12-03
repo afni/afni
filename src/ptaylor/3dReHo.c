@@ -761,7 +761,7 @@ int main(int argc, char *argv[]) {
           m = FindVoxHood(LIST_OF_NEIGHS,HOOD_SHAPE,here,Dim,mskd,Vneigh,ndof);
           KW[idx] = ReHoIt(LIST_OF_NEIGHS,INDEX,Nties,Dim,
                            ndof);
-          chisq[idx] = ndof[0]*(Dim[3]-1)* KW[idx];
+          chisq[idx] = ndof[0]*(Dim[3]-1.0)* KW[idx];
         }
         idx+=1;
       }
@@ -776,7 +776,7 @@ int main(int argc, char *argv[]) {
         //ROI_LABELS_REF[i][j+1], ndof[0]);
         ROI_KW[i][j] = ReHoIt(ROI_LISTS[i][j],INDEX,Nties,Dim,
                               ndof);
-        ROI_chisq[i][j] = ndof[0]*(Dim[3]-1)* ROI_KW[i][j];
+        ROI_chisq[i][j] = ndof[0]*(Dim[3]-1.0)* ROI_KW[i][j];
       }
   }
   
