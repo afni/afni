@@ -230,8 +230,8 @@ bridge : dict
     use ival_bridge/int_rat as the period.  With only one available
     side, use its nearest clean interval between two vertices as the
     bridge and anchor the phase at the nearest available vertex.
-    left_intervals and right_intervals contain the same reference cycles
-    for estimating the baseline and amplitude.  left_anchor and right_anchor
+    left_intervals and right_intervals also supply the nearby reference
+    cycles for baseline and amplitude.  left_anchor and right_anchor
     contain the nearest clean vertices, or None for a missing side.
     Empty on failure.
 message : str
@@ -383,6 +383,8 @@ tvalues, orig_ts : array-like
     Original sample times and immutable signal values on a regular grid.
 bridge : dict
     Same-type reference intervals returned by vertex_bridge_period().
+    Use only the nearest two clean intervals on each side for baseline,
+    trend and amplitude, or one interval when only one is available.
     For trough anchoring, pass the negated original signal so its troughs
     become reference maxima and pass the original peaks as trough_times.
 center, scale : float
@@ -400,8 +402,11 @@ is_fail : int
 baseline : np.ndarray
     Mean and scaled linear coefficients.  Fit each side's cycle means
     and center its line on the typical detrended peak/trough midlevel.
-    Join the side midlevels at the phase anchors.  With only one side,
-    use its line; a single cycle estimates slope from its endpoint peaks.
+    A single cycle estimates its side slope from the endpoint peaks.
+    Join the side midlevels at the phase anchors.  With only one usable
+    side, infer the midlevels from fixed boundary vertices and that
+    side's amplitude.  Join two such levels with a line, or keep the
+    baseline constant when only one boundary vertex is available.
     Cardiac data use the midpoint of the upper/lower envelopes, with the
     upper envelope tied to the original fixed peak on each available side.
 amplitude : np.ndarray
@@ -420,7 +425,9 @@ message : str
         times = np.asarray(tvalues, dtype=float)
         original = np.asarray(orig_ts, dtype=float)
         troughs = np.asarray(trough_times, dtype=float)
-        before, after = bridge['left_intervals'], bridge['right_intervals']
+        # Keep level estimates local when the surrounding baseline changes.
+        before = bridge['left_intervals'][-2:]
+        after = bridge['right_intervals'][:2]
         pairs = np.vstack((before, after))
         center, scale = float(center), float(scale)
     except (KeyError, TypeError, ValueError):
@@ -508,7 +515,20 @@ message : str
     else:
         side = 0 if lines[0] is not None else 1
         amplitude = np.array([amplitudes[side], 0.0])
-        baseline = lines[side]
+        # Avoid extrapolating a one-sided slope across an unsupported gap.
+        anchors = [bridge[key] for key in ('left_anchor', 'right_anchor')
+                   if bridge.get(key) is not None]
+        if not anchors:
+            return bad
+        levels = np.interp(anchors, times, original)-amplitudes[side]
+        if not np.all(np.isfinite(levels)):
+            return bad
+        if len(anchors) == 2 :
+            slope = (levels[-1]-levels[0])/(anchors[-1]-anchors[0])
+        else:
+            slope = 0.0
+        baseline = np.array([levels[0]+slope*(center-anchors[0]),
+                             slope*scale])
     return 0, baseline, amplitude, ''
 
 
@@ -573,7 +593,8 @@ Use trough anchors when the nearest fixed vertices on both sides are
 troughs; otherwise use peak anchors.  Choose an integer number of cycles
 between those anchors with vertex_bridge_period(), using the selected
 type's global median/MAD and up to five clean intervals on each side.
-Use the same reference cycles for the baseline, trend and amplitudes.
+Use the nearest two clean intervals per side for baseline, trend and
+amplitudes, or one interval when only one is available.
 The original gap is never used for fitting, amplitude estimation or blending.
 
 Parameters
