@@ -23,6 +23,8 @@
                          if the user has input "-in_rois ...".  Will now
                          be 2 cols instead of 1:
                             ROI_label ReHo_val
+   + updated, Dec, 2026: autocompress potentially censored inputs, to remove
+                         all-zero volumes
 */
 
 
@@ -76,7 +78,7 @@ void usage_ReHo(int detail)
 "   + UPDATE, 2026-12-03: Automatic censoring of insets added.\n"
 "         This program previously assumed that the inset data were either \n"
 "         uncensored or previously compressed to remove all-zero volumes.\n"
-"         To simplify using this program, it will not remove any all-zero\n"
+"         To simplify using this program, it will now remove any all-zero\n"
 "         volumes automatically before processing. For small censoring\n"
 "         fractions, this likely does not matter much, but for larger\n"
 "         fractions this could make a more notable difference.\n"
@@ -199,7 +201,7 @@ int main(int argc, char *argv[]) {
   THD_3dim_dataset *outsetREHO=NULL;
   THD_3dim_dataset *MASK=NULL;
   THD_3dim_dataset *ROIS=NULL;
-  char *prefix="REHO" ;
+  char *prefix=NULL;
   char in_name[THD_MAX_NAME];
   char out_pref[THD_MAX_NAME];
   char in_mask[THD_MAX_NAME];
@@ -216,7 +218,8 @@ int main(int argc, char *argv[]) {
   float **INDEX; // hold ranks
   int ***mskd; // define mask of where time series are nonzero
   float *KW,*chisq; // value of Kendall's W and Friedman's chi-sq of it
-  int *Nties; // record number of ties per voxel time course (as t^3-t)
+  double *Nties; /* record number of ties per voxel time course (as t^3-t);
+                    using doubles in case there are a very large number */
   int CHI_ON = 0; // default to not output chi-sq
   int HAVE_MASK=0;
   int HAVE_ROIS=0;
@@ -268,15 +271,22 @@ int main(int argc, char *argv[]) {
       iarg++ ; continue ;
     }
 
-    if( strcmp(argv[iarg],"-prefix") == 0 ){
-      iarg++ ; if( iarg >= argc ) 
-                 ERROR_exit("Need argument after '-prefix'");
-      prefix = strdup(argv[iarg]) ;
-      if( !THD_filename_ok(prefix) ) 
-        ERROR_exit("Illegal name after '-prefix'");
-      iarg++ ; continue ;
+    if( strcmp(argv[iarg],"-prefix") == 0 ) {
+       iarg++; if( iarg >= argc )
+                  ERROR_exit("Need argument after '-prefix'");
+
+       free(prefix);  /* also handles repeated -prefix options */
+       prefix = strdup(argv[iarg]);
+       if( prefix == NULL )
+          ERROR_exit("Could not allocate prefix.");
+
+       if( !THD_filename_ok(prefix) )
+          ERROR_exit("Illegal name after '-prefix'");
+
+       iarg++;
+       continue;
     }
-	 
+
     if( strcmp(argv[iarg],"-inset") == 0 ){
       iarg++ ; if( iarg >= argc ) 
                  ERROR_exit("Need argument after '-input'");
@@ -289,7 +299,6 @@ int main(int argc, char *argv[]) {
 
       iarg++ ; continue ;
     }
-
 
     if( strcmp(argv[iarg],"-mask") == 0 ){
       iarg++ ; if( iarg >= argc ) 
@@ -438,6 +447,13 @@ int main(int argc, char *argv[]) {
 	
   Dim = (int *)calloc(4,sizeof(int));
 
+  // in case no prefix was input
+  if( prefix == NULL ) {
+     prefix = strdup("REHO");
+     if( prefix == NULL )
+        ERROR_exit("Could not allocate default prefix.");
+  }
+
   /* read in and check the inset; then compress it, in case censoring was
      applied and not already filtered/compressed */
   if (insetTIME ) {     
@@ -544,7 +560,7 @@ int main(int argc, char *argv[]) {
     for ( j = 0 ; j < Dim[1] ; j++ ) 
       mskd[i][j] = (int *) calloc( Dim[2], sizeof(int) );
 
-  Nties = (int *)calloc(Nvox,sizeof(int)); 
+  Nties = (double *)calloc(Nvox, sizeof(double)); 
 
   // this statement will never be executed if allocation fails above
   if( (HOOD_SHAPE == NULL) || (mskd == NULL) || (KW == NULL) 
@@ -764,9 +780,10 @@ int main(int argc, char *argv[]) {
                DSET_HEADNAME(outsetREHO));
   EDIT_substitute_brick(outsetREHO, 0, MRI_float, KW); 
   KW=NULL;
-  if(CHI_ON)
+  if(CHI_ON){
     EDIT_substitute_brick(outsetREHO, 1, MRI_float, chisq); 
-  chisq=NULL;
+    chisq=NULL;
+  }
   EDIT_BRICK_LABEL(outsetREHO,0,"ReHo");      
   if(CHI_ON) 
     EDIT_BRICK_LABEL(outsetREHO,1,"frchisq");      
@@ -829,6 +846,11 @@ int main(int argc, char *argv[]) {
      DSET_delete(insetTIME_CEN);  /* release dataset contents */
      free(insetTIME_CEN);         /* release dataset structure */
      insetTIME_CEN = NULL;
+  }
+
+  if( cen_arr ) {
+     free(cen_arr);
+     cen_arr = NULL;
   }
 
   DSET_delete(outsetREHO);

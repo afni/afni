@@ -33,10 +33,8 @@ int THD_copy_nonzero_volumes(THD_3dim_dataset *A, THD_3dim_dataset **B,
   need to change time series values to ranks, per voxel, and also
   calculate any ties that may occur
 */
-//int CalcRanksForReHo(float **IND, THD_3dim_dataset *T, int *NTIE,
-//							int ***MASK,int *DIM);
-int CalcRanksForReHo(float *IND, int idx, THD_3dim_dataset *T, int *NTIE,
-							int TDIM);
+int CalcRanksForReHo(float *IND, int idx, THD_3dim_dataset *T, 
+                     double *NTIE, int TDIM);
 
 /*
   average time series of an ROI
@@ -68,7 +66,7 @@ int FindVoxHood(int *LIST, int **HS,
 	name says it all: take in LIST of vox and their RANKS&TIEDs, and 
 	calc reho.
 */
-float ReHoIt(int *LIST, float **RANKS, int *TIED, int *DIM, 
+float ReHoIt(int *LIST, float **RANKS, double *TIED, int *DIM, 
 				 int *realHOOD);
 
 int WB_netw_corr(int Do_r, 

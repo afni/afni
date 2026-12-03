@@ -145,12 +145,12 @@ int CalcAveRTS(int *LIST, double *RAT, THD_3dim_dataset *T,
 
 // input time series one by one for memory saving
 
-int CalcRanksForReHo(float *IND, int idx, THD_3dim_dataset *T, int *NTIE,
-							int TDIM)
+int CalcRanksForReHo(float *IND, int idx, THD_3dim_dataset *T,
+                     double *NTIE, int TDIM)
 {
   int m,mm;
   int ISTIE = -1;
-  int LENTIE = 0;
+  double LENTIE = 0; // using double in case there is a v large number
   float TIERANK;
   int *toP=NULL; // to reset permuts
   float *sorted=NULL; // hold sorted time course
@@ -263,7 +263,7 @@ int FindVoxHood(int *LIST, int **HS,
 }
 
 
-float ReHoIt(int *LIST, float **RANKS, int *TIED, int *DIM, 
+float ReHoIt(int *LIST, float **RANKS, double *TIED, int *DIM, 
              int *realHOOD)
 {
   int i,j,k,ii,jj,kk,m,n;
@@ -284,8 +284,8 @@ float ReHoIt(int *LIST, float **RANKS, int *TIED, int *DIM,
     Tfac+= TIED[LIST[i]];
 	
   fac1 = fac2 = (double) M *  M * N;
-  fac1*= (double) 3*(N+1)*(N+1); //fac in numer
-  fac2*= (double) (N*N)-1; // fac in denom
+  fac1*= (double) 3*(N+1)*(N+1); // fac in numer
+  fac2*= ((double) N*N)-1; // fac in denom
    
   // now go back through, and do sums over time series RANKS
   for( n=0; n<N ; n++) {
