@@ -73,6 +73,14 @@ void usage_ReHo(int detail)
 "         only makes a small difference in value, but the computational time\n"
 "         still isn't that bad).\n"
 "\n"
+"   + UPDATE, 2026-12-03: Automatic censoring of insets added.\n"
+"         This program previously assumed that the inset data were either \n"
+"         uncensored or previously compressed to remove all-zero volumes.\n"
+"         To simplify using this program, it will not remove any all-zero\n"
+"         volumes automatically before processing. For small censoring\n"
+"         fractions, this likely does not matter much, but for larger\n"
+"         fractions this could make a more notable difference.\n"
+"\n"
 "* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *\n"
 "\n"
 "  + COMMAND:  3dReHo -prefix PREFIX -inset FILE {-nneigh 7|19|27}    \\\n"
@@ -198,6 +206,12 @@ int main(int argc, char *argv[]) {
   char in_rois[THD_MAX_NAME];
   char out_rois[THD_MAX_NAME];
 
+  /* navigate censoring */
+  THD_3dim_dataset *insetTIME_CEN=NULL;
+  int *cen_arr=NULL;
+  int ncen=0;
+  int tmp=0;
+
   FILE *fout0;
   float **INDEX; // hold ranks
   int ***mskd; // define mask of where time series are nonzero
@@ -270,13 +284,8 @@ int main(int argc, char *argv[]) {
       sprintf(in_name,"%s", argv[iarg]); 
       insetTIME = THD_open_dataset(in_name) ;
       if( insetTIME == NULL )
-        ERROR_exit("Can't open time series dataset '%s'.",in_name);
-
-      Dim = (int *)calloc(4,sizeof(int));
-      DSET_load(insetTIME); CHECK_LOAD_ERROR(insetTIME);
-      Nvox = DSET_NVOX(insetTIME) ;
-      Dim[0] = DSET_NX(insetTIME); Dim[1] = DSET_NY(insetTIME); 
-      Dim[2] = DSET_NZ(insetTIME); Dim[3]= DSET_NVALS(insetTIME); 
+         ERROR_exit("Can't open time series dataset '%s'.",in_name);
+      /* ... and information now extracted, below */
 
       iarg++ ; continue ;
     }
@@ -417,11 +426,6 @@ int main(int argc, char *argv[]) {
       iarg++ ; continue ;
     }
 
-
-
-
-
-
     ERROR_message("Bad option '%s'\n",argv[iarg]) ;
     suggest_best_prog_option(argv[0], argv[iarg]);
     exit(1);
@@ -432,6 +436,50 @@ int main(int argc, char *argv[]) {
     exit(1);
   }
 	
+  Dim = (int *)calloc(4,sizeof(int));
+
+  /* read in and check the inset; then compress it, in case censoring was
+     applied and not already filtered/compressed */
+  if (insetTIME ) {     
+     DSET_load(insetTIME); CHECK_LOAD_ERROR(insetTIME);
+     if( !ISVALID_DSET(insetTIME) )
+        ERROR_exit("Invalid inset.");
+
+     // we will record any censoring found in cen_arr (1=uncen, 0=cen)
+     ncen    = DSET_NVALS(insetTIME);
+     cen_arr = (int *)calloc((size_t) ncen, sizeof(int));
+     if( cen_arr == NULL )
+        ERROR_exit("Could not allocate cen_arr.");
+
+     // do the compression, after which we just use insetTIME_CEN
+     tmp = THD_copy_nonzero_volumes(insetTIME, &insetTIME_CEN,
+                                    cen_arr, ncen);
+     if( tmp ) {
+        free(cen_arr);
+        ERROR_exit("Could not copy nonzero volumes from insetTIME.");
+     }
+
+     Nvox = DSET_NVOX(insetTIME_CEN) ;
+     Dim[0] = DSET_NX(insetTIME_CEN); Dim[1] = DSET_NY(insetTIME_CEN);
+     Dim[2] = DSET_NZ(insetTIME_CEN); Dim[3] = DSET_NVALS(insetTIME_CEN);
+
+     if( Dim[3] < 2 )
+        ERROR_exit("Need at least two nonzero volumes for ReHo.");
+
+     INFO_message("Censor check retained %d of %d volumes.", Dim[3], ncen);
+
+     // free original inset, and just use insetTIME_CEN
+     if( insetTIME != NULL ) {
+        DSET_delete(insetTIME);  /* release dataset contents */
+        free(insetTIME);         /* release dataset structure */
+        insetTIME = NULL;
+     }
+  } else{
+     ERROR_message("No input dataset provided with '-inset ..'");
+    exit(1);
+  }
+
+
   if( (HAVE_ROIS>0) && (Nvox != DSET_NVOX(ROIS)) ) {
     ERROR_message("Data sets of `-inset' and `in_rois' have different numbers of voxels per brik!\n");
     exit(1);
@@ -531,7 +579,7 @@ int main(int argc, char *argv[]) {
            checksum = 0.;
            for( m=0 ; m<Dim[3] ; m++ ) 
               // [PT: May 27, 2017] fixed index 0 -> m
-              checksum+= fabs(THD_get_voxel(insetTIME,idx,m));
+              checksum+= fabs(THD_get_voxel(insetTIME_CEN, idx, m));
            if( checksum > EPS_V ) 
               mskd[i][j][k] = 1;
         }
@@ -661,7 +709,7 @@ int main(int argc, char *argv[]) {
     for( j=0 ; j<Dim[1] ; j++ ) 
       for( i=0 ; i<Dim[0] ; i++ ) {
         if( mskd[i][j][k] ) {
-          DUM = CalcRanksForReHo(INDEX[idx],idx,insetTIME,Nties,Dim[3]);
+          DUM = CalcRanksForReHo(INDEX[idx],idx,insetTIME_CEN,Nties,Dim[3]);
         }
         idx++;
       }
@@ -702,7 +750,7 @@ int main(int argc, char *argv[]) {
   // **************************************************************
   // **************************************************************
 	
-  outsetREHO = EDIT_empty_copy( insetTIME ) ; 
+  outsetREHO = EDIT_empty_copy( insetTIME_CEN ) ; 
 
   EDIT_dset_items( outsetREHO,
                    ADN_datum_all , MRI_float , 
@@ -776,9 +824,12 @@ int main(int argc, char *argv[]) {
   //                    Freeing
   // ************************************************************
   // ************************************************************
-	
-  DSET_delete(insetTIME); 
-  free(insetTIME);
+
+  if( insetTIME_CEN != NULL ) {
+     DSET_delete(insetTIME_CEN);  /* release dataset contents */
+     free(insetTIME_CEN);         /* release dataset structure */
+     insetTIME_CEN = NULL;
+  }
 
   DSET_delete(outsetREHO);
   DSET_delete(MASK);
