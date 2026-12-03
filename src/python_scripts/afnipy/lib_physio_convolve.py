@@ -198,7 +198,8 @@ this list might grow over time), which can be seen with:
 
     return 0
 
-def convolve_with_kernel(x, delt=None, kernel=None, pad_value=None):
+def convolve_with_kernel(x, delt=None, kernel=None, pad_value=None,
+                         pad_window=20.0):
     """Convolve the array x with the response specified by the kernel
 label. See all_kernel_trange.keys() for the list of available kernels.
 We also have to know delt, the time step in x.  
@@ -207,10 +208,12 @@ In Birn et al. (2008), the RRF was convolved with the RVT time series
 that had already been downsampled to the FMRI TR, and we expect users
 to follow suit here.
 
-During the calculation, pad the beginning of x with a constant over the
-kernel's time range (about 50 s for the RRF).  The default constant is
-x's mean; pad_value can fix it when extra post-scan samples are included.
-The causal response requires no ending padding.
+Keep any available pre-scan measurements in x.  During the calculation,
+pad before the beginning of x with a constant over the kernel's time
+range (about 50 s for the RRF).  By default, use the median of the first
+pad_window seconds of x, or all of x if it is shorter.  pad_value can
+override this estimate.  The estimation window is independent of the
+padding duration.  The causal response requires no ending padding.
 
 Parameters
 ----------
@@ -223,7 +226,11 @@ kernel : str
     label of potential response functions, which are listed in
     all_kernel_trange.keys()
 pad_value : float or None
-    Optional value for the initial padding.  None uses the mean of x.
+    Optional value for the initial padding.  None uses a local median.
+pad_window : float
+    Initial window duration in seconds for the default padding estimate.
+    Samples at times less than pad_window from the beginning of x are 
+    included.  Must be finite and >0; ignored when pad_value is provided.
 
 Returns
 -------
@@ -245,19 +252,24 @@ z : array (of floats)
     nx = len(x)
 
     if pad_value is None :
-        meanx = np.mean(x)
+        # use a local window near the start of the data to extrapolate
+        if not np.isfinite(pad_window) or pad_window <= 0 :
+            ab.EP("Need a finite pad_window value >0, not:", pad_window)
+
+        n_local = min(nx, max(1, int(np.ceil(pad_window / delt))))
+        padval = np.median(x[:n_local])
     else:
-        meanx = float(pad_value)
+        padval = float(pad_value)
 
     # num time points to pad input, based on RRF time scale (plus t=0)
     trange  = all_kernel_trange[kernel]
     tscale  = trange[1] - trange[0]
     n_extra = int(np.ceil( tscale / delt )) + 1
 
-    # make intermediate time series (mean zeropadding here); bc RRF is
-    # nonzero for only t>0, we just pad on one side for the convolution
+    # Prepend a constant only before x; retain all supplied measurements.
+    # The kernel is causal, so ending padding is unnecessary.
     ny = nx + n_extra
-    y  = np.ones(ny, dtype=float) * meanx
+    y  = np.ones(ny, dtype=float) * padval
     y[n_extra:] = x
 
     # make response vector h, for convolving with x
