@@ -17,7 +17,9 @@ from datetime import datetime
 #version = '2.0'   # refactor opts processing to be more AFNI-like
 #version = '2.01'  # more refactoring and AFNI-izing, and setting new defaults
 #version = '2.02'  # more help updates and cleaning
-version = '2.1'  # add redraw to interactive mode
+#version = '2.1'   # add redraw to interactive mode
+#version = '2.2'   # add user-chosen green regions for interpolation
+version = '2.3'   # update shifting for RVT, and add for RVTRRF and HRCRF
 
 # ============================================================================
 
@@ -33,10 +35,20 @@ DEF_max_bpm_card = 250.0
 DEF_max_bpm_resp = 60.0
 
 # RVT shifts: either no RVT, direct list, or linspace set of pars
-# (units: sec)
+# (units: sec); NB: these default shifts are chosen from Birn et
+# al. (2008): see Fig 5, left column:
+#   https://pmc.ncbi.nlm.nih.gov/articles/PMC2533266/
 all_rvt_opt = ['rvt_shift_list', 'rvt_shift_linspace']
-DEF_rvt_shift_list     = '0 1 2 3 4'  # split+listified, below, if used
-DEF_rvt_shift_linspace = None         # can be pars for NumPy linspace(A,B,C)
+DEF_rvt_shift_list     = '0 5 10 15 20' # split+listified, below, if used
+DEF_rvt_shift_linspace = None           # pars for NumPy linspace(A,B,C)
+
+# RVTRRF shifts: either no RVTRRF, direct list, or linspace set of pars
+# (units: sec); NB: these default shifts are chosen from Birn et
+# al. (2008): see Fig 5, right column:
+#   https://pmc.ncbi.nlm.nih.gov/articles/PMC2533266/
+all_rvtrrf_opt = ['rvtrrf_shift_list', 'rvtrrf_shift_linspace']
+DEF_rvtrrf_shift_list     = '-10 -5 0 5 10' # split+listified, below, if used
+DEF_rvtrrf_shift_linspace = None            # pars for NumPy linspace(A,B,C)
 
 DEF_regress_types_card = 'retro'
 DEF_regress_types_resp = 'retro rvt'
@@ -250,6 +262,8 @@ DOPTS = {
     'hview'             : False,     # (bool) do show help in text ed?
     'rvt_shift_list'    : None,      # (str) space sep list of nums
     'rvt_shift_linspace': DEF_rvt_shift_linspace, # (str) pars for RVT shift
+    'rvtrrf_shift_list'    : None,   # (str) space sep list of nums
+    'rvtrrf_shift_linspace': DEF_rvtrrf_shift_linspace,
     'regress_types_resp': DEF_regress_types_resp, # (str) if resp, which regr?
     'regress_types_card': DEF_regress_types_card, # (str) if card, which regr?
     'hrcrf_mode'        : DEF_hrcrf_mode,    # (str) HR boundary interval mode

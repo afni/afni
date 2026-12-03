@@ -2025,7 +2025,8 @@ def plot_regressors_rvtrrf(pcobj, label, ext='svg'):
     # process any/all RVTRRF regressors
     for ii in range(nnn):
         key  = tsobj.regress_rvtrrf_keys[ii]
-        ylab = key 
+        ylab = key + '\\n'
+        ylab+= '$\\Delta={}$'.format(pcobj.rvtrrf_shift_list[ii])
 
         data_lab[ii] = ylab
         data_arr[:,ii] = tsobj.regress_dict_rvtrrf[key]

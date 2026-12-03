@@ -441,6 +441,7 @@ Each ts_obj is now held as a value to the data[LABEL] dictionary here
         self.extra_fix_list  = []      # list of to-be-bad values (-> interp)
         self.remove_val_list = []      # list of values to be purged
         self.rvt_shift_list  = []      # list of RVT shift values
+        self.rvtrrf_shift_list = []    # list of RVTRRF shift values
         self.hrcrf_mode = DEF.DEF_hrcrf_mode # str, HR boundary interval mode
         self.retro_sign_mode = DEF.DEF_retro_sign_mode  # str, RETROICOR param
         self.do_scale_regress = True   # bool, center and MAD-scale output
@@ -807,6 +808,7 @@ Each ts_obj is now held as a value to the data[LABEL] dictionary here
         self.extra_fix_list   = copy.deepcopy(AD['extra_fix_list'])
         self.remove_val_list  = copy.deepcopy(AD['remove_val_list'])
         self.rvt_shift_list   = copy.deepcopy(AD['rvt_shift_list'])
+        self.rvtrrf_shift_list = copy.deepcopy(AD['rvtrrf_shift_list'])
         self.do_interact      = AD['do_interact']
         self.do_slibase_out   = AD['do_slibase_out']
     # -----------------------

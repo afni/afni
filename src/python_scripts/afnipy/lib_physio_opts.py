@@ -49,6 +49,7 @@ g_help_dict = {
     'all_volbase_resp'   : DEF.all_volbase_resp,
     'all_volbase_card'   : DEF.all_volbase_card,
     'DEF_rvt_shift_list' : DEF.DEF_rvt_shift_list,
+    'DEF_rvtrrf_shift_list' : DEF.DEF_rvtrrf_shift_list,
 }
 
 g_help_string = """
@@ -223,6 +224,27 @@ off, if preferable.
                        Including 0 may be useful.  Example params: 0 4 5,
                        which lead to shifts of 0, 1, 2, 3 and 4 sec 
                        (def: {rvt_shift_linspace}, use '-rvt_shift_list')
+
+  -rvtrrf_shift_list RSL
+                      :Provide one or more shifts (seconds) for RVTRRF
+                       regressors, independently of the RVT shifts. Positive
+                       values delay the response; negative values advance it.
+                       Including 0 retains an unshifted copy. Alternative:
+                       '-rvtrrf_shift_linspace ..'
+                       All copies use the unshifted RVTRRF's centering and
+                       scaling factors when '-do_scale_regress Yes'.
+                       Shifts are applied to RVT before RRF convolution,
+                       at the physiological sampling resolution.
+                       (def: {DEF_rvtrrf_shift_list})
+
+  -rvtrrf_shift_linspace A B N
+                      :Alternative to '-rvtrrf_shift_list ..'. Provide start,
+                       stop (inclusive), and a positive integer count N, as
+                       for linspace(start, stop, N). Shifts are in seconds
+                       and can be negative, zero or positive. For example,
+                       -10 10 5 gives -10, -5, 0, 5 and 10 seconds.
+                       RVTRRF must be requested via '-regress_types_resp'.
+                       (def: {rvtrrf_shift_linspace}, use '-rvtrrf_shift_list')
 
   -do_slibase_out DSO: Output the older style of physio output from the
                        RetroTS.py days, namely where all regressors are output
@@ -1344,8 +1366,8 @@ args_dict2 : dict
 reconcile_phys_json_with_args.__doc__ = \
     reconcile_phys_json_with_args.__doc__.format(AJM_str=DEF.AJM_str)
 
-def interpret_rvt_shift_linspace_opts(A, B, C):
-    """Three numbers are used to determine the shifts for RVT when
+def interpret_shift_linspace_opts(A, B, C):
+    """Three numbers determine the shifts for RVT or RVTRRF when
 processing.  These get interpreted as Numpy's linspace(A, B, C).  Verify
 that any entered set (which might come from the user) works fine.
 
@@ -1368,7 +1390,17 @@ shift_list : list
 """
 
     try :
+        # do checks on allowed numbers before trying to interpret...
+        if not all(math.isfinite(val) for val in (A, B, C)) or \
+           int(C) != C or C <= 0 :
+            return True, []
+
+        # the actual work
         shift_list = imitation_linspace_mini(A, B, C)
+
+        # ... and another check for well-behaved numbers
+        if not all(math.isfinite(val) for val in shift_list) :
+            return True, []
     except:
         return True, [] 
     
@@ -1544,6 +1576,12 @@ class InOpts:
 
         self.add_opt('rvt_shift_linspace', 3, 'list',
                      'RVT shift linspace parameters')
+
+        self.add_opt('rvtrrf_shift_list', -1, 'list',
+                     'RVTRRF shift values')
+
+        self.add_opt('rvtrrf_shift_linspace', 3, 'list',
+                     'RVTRRF shift linspace parameters')
 
         self.add_opt('min_bpm_resp', 1, 'float',
                      'minimum respiration rate')
@@ -2068,41 +2106,47 @@ ndiff : int
 
     return ndiff
 
-def check_multiple_rvt_shift_opts(args_dict):
-    """Can only use at most one '-rvt_shift*' opt.  Simplest to check for
-that at one time.
+def check_multiple_shift_opts(args_dict, regress_type='rvt'):
+    """Allow at most one shift option for the requested regressor type.
+This function makes sure that only one '-rvt_shift*' is used (if any),
+and also (separately) that only one '-rvtrrf_shift*' option is used (if any).
 
 Parameters
 ----------
 args_dict : dict
     The dictionary of arguments and option values.
+regress_type : str
+    Regressor family, 'rvt' (default) or 'rvtrrf'.
+    Each has independent options.
 
 Returns
 -------
-is_bad : int
+is_fail : int
     Value is 1 if badness from arg usage, 0 otherwise.
 
 """
 
-    is_bad = 0
-    count  = 0
-    lopt   = []
+    is_fail = 0
+    count   = 0
+    lopt    = []
 
     # go through and check, building a list
-    for opt in DEF.all_rvt_opt :
+    for opt in getattr(DEF, 'all_{}_opt'.format(regress_type)) :
         if args_dict[opt] :
             lopt.append('-' + opt)
             count+= 1
 
     # bad if more than one opt was used
     if count > 1 :
-        msg = "more than one '-rvt_shift_*' opt was used:\n"
+        msg = "more than one '-{}_shift_*' opt was used:\n"
+        msg = msg.format(regress_type)
         msg+= "{}\n".format(' '.join(lopt))
         msg+= "... but at most only one can be."
         ab.EP1(msg)
-        is_bad = 1
+        is_fail = 1
 
-    return is_bad
+    return is_fail
+
 
 def interpret_args(args_dict):
 
@@ -2234,7 +2278,7 @@ args_dict2 : dict
 
     # for resp inputs, which volume-based regressors will be created? 
     # There will always be at least one value in this list
-    # NB: check this BEFORE the RVT considerations are parsed; it will 
+    # NB: check this BEFORE the time-shift options are parsed; it will
     # control lots of switches for calculations and outputs 
     if args_dict2['regress_types_resp'] :
         IS_BAD = 0
@@ -2292,7 +2336,7 @@ args_dict2 : dict
     # was used, which is bad; then check for any other opts.  When
     # this full conditional is complete, we should have our shift
     # list, one way or another
-    if check_multiple_rvt_shift_opts(args_dict2) :
+    if check_multiple_shift_opts(args_dict2, 'rvt') :
         sys.exit(1)
     elif args_dict2['rvt_shift_list'] != None :
         # RVT branch A: direct list of shifts from user to make into array
@@ -2351,7 +2395,7 @@ args_dict2 : dict
             # These 3 values get interpreted as (start, stop, N);
             # verify that this is a legit expression
             is_fail, all_shift = \
-                interpret_rvt_shift_linspace_opts(lll[0], lll[1], lll[2])
+                interpret_shift_linspace_opts(lll[0], lll[1], lll[2])
             IS_BAD+= is_fail
 
             # copy original params in place
@@ -2369,6 +2413,91 @@ args_dict2 : dict
         # RVT branch D: use default shifts
         L   = DEF.DEF_rvt_shift_list.split()
         args_dict2['rvt_shift_list'] = [float(ll) for ll in L]
+
+    # RVTRRF considerations: several branches here; first check if >1 opt
+    # was used, which is bad; then check for any other opts.  When
+    # this full conditional is complete, we should have our shift
+    # list, one way or another
+    if check_multiple_shift_opts(args_dict2, 'rvtrrf') :
+        sys.exit(1)
+    elif args_dict2['rvtrrf_shift_list'] != None :
+        # RVTRRF branch A: direct list of shifts from user to make into array
+
+        IS_BAD = 0
+
+        if not(args_dict2['do_out_rvtrrf']) :
+            msg = "RVTRRF calcs were turned off in opt proc; "
+            msg+= "you cannot then use -rvtrrf_shift_list"
+            ab.EP1(msg)
+            IS_BAD = 1
+
+        L = args_dict2['rvtrrf_shift_list'].split()
+
+        try:
+            # make list of floats
+            shift_list = [float(ll) for ll in L]
+            if not shift_list or \
+               not all(math.isfinite(val) for val in shift_list) :
+                raise ValueError('shifts must be nonempty and finite')
+            # and copy list of shifts
+            args_dict2['rvtrrf_shift_list'] = copy.deepcopy(shift_list) 
+        except:
+            msg = "interpreting '-rvtrrf_shift_list ..' args: "
+            msg+= "'{}'".format(args_dict2['rvtrrf_shift_list'])
+            ab.EP1(msg)
+            IS_BAD = 1
+
+        if IS_BAD :  sys.exit(1)
+    elif args_dict2['rvtrrf_shift_linspace'] :
+        # RVTRRF branch B: linspace pars from user, list of ints or floats
+
+        IS_BAD = 0
+
+        if not(args_dict2['do_out_rvtrrf']) :
+            msg = "RVTRRF calcs were turned off in opt proc; "
+            msg+= "you cannot then use -rvtrrf_shift_linspace"
+            ab.EP1(msg)
+            IS_BAD = 1
+
+        # make sure -rvtrrf_shift_linspace had 3 entries
+        L = args_dict2['rvtrrf_shift_linspace'].split()
+        if len(L) != 3 :
+            ab.EP1("'-rvtrrf_shift_linspace ..' takes exactly 3 values.")
+            IS_BAD = 1
+
+        try:
+            # first 2 numbers can be int or float, but last must be int
+            lll     = [float(ll) for ll in L]
+            # ... and check about lossyness in converting last val to int
+            if int(lll[-1]) != lll[-1] :
+                msg = "the 3rd number via '-rvtrrf_shift_linspace ..' "
+                msg+= "must be an int: {}".format(L)
+                ab.EP1(msg)
+                IS_BAD = 1
+
+            lll[-1] = int(lll[-1])
+
+            # These 3 values get interpreted as (start, stop, N);
+            # verify that this is a legit expression
+            is_fail, all_shift = \
+                interpret_shift_linspace_opts(lll[0], lll[1], lll[2])
+            IS_BAD+= is_fail
+
+            # copy original params in place
+            args_dict2['rvtrrf_shift_linspace'] = copy.deepcopy(lll) 
+            # and copy arr of shifts
+            args_dict2['rvtrrf_shift_list'] = copy.deepcopy(all_shift) 
+        except:
+            msg = "interpreting '-rvtrrf_shift_linspace ..' args: "
+            msg+= "'{}'".format(args_dict2['rvtrrf_shift_linspace'])
+            ab.EP1(msg)
+            IS_BAD = 1
+
+        if IS_BAD :  sys.exit(1)
+    else:
+        # RVTRRF branch D: use default shifts
+        L   = DEF.DEF_rvtrrf_shift_list.split()
+        args_dict2['rvtrrf_shift_list'] = [float(ll) for ll in L]
 
     if args_dict2['img_figsize'] :
         # Interpret string to be list of floats.
