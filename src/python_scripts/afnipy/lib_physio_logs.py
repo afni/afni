@@ -498,6 +498,7 @@ def save_cmd_orig(pcobj, verb=1):
     fff.write(aver_str)
     fff.write(comm_str)
     fff.write(cmd_str)
+    fff.write('\n\n')
     fff.close()
     
     if verb :
