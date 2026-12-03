@@ -284,7 +284,7 @@ float ReHoIt(int *LIST, float **RANKS, double *TIED, int *DIM,
     Tfac+= TIED[LIST[i]];
 	
   fac1 = fac2 = (double) M *  M * N;
-  fac1*= (double) 3*(N+1)*(N+1); // fac in numer
+  fac1*= 3*(N+1.0)*(N+1.0); // fac in numer
   fac2*= ((double) N*N)-1; // fac in denom
    
   // now go back through, and do sums over time series RANKS
