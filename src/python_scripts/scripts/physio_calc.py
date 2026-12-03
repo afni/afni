@@ -48,15 +48,19 @@ from afnipy import lib_physio_opts    as lpo
 # ===========================================================================
 
 def main():
+    """Process physiological data and write the requested outputs.
 
-    return 0
+Parameters
+----------
+None
 
+Returns
+-------
+is_fail : int
+    0 after successful processing. Fatal errors may raise SystemExit
+    or another exception before returning.
 
-
-
-# ================================ main =====================================
-
-if __name__ == "__main__":
+    """
 
     # ----------------------- proc cmd line opts ----------------------------
 
@@ -244,3 +248,21 @@ if __name__ == "__main__":
 
     ab.IP("DONE.  Goodbye.")
 
+    return 0
+
+
+# ================================ main =====================================
+
+if __name__ == "__main__":
+    try:
+        is_fail = main()
+    except KeyboardInterrupt:
+        print("\n** ERROR: physio_calc.py interrupted", file=sys.stderr)
+        is_fail = 130
+    except Exception as err:
+        msg = "** ERROR: physio_calc.py failed: "
+        msg+= "{}: {}".format(type(err).__name__, err)
+        print(msg, file=sys.stderr)
+        raise
+
+    sys.exit(is_fail)
