@@ -1,2 +1,2 @@
-__version__ = "AFNI_26.3.14"
+__version__ = "AFNI_26.3.15"
 
