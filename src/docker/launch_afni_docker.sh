@@ -293,7 +293,7 @@ if [[ "$OSTYPE" == "darwin"* ]]; then
     if [[ -z "$disp" ]]; then
         disp="${disp_macos}"
     fi
-elif [[ "$OSTYPE" == "linux-gnu"* ]]; then
+elif [[ "$OSTYPE" == "linux"* ]]; then
     # echo "Running on Linux"
     os="linux"
     ## set default display variable if not set
