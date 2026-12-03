@@ -26,6 +26,99 @@ float FisherZ( double Rcorr)
 }
 */
 
+/*
+  A function to compress censored, 4D datasets, eliminating all-zero volumes:
+  Make an independent copy of A in *B, dropping all-zero volumes.
+  Retained volumes stay in their original order; time gaps are compressed.
+  B must point to a NULL dataset pointer; caller owns *B on success.
+
+  Go through 4D dataset A, find volumes that are not uniformly zero, and copy
+  assemble that potentially smaller set to populate 4D dataset B.
+
+  The 1D int array, cen_arr, must have the same length as A (ncen is the
+  length of cen_arr, and must match the number of time points in A), and
+  will be populated with a 1 when a volume is kept and 0 if censored.
+
+  Return 0 on success, 1 on error (-> includes not having any nonzero vols).
+  On error, *B is unchanged; cen_arr is filled if the volume scan completed.
+*/
+int THD_copy_nonzero_volumes(THD_3dim_dataset *A, THD_3dim_dataset **B,
+                      int *cen_arr, int ncen)
+{
+  int n=0, NA=0, NB=0;
+  int *KEEP=NULL;
+
+  ENTRY("THD_copy_nonzero_volumes");
+
+  // basic checks
+
+  if( !ISVALID_DSET(A) ) {
+    ERROR_message("THD_copy_nonzero_volumes: need valid A.");
+    RETURN(1);
+  }
+
+  if( (B == NULL) || (*B != NULL) || !ISVALID_DSET(A) ) {
+    ERROR_message("THD_copy_nonzero_volumes: need initially null *B.");
+    RETURN(1);
+  }
+
+  NA = DSET_NVALS(A);
+  if( NA < 1 ) {
+    ERROR_message("THD_copy_nonzero_volumes: A has no volumes.");
+    RETURN(1);
+  }
+
+  if( cen_arr == NULL ) {
+    ERROR_message("THD_copy_nonzero_volumes: need allocated cen_arr.");
+    RETURN(1);
+  }
+
+  if( ncen != NA ) {
+    ERROR_message("THD_copy_nonzero_volumes: ncen (%d) must equal NA (%d).",
+                  ncen, NA);
+    RETURN(1);
+  }
+
+  DSET_load(A);
+  if( !DSET_LOADED(A) ) {
+    ERROR_message("THD_copy_nonzero_volumes: could not load A.");
+    RETURN(1);
+  }
+
+  // THD_copy_dset_subs expects the count followed by volume indices
+  KEEP = (int *)calloc((size_t) NA+1, sizeof(int));
+  if( KEEP == NULL ) {
+    ERROR_message("THD_copy_nonzero_volumes: calloc failure.");
+    RETURN(1);
+  }
+
+  for( n=0 ; n<NA ; n++ ) {
+    cen_arr[n] = !mri_allzero(DSET_BRICK(A,n));
+    if( cen_arr[n] ) {
+      NB++;
+      KEEP[NB] = n;
+    }
+  }
+
+  if( NB == 0 ) {
+    free(KEEP);
+    ERROR_message("THD_copy_nonzero_volumes: all volumes in A are zero.");
+    RETURN(1);
+  }
+  KEEP[0] = NB;
+
+  // copy retained data and the corresponding per-volume metadata
+  *B = THD_copy_dset_subs(A, KEEP);
+  free(KEEP);
+  if( *B == NULL ) {
+    ERROR_message("THD_copy_nonzero_volumes: could not copy volumes.");
+    RETURN(1);
+  }
+
+  RETURN(0);
+}
+
+
 int CalcAveRTS(int *LIST, double *RAT, THD_3dim_dataset *T, 
                int *DIM, int *Nv, float *W)
 {
