@@ -405,6 +405,8 @@ off, if preferable.
   -verb V             :Integer values to control verbosity level
                        (def: {verb})
 
+  -show_valid_opts    :show valid options for this program
+
   -disp_all_slice_patterns DSP
                       :Display all allowed slice pattern names?
                        Allowed values are: Yes, 1, No, 0
@@ -1075,6 +1077,11 @@ int : int
         print(DEF.version, flush=True)
         return 1
 
+    # display program opts
+    if args_dict['show_valid_opts'] :
+        inopts.valid_opts.show('', 1)
+        return 1
+
     # slice patterns, from list somewhere
     if args_dict['disp_all_slice_patterns'] :
         lll = UTIL.g_valid_slice_patterns
@@ -1633,6 +1640,9 @@ class InOpts:
 
         self.add_opt('verb', 1, 'int',
                      'verbosity level')
+
+        self.add_opt('show_valid_opts', 0, 'flag',
+                     'display all valid options')
 
         self.add_opt('disp_all_slice_patterns', 1, 'yesno',
                      'show valid slice timing patterns')

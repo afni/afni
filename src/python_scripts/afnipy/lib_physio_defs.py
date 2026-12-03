@@ -255,6 +255,7 @@ DOPTS = {
     'max_bpm_resp'      : DEF_max_bpm_resp, # (float) max breaths per min
     'max_bpm_card'      : DEF_max_bpm_card, # (float) max beats per min
     'verb'              : 0,         # (int) verbosity level
+    'show_valid_opts'   : False,     # (flag) display valid opts
     'disp_all_slice_patterns' : 'No', # (str) Yes/1, No/0 -> bool after parsing
     'disp_all_opts'     : 'No',      # (str) Yes/1, No/0 -> bool after parsing
     'ver'               : False,     # (bool) do show ver num?
