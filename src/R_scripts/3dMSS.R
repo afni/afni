@@ -24,7 +24,7 @@ help.MSS.opts <- function (params, alpha = TRUE, itspace='   ', adieu=FALSE) {
              ================== Welcome to 3dMSS ==================
        Program for Voxelwise Multilevel Smoothing Spline (MSS) Analysis
 #+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Version 1.2.0, November 12, 2026
+Version 1.2.1, December 1, 2026
 Author: Gang Chen (gangchen@mail.nih.gov)
 Website - https://afni.nimh.nih.gov/gangchen_homepage
 SSCC/NIMH, National Institutes of Health, Bethesda MD 20892, USA
@@ -400,15 +400,18 @@ read.MSS.opts.batch <- function (args=NULL, verb = 0) {
              ) ),
 
       '-jointTest' = apl(n = 1, d = NA, h = paste(
-   "-jointTest TERMS: Jointly test one or more terms in the model specified by -model.",
-   "         TERMS gives the model terms to remove when constructing a nested reduced",
-   "         model. For example:",
-   "           -model 's(age,k=10)+s(age,k=10,by=grp)+s(Subj,bs=\"re\")'",
-   "           -jointTest 's(age,k=10)+s(age,k=10,by=grp)'",
-   "         compares the full model with the reduced model s(Subj,bs=\"re\").",
-   "         When -jointTest is invoked, both full and reduced models are fitted by ML",
-   "         and compared using the approximate multi-model anova.gam test. This option",
-   "         is available for -model with either the gam or bam engine.\n", sep = '\n'
+   "-jointTest TERMS: Bonferroni minimum-p global test of selected model terms.",
+   "         Example: -jointTest 's(pain)+ti(time,pain)'",
+   "         Terms must match -model, including basis arguments (spaces may differ).",
+   "         Uses p_global = min(1, K*min(p_1,...,p_K)) from the single fitted model.",
+   "         Parametric terms use omnibus pTerms.table tests; smooth terms use",
+   "         s.table tests. Factor-by expansions count as separate component tests.",
+   "         No reduced model is fitted. gam uses REML; bam uses fREML, with or",
+   "         without this option. JointTest retains chi-square-20 p-value encoding.",
+   "         JointTestStatus is 1 for a valid result, -1 for unavailable component",
+   "         p-values, and 0 for an unprocessed voxel or failed model fit.",
+   "         Calibration inherits the approximate component tests; this adjustment",
+   "         is within voxel and does not correct multiplicity across voxels.\n", sep = '\n'
              ) ),
 
       '-mrr' = apl(n = 1, d = 1, h = paste(
@@ -720,23 +723,46 @@ process.MSS.opts <- function (lop, verb = 0) {
 ################# MSS Computation functions ##############################
 #################################################################################
 
-# Construct a nested reduced model by removing the terms requested in -jointTest.
-# Term matching is based on R's parsed term labels rather than string substitution.
-makeReducedFormula <- function(fullFormula, jointTerms) {
-   jtForm <- as.formula(paste0('~', jointTerms))
-   fullTT <- terms(fullFormula, keep.order=TRUE)
-   jointTT <- terms(jtForm, keep.order=TRUE)
-   fullLabels <- attr(fullTT, 'term.labels')
-   jointLabels <- attr(jointTT, 'term.labels')
-   missingTerms <- setdiff(jointLabels, fullLabels)
-   if(length(missingTerms) > 0)
-      stop(paste0('The following -jointTest term(s) are not present in -model: ',
-                  paste(missingTerms, collapse=', ')))
-   dropIdx <- match(jointLabels, fullLabels)
-   reducedTT <- drop.terms(fullTT, dropx=dropIdx, keep.response=TRUE)
-   reducedFormula <- formula(reducedTT)
-   environment(reducedFormula) <- environment(fullFormula)
-   reducedFormula
+# Resolve requested formula terms to summary.gam component tests once per model.
+# Whitespace is ignored, but arguments and their order must match -model.
+resolveJointTests <- function(fullFit, fullFormula, jointTerms) {
+   canonical <- function(x) vapply(x, function(z)
+      paste(deparse(parse(text=z)[[1]], width.cutoff=500L), collapse=""), "")
+   requested <- attr(terms(as.formula(paste0("~", jointTerms)),
+                           keep.order=TRUE), "term.labels")
+   available <- attr(terms(fullFormula, keep.order=TRUE), "term.labels")
+   if(!length(requested)) stop("-jointTest must specify at least one model term.")
+   idx <- match(canonical(requested), canonical(available))
+   if(anyNA(idx)) stop(paste("-jointTest terms absent from -model:",
+                            paste(requested[is.na(idx)], collapse=", ")))
+   sm <- summary(fullFit)
+   tests <- list()
+   for(term in available[idx]) {
+      parsed <- mgcv::interpret.gam(as.formula(paste0("yy~", term)))
+      if(length(parsed$smooth.spec)) {
+         for(spec in parsed$smooth.spec) {
+            label <- spec$label
+            if(is.null(label)) stop(paste("Cannot resolve smooth term:", term))
+            # Factor-by smooths can expand one formula term into several tests.
+            labels <- vapply(fullFit$smooth, function(z) z$label, "")
+            hit <- which(labels == label)
+            if(!length(hit) && !is.null(spec$by) && spec$by != "NA")
+               hit <- which(startsWith(labels, label))
+            if(!length(hit)) stop(paste("No fitted smooth test found for:", term))
+            for(j in hit) tests[[length(tests)+1L]] <-
+               list(table="s.table", label=labels[j])
+         }
+      } else {
+         # pTerms.table supplies one omnibus test per parametric formula term,
+         # including factors; do not combine individual dummy-coefficient tests.
+         hit <- match(canonical(term), canonical(rownames(sm$pTerms.table)))
+         if(is.na(hit)) stop(paste("No parametric term test found for:", term))
+         tests[[length(tests)+1L]] <-
+            list(table="pTerms.table", label=rownames(sm$pTerms.table)[hit])
+      }
+   }
+   keys <- vapply(tests, function(z) paste(z$table,z$label,sep="::"), "")
+   tests[!duplicated(keys)]
 }
 
 # Common fitting interface for the -model pathway.
@@ -748,57 +774,22 @@ fitMSS <- function(formula, data, method) {
    } else stop(paste0('Unknown -fitEngine: ', lop$fitEngine))
 }
 
-# Joint nested-model test. The full fit is already ML when -jointTest is requested,
-# so only the reduced model requires an additional fit at each spatial element.
-jointMSSTest <- function(fullFit, reducedFormula, data) {
-   reducedFit <- NULL
-   try(reducedFit <- fitMSS(reducedFormula, data, 'ML'), silent=TRUE)
-   if(is.null(reducedFit)) return(NA_real_)
-   aa <- NULL
-   try(aa <- anova(reducedFit, fullFit, test='Chisq'), silent=TRUE)
-   if(is.null(aa) || nrow(aa) < 2) return(NA_real_)
-   pcol <- grep('^Pr\\(', colnames(aa))
-   if(length(pcol) != 1) return(NA_real_)
-   p <- as.numeric(aa[2, pcol])
-   if(!is.finite(p)) return(NA_real_)
-   max(min(p, 1), 1e-16)
+# Single-fit Bonferroni minimum-p global test: min(1, K * min(p)).
+# K counts distinct selected component tests (including factor-by expansions).
+# Missing/invalid p-values invalidate the result; never silently omit them.
+jointMSSTest <- function(modelSummary, tests) {
+   p <- vapply(tests, function(z) {
+      tab <- modelSummary[[z$table]]
+      if(is.null(tab) || !(z$label %in% rownames(tab))) return(NA_real_)
+      col <- grep("p-value|^Pr", colnames(tab))
+      if(length(col) != 1L) return(NA_real_)
+      as.numeric(tab[z$label, col])
+   }, 0.0)
+   if(!length(p) || any(!is.finite(p) | p < 0 | p > 1)) return(NA_real_)
+   min(1, length(p) * min(p))
 }
 
 # MSS: multilevel smoothing splines using mgcv::gam() or mgcv::bam()
-#runMSS <- function(myData, DM, tag) {
-#   #browser()
-#   Stat <- rep(0, lop$nBrk)
-#   if(!all(myData == 0)) {
-#      #DM$yy <- myData
-#      fm <- NULL
-#      options(warn=-1)
-#      lop$mm$mf$yy <- myData
-#      lop$mm$y    <- myData
-#      #try(fm <- fitMSS(lop$mrr, DM, lop$fitMethod), silent=TRUE)
-#      #try(fm <- gam(lop$mrr, data=DM), silent=TRUE)
-#      try(fm <- gam(G=lop$mm), silent=TRUE)
-#      if(!is.null(fm)) { # model successful
-#         tmp <- NULL;
-#	 ll <- c(t(summary(fm)$p.table[,c('Estimate', 't value')])) # parameters
-#	 pp <- summary(fm)$s.table[,'p-value'] # smooths
-#         pp <- replace(pp, pp<1e-16, 1e-16) # prevent 0 p-value in the output, causing NANs in chi-sq 
-#         if(is.null(lop$vt)) try(tmp <- predict(fm, lop$Pred, se.fit = T), silent=TRUE) else
-#            try(tmp <- predict(fm, lop$Pred, se.fit = T, exclude=lop$vt[2]), silent=TRUE)
-#         if(!is.null(tmp)) { # prediction successful
-#            if(is.null(lop$vt)) { 
-#               #Stat <- c(ll, qchisq(pp, statDF, lower.tail = F), jointStat, summary(fm)$r.sq, c(rbind(tmp$fit, tmp$se.fit)))
-#               Stat <- c(ll, qnorm(pp/2, lower.tail = F), summary(fm)$r.sq, c(rbind(tmp$fit, tmp$se.fit)))
-#            } else
-#            #Stat <- c(ll, qchisq(pp, statDF, lower.tail = F), jointStat, summary(fm)$r.sq, c(rbind(tmp$fit[1:lop$nr], 
-#            Stat <- c(ll, qnorm(pp/2, lower.tail = F), summary(fm)$r.sq, c(rbind(tmp$fit[1:lop$nr],
-#                      tmp$se.fit[1:lop$nr])))
-#         } else Stat[1:(length(ll)+length(pp))] <- c(ll, qnorm(pp/2, lower.tail = F), summary(fm)$r.sq)
-#         #{ baseStat <- c(ll, qchisq(pp, statDF, lower.tail=FALSE), jointStat, summary(fm)$r.sq); Stat[seq_along(baseStat)] <- baseStat }
-#      }
-#   }
-#   return(Stat)
-#}
-# runMSS(inData[30,30,30,], lop$dataStr, 0)
 
 runMSS <- function(myData, DM, tag) {
    #browser()
@@ -815,14 +806,17 @@ runMSS <- function(myData, DM, tag) {
       #try(fm <- gam(G=lop$mm), silent=TRUE)
       if(!is.null(fm)) { # model successful
          tmp <- NULL;
-         ll <- c(t(summary(fm)$p.table[,c('Estimate', 't value')])) # parameters
+         sm <- summary(fm)
+         ll <- c(t(sm$p.table[,c('Estimate', 't value')])) # parameters
          pp <- summary(fm)$s.table[,'p-value'] # smooths
          pp <- replace(pp, pp<1e-16, 1e-16) # prevent 0 p-value in the output, causing NANs in chi-sq
          jointStat <- NULL
+         jointStatus <- NULL
          if(!is.null(lop$jointTest)) {
-            jp <- jointMSSTest(fm, lop$mrrReduced, DM)
-            if(is.na(jp)) jointStat <- 0 else
-               jointStat <- qchisq(jp, statDF, lower.tail=FALSE)
+            jp <- jointMSSTest(sm, lop$jointTests)
+            jointStatus <- if(is.na(jp)) -1 else 1
+            jointStat <- if(is.na(jp)) 0 else
+               qchisq(max(jp, 1e-16), statDF, lower.tail=FALSE)
          }
          if(is.null(lop$vt)) try(tmp <- predict(fm, lop$Pred, se.fit = T), silent=TRUE) else
             try(tmp <- predict(fm, lop$Pred, se.fit = T, exclude=lop$vt[2]), silent=TRUE)
@@ -830,21 +824,21 @@ runMSS <- function(myData, DM, tag) {
             if(is.null(lop$vt)) {
 	       if(!is.null(lop$sdiff)) {
                   try(tt<- sdiff(fm, lop$Pred, lop$sdiffGrp[1], lop$sdiffGrp[2], lop$sdiff), silent=TRUE)
-                  Stat <- c(ll, qchisq(pp, statDF, lower.tail = F), jointStat, summary(fm)$r.sq, c(rbind(tmp$fit, tmp$se.fit)),
+                  Stat <- c(ll, qchisq(pp, statDF, lower.tail = F), jointStat, jointStatus, summary(fm)$r.sq, c(rbind(tmp$fit, tmp$se.fit)),
 		            c(rbind(tt$diff[1:lop$nd], tt$se[1:lop$nd])))
-	       } else Stat <- c(ll, qchisq(pp, statDF, lower.tail = F), jointStat, summary(fm)$r.sq, c(rbind(tmp$fit, tmp$se.fit)))
+	       } else Stat <- c(ll, qchisq(pp, statDF, lower.tail = F), jointStat, jointStatus, summary(fm)$r.sq, c(rbind(tmp$fit, tmp$se.fit)))
                #Stat <- c(ll, qnorm(pp/2, lower.tail = F), summary(fm)$r.sq, c(rbind(tmp$fit, tmp$se.fit)))
             } else {
 	       if(!is.null(lop$sdiff)) {
                   try(tt<- sdiff(fm, lop$Pred, lop$sdiffGrp[1], lop$sdiffGrp[2], lop$sdiff), silent=TRUE)
-                  Stat <- c(ll, qchisq(pp, statDF, lower.tail = F), jointStat, summary(fm)$r.sq, c(rbind(tmp$fit[1:lop$nr], tmp$se.fit[1:lop$nr])),
+                  Stat <- c(ll, qchisq(pp, statDF, lower.tail = F), jointStat, jointStatus, summary(fm)$r.sq, c(rbind(tmp$fit[1:lop$nr], tmp$se.fit[1:lop$nr])),
                             c(rbind(tt$diff[1:lop$nd], tt$se[1:lop$nd])))
-               } else Stat <- c(ll, qchisq(pp, statDF, lower.tail = F), jointStat, summary(fm)$r.sq, c(rbind(tmp$fit[1:lop$nr],
+               } else Stat <- c(ll, qchisq(pp, statDF, lower.tail = F), jointStat, jointStatus, summary(fm)$r.sq, c(rbind(tmp$fit[1:lop$nr],
                       #Stat <- c(ll, qnorm(pp/2, lower.tail = F), summary(fm)$r.sq, c(rbind(tmp$fit[1:lop$nr],
                       tmp$se.fit[1:lop$nr])))
 	    }
          } else #Stat[1:(length(ll)+length(pp))] <- c(ll, qnorm(pp/2, lower.tail = F), summary(fm)$r.sq)
-         { baseStat <- c(ll, qchisq(pp, statDF, lower.tail=FALSE), jointStat, summary(fm)$r.sq); Stat[seq_along(baseStat)] <- baseStat }
+         { baseStat <- c(ll, qchisq(pp, statDF, lower.tail=FALSE), jointStat, jointStatus, summary(fm)$r.sq); Stat[seq_along(baseStat)] <- baseStat }
       }
    }
    return(Stat)
@@ -1031,16 +1025,12 @@ sdiff <- function(model, newdata, g1, g2, var, unconditional = FALSE) { #alpha =
 
 fm<-NULL
 lop$mrr <- as.formula(paste0('yy~',lop$mrr))
-lop$fitMethod <- if(is.null(lop$jointTest)) {
-   if(lop$fitEngine == 'bam') 'fREML' else 'REML'
-} else 'ML'
+lop$fitMethod <- if(lop$fitEngine == 'bam') 'fREML' else 'REML'
+lop$jointTests <- NULL
 if(!is.null(lop$jointTest)) {
-   lop$mrrReduced <- makeReducedFormula(lop$mrr, lop$jointTest)
-   cat('\nJoint test requested: models will be fitted with ML.\n')
-   cat('Full model:    ', paste(deparse(lop$mrr), collapse=''), '\n')
-   cat('Reduced model: ', paste(deparse(lop$mrrReduced), collapse=''), '\n')
-   cat('Fit engine:    ', lop$fitEngine, '\n\n')
-} else lop$mrrReduced <- NULL
+   cat("\nJointTest: single-fit Bonferroni minimum-p global test.\n")
+   cat("No reduced model; fitting method:", lop$fitMethod, "\n")
+}
 #chi_DF <- NULL
 while(is.null(fm)) {
    lop$dataStr$yy <- inData[ii, jj, kk,]
@@ -1051,7 +1041,10 @@ while(is.null(fm)) {
       if(!is.null(fm)) {
          print(sprintf("Runtime per spatial element: %.3f sec", tt[3]))
          if(!is.null(lop$jointTest)) {
-            jptest <- jointMSSTest(fm, lop$mrrReduced, lop$dataStr)
+            lop$jointTests <- resolveJointTests(fm, lop$mrr, lop$jointTest)
+             cat("Selected component tests:", paste(vapply(lop$jointTests,
+                 function(z) z$label, ""), collapse=", "), "\n")
+             jptest <- jointMSSTest(summary(fm), lop$jointTests)
             if(is.na(jptest)) {
                fm <- NULL
             } else {
@@ -1060,7 +1053,7 @@ while(is.null(fm)) {
          }
          tmp <- NULL; if(!is.null(fm)) try(tmp <- summary(fm), silent=TRUE)
          if(is.null(tmp)) fm <- NULL else {
-            lop$nBrk <- 2*nrow(summary(fm)$p.table)+nrow(summary(fm)$s.table)+ifelse(is.null(lop$jointTest),0,1)+1  # joint test (optional) + R.sq
+            lop$nBrk <- 2*nrow(summary(fm)$p.table)+nrow(summary(fm)$s.table)+ifelse(is.null(lop$jointTest),0,2)+1  # joint test (optional) + R.sq
             if(!is.null(lop$prediction)) {
                tmp <- NULL
                #if(is.null(lop$vt)) try(tmp <- predict(fm$gam, lop$Pred, se.fit = T), silent=TRUE) else
@@ -1137,6 +1130,7 @@ if(dimy==1 & dimz==1) { # 1D data
          cat("Z slice #", kk, "done: ", format(Sys.time(), "%D %H:%M:%OS3"), "\n")
       }
    }
+   if(lop$nNodes > 1) stopCluster(cl)
    # convert to 4D
    dim(Stat) <- c(dimx_n*nSeg, 1, 1, lop$nBrk)
    # remove the trailers (padded 0s)
@@ -1174,7 +1168,7 @@ Stat[is.na(Stat)] <- 0
 if(!is.null(lop$mrr)) {
    brickNames <- c(c(rbind(rownames(summary(fm)$p.table), paste0(rownames(summary(fm)$p.table), '-Z'))),
       rownames(summary(fm)$s.table))
-   if(!is.null(lop$jointTest)) brickNames <- c(brickNames, 'JointTest')
+   if(!is.null(lop$jointTest)) brickNames <- c(brickNames, 'JointTest', 'JointTestStatus')
    brickNames <- c(brickNames, 'R.sq')
    if(!is.null(lop$Pred)) brickNames <- c(brickNames, c(rbind(as.character(lop$Pred[1:lop$nr,1]),
       paste0(as.character(lop$Pred[1:lop$nr,1]),'.se'))))
