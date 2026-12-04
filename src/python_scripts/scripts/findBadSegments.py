@@ -3498,8 +3498,8 @@ compareLECWwithMahalanobis(OutDir, respiratoryTimeSeries,
 
 # Output regressors using the Mahalanobis-corrected respiratory peaks and
 # troughs (cardiac peaks are the same as for LECW)
-outputRegressors(cardiacPeaks, Mahalanobis_resp_peaks, Mahalanobis_resp_troughs, 
-                 cardiacTimeSeries, samp_freq, sys.argv, tag='MAHALANOBIS')
+# outputRegressors(cardiacPeaks, Mahalanobis_resp_peaks, Mahalanobis_resp_troughs, 
+#                  cardiacTimeSeries, samp_freq, sys.argv, tag='MAHALANOBIS')
 
 # Output Mahalanobis cardiac peaks
 if OutDir[-1]=='/':
