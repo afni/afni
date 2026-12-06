@@ -1500,7 +1500,7 @@ else if ("${wdir}" != "" ) then
         echo "** ERROR: user-entered wdir exists in odir:"
         echo "   ${odir}/${tmp_dir}"
         echo "   Must be renamed/removed before proceeding"
-        got BAD_EXIT
+        goto BAD_EXIT
     endif
 endif
 
