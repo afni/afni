@@ -522,6 +522,7 @@ set do_quit = "QUITT"            # quick-quit; not subject to change
 # tmp dir, in case under- and overlays are in separate dirs
 set tmp_code = `3dnewid -fun11`  # should be essentially unique hash
 set tmp_dir  = "__tmp_chauf_${tmp_code}"
+set wdir     = ""
 set DO_CLEAN = 1
 set my_clean = "-no_clean"
 set read_dir = ""
@@ -1212,6 +1213,13 @@ while ( $ac <= $#argv )
     else if ( "$argv[$ac]" == "-dry_run" ) then
         set DO_DRY_RUN = 1
 
+    # allow user to control temp work dir, like if saving and wanting 
+    # to use it; cannot contain path info
+    else if ( "$argv[$ac]" == "-wdir" ) then
+        if ( $ac >= $#argv ) goto FAIL_MISSING_ARG
+        @ ac += 1
+        set wdir = "$argv[$ac]"
+
     else
         echo "** unexpected option #$ac = '$argv[$ac]'"
         exit 2
@@ -1475,6 +1483,25 @@ endif
 
 if ( "${ftype}" != "MPEG" ) then
     setenv AFNI_IMSAVE_WARNINGS NO
+endif
+
+# check possible user-provided temp workdir name (e.g., if one wants
+# to save+use it later); reassign tmp_dir if user did and it is valid
+if ( "${wdir}" =~ */* ) then
+    echo "** ERROR: use-entered wdir cannot contain path info:"
+    echo "   ${wdir}"
+    goto BAD_EXIT
+else if ("${wdir}" != "" ) then
+    set tmp_dir = "${wdir}"
+
+    # ... and then make sure it doesn't exist already, which could
+    # lead to confusion in the code/output
+    if ( -e "${odir}/${tmp_dir}" ) then
+        echo "** ERROR: user-entered wdir exists in odir:"
+        echo "   ${odir}/${tmp_dir}"
+        echo "   Must be renamed/removed before proceeding"
+        got BAD_EXIT
+    endif
 endif
 
 # -------------------- make temp working dir
@@ -3519,6 +3546,12 @@ COMMAND OPTIONS ~1~
 -dry_run           :run all the parts of the chauffeur *except* making 
                     the images; this is useful if we just want the
                     '-cmd2script ..' script, for example.
+
+-wdir WDIR         :user-specified temporary working directory, which will
+                    be made in outdir, as specified by the prefix. This
+                    can contain no path information, it is just a name.
+                    If not provided, the program creates a temporary one
+                    with lots of random characters.
 
 -no_clean          :by default, the temporary directory of copying
                     files and such is now (as of July 8, 2018)
