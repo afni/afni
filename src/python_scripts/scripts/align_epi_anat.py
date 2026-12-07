@@ -638,7 +638,7 @@ cite is:
 ## BEGIN common functions across scripts (loosely of course)
 class RegWrap:
    def __init__(self, label):
-      self.align_version = "1.65" # software version (update for changes)
+      self.align_version = "1.66" # software version (update for changes)
       self.label = label
       self.valid_opts = None
       self.user_opts = None
@@ -971,7 +971,13 @@ class RegWrap:
                  "The transformation will be applied to the\n"
                  "anatomical data before aligning to the EPI\n"
                  "instead of using the built-in obliquity matrices,\n"
-                 "if any")
+                 "if any. The matrix maps anatomical coordinates to\n"
+                 "EPI coordinates (3dWarp -matvec_in2out convention).\n"
+                 "In 3dAllineate terms, supply the EPI-to-anatomy\n"
+                 "-1Dmatrix_apply matrix for either output direction.\n"
+                 "It is applied even with -deoblique off or -prep_off;\n"
+                 "these options disable automatic obliquity matching,\n"
+                 "not an explicitly supplied transformation.")
       self.valid_opts.add_opt('-post_matrix', 1, [], \
          helpstr="Apply an additional transformation from a 1D file.\n"
                  "This transformation will be applied to the anatomical\n"
@@ -3379,7 +3385,9 @@ class RegWrap:
       ps.anat_ns0 = n    # pre-obliquing or edging skullstripped anat
 
       # match obliquity of anat to epi data
-      if(self.deoblique_flag or ps.align_centers):
+      # for -pre_matrix, added for TM by PJM:
+      #honor it with -deoblique off
+      if(self.deoblique_flag or ps.align_centers or self.pre_matrix!=""):
          # if either anat or epi is oblique or 
          #   there is a pre-transformation matrix,
          #   move anat to match epi
