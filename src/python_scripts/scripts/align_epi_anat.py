@@ -3386,7 +3386,7 @@ class RegWrap:
 
       # match obliquity of anat to epi data
       # for -pre_matrix, added for TM by PJM:
-      #honor it with -deoblique off
+      # honor it with -deoblique off
       if(self.deoblique_flag or ps.align_centers or self.pre_matrix!=""):
          # if either anat or epi is oblique or 
          #   there is a pre-transformation matrix,
