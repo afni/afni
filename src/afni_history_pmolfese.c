@@ -55,6 +55,12 @@
 
 afni_history_struct pmolfese_history[] = {
 
+ {  6 , DEC , 2026 , PJM , "align_epi_anat.py" , MINOR , TYPE_BUG_FIX ,
+   "honor -pre_matrix with -deoblique off or -prep_off" ,
+   "Apply the supplied 3x4 matrix even when automatic obliquity matching\n"
+   "is disabled; clarify the matrix direction in the full help."
+ } ,
+
 /* PR #1048 */
 { 20, NOV , 2026 , PJM , "3dInSync" , MINOR , TYPE_NEW_OPT,
    "Add '-window_taper' for boxcar or Hann temporal weights.",
