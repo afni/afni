@@ -619,15 +619,16 @@ static void THD_roi_mean_ts_internal( THD_3dim_dataset *dset , intvec *vox ,
       every voxel, which dominated atlas preprocessing on dense 2 mm data. */
    for( tt=0 ; tt<nvals ; tt++ ){
      void *ar=DSET_ARRAY(dset,tt) ; float fac=DSET_BRICK_FACTOR(dset,tt) ;
+     double sum=0.0 ;  /* Keep weak fluctuations on a large ROI baseline. */
      if( ar==NULL ) continue ;
      if( fac<=0.0f ) fac=1.0f ;
 #define ACCUM_ROI_MEAN(type,expr)                                                \
      do { type *src=(type *)ar ;                                                \
           if( fac==1.0f ) for( ii=0 ; ii<vox->nar ; ii++ ){                    \
-            float vv=(float)(expr) ; out[tt]+=vv ;                              \
+            float vv=(float)(expr) ; sum+=vv ;                                  \
             if( keep != NULL && vv != 0.0f ) keep[tt]=1 ;                       \
           } else for( ii=0 ; ii<vox->nar ; ii++ ){                             \
-            float vv=(float)(expr)*fac ; out[tt]+=vv ;                          \
+            float vv=(float)(expr)*fac ; sum+=vv ;                              \
             if( keep != NULL && vv != 0.0f ) keep[tt]=1 ;                       \
           }                                                                      \
      } while(0)
@@ -641,7 +642,7 @@ static void THD_roi_mean_ts_internal( THD_3dim_dataset *dset , intvec *vox ,
        default: break ;
      }
 #undef ACCUM_ROI_MEAN
-     out[tt] /= (float)vox->nar ;
+     out[tt] = (float)(sum/vox->nar) ;
    }
 
    /* detrending the mean is the same as averaging detrended voxels */

@@ -1,6 +1,7 @@
 #include "thd_rsa.h"
 
 #include <math.h>
+#include <float.h>
 #include <limits.h>
 #include <stdio.h>
 #include <string.h>
@@ -134,6 +135,7 @@ static int masked_rdm_test( void )
    float neural[6]={0.0f,1.0f,9.0f,1.0f,9.0f,9.0f},r ; int perm[4]={1,2,3,0} ;
    if( fd1<0 || fd2<0 ){ fprintf(stderr,"FAIL masked RDM temp files\n") ; return 1 ; }
    close(fd1) ; close(fd2) ;
+   unlink(out) ;  /* The writer refuses existing files unless overwrite is set. */
    fp=fopen(in,"w") ;
    fprintf(fp,"0 0 1 .\n0 0 1 .\n1 1 0 .\n. . . 0\n") ; fclose(fp) ;
    sm=THD_simmat_read_1D(in,4) ;
@@ -532,13 +534,105 @@ static int temporal_inference_test(void)
    return fail;
 }
 
+/* Compare ordinary and every circular-lag entry to a double reference using
+   the actual float inputs. Scales span float underflow/overflow in products;
+   offset series exercise loss of precision before final float storage. */
+static int feature_precision_test( void )
+{
+   const float scales[]={1.0e-38f,1.0e-20f,1.0f,1.0e10f,1.0e19f,1.0e30f} ;
+   enum { NT=257, NS=3 } ;
+   float input[NS*NT],prep[NS*NT],norm[NS],table[3*NT] ;
+   unsigned char need[3*NT] ;
+   THD_simmat *sm=THD_simmat_new(NS) ;
+   int trial,metric,i,j,k,lag,pair,fail=0 ;
+   if( sm==NULL ) return 1 ;
+   for( trial=0 ; trial<8 ; trial++ ){
+     for( i=0 ; i<NS ; i++ ) for( k=0 ; k<NT ; k++ ){
+       double v=sin((i+1)*(k+1)*0.17)+0.25*cos(k*0.31+i) ;
+       input[i*NT+k]=(trial<6) ? (float)(scales[trial]*v)
+                              : (float)((trial==6?20.0:1000.0)+v) ;
+     }
+     for( metric=SIM_COSINE ; metric<=SIM_EUCLID ; metric++ ){
+       if( THD_simmat_fill_from_features(sm,NT,input,metric,NULL,NULL) ||
+           THD_simmat_lag_table(NS,NT,input,metric,NULL,table,prep,norm) ){
+         fprintf(stderr,"FAIL feature construction: trial=%d metric=%d\n",trial,metric) ;
+         fail=1 ; continue ;
+       }
+       for( i=0,pair=0 ; i<NS ; i++ ) for( j=i+1 ; j<NS ; j++,pair++ ){
+         for( lag=0 ; lag<NT ; lag++ ){
+           double want,ab=0.0,aa=0.0,bb=0.0,ss=0.0,tol ;
+           for( k=0 ; k<NT ; k++ ){
+             double x=input[i*NT+k],y=input[j*NT+(k+lag)%NT] ;
+             ab+=x*y ; aa+=x*x ; bb+=y*y ; ss+=(x-y)*(x-y) ;
+           }
+           want=(metric==SIM_COSINE) ? ab/(sqrt(aa)*sqrt(bb)) : sqrt(ss) ;
+           /* A few float ulps, including subnormal output rounding. */
+           tol=2.0*FLT_EPSILON*fabs(want)+2.0e-45 ;
+           if( fabs((double)table[pair*NT+lag]-want)>tol ||
+               (lag==0 && fabs((double)sm->mat[i*NS+j]-want)>tol) ){
+             fprintf(stderr,"FAIL feature precision: trial=%d metric=%d lag=%d\n",trial,metric,lag) ;
+             fail=1 ; break ;
+           }
+         }
+       }
+       for( k=0 ; k<3*NT ; k++ ){ need[k]=(k%3==0) ; table[k]=-99.0f ; }
+       if( THD_simmat_lag_table(NS,NT,input,metric,need,table,prep,norm) ) fail=1 ;
+       for( k=0 ; k<3*NT ; k++ ) if( !need[k] && table[k]!=-99.0f ) fail=1 ;
+     }
+   }
+   memset(input,0,sizeof(input)) ;
+   if( THD_simmat_fill_from_features(sm,NT,input,SIM_COSINE,NULL,NULL) ||
+       sm->mat[1]!=0.0f ||
+       THD_simmat_lag_table(NS,NT,input,SIM_COSINE,NULL,table,prep,norm) ) fail=1 ;
+   for( k=0 ; k<3*NT ; k++ ) if( table[k]!=0.0f ) fail=1 ;
+   input[0]=NAN ;
+   if( !THD_simmat_fill_from_features(sm,NT,input,SIM_COSINE,NULL,NULL) ||
+       !THD_simmat_lag_table(NS,NT,input,SIM_COSINE,NULL,table,prep,norm) ) fail=1 ;
+   THD_simmat_free(sm) ; return fail ;
+}
+
+/* Rescaling either the target or components must preserve fitted CV. Check
+   both held-subject and held-subject/condition folds and true constants. */
+static int fit_scale_test( void )
+{
+   const float scales[]={1.0f,1.0e-13f,1.0e-30f,1.0e20f} ;
+   int c=0,fold[6]={0,0,0,1,1,1},axis,which,t,i,j,k,ss,fail=0 ;
+   float tri[45],z[6],weight[1],reference[2]={0},r ; unsigned char valid[6] ;
+   THD_simmat *model=THD_simmat_new(6),*mv[]={model} ;
+   THD_rsa_fitmodel fm={1,&c,0.1f} ; THD_rsa_condfold cf={6,2,fold} ;
+   THD_rsa_fitws *ws=THD_rsa_fitws_new(THD_RSA_CONDITIONS,3,6,1) ;
+   if( !model || !ws ) return 1 ;
+   for( axis=0 ; axis<2 ; axis++ ) for( which=0 ; which<2 ; which++ )
+     for( t=0 ; t<4 ; t++ ){
+       for( i=0,k=0 ; i<6 ; i++ ) for( j=i+1 ; j<6 ; j++,k++ ){
+         float v=(float)(i*i+j+1) ;
+         model->mat[i*6+j]=model->mat[j*6+i]=v*(which?scales[t]:1.0f) ;
+         for( ss=0 ; ss<3 ; ss++ )
+           tri[ss*15+k]=(v*(ss+1)+ss+0.3f*((k+ss)%3))*(which?1.0f:scales[t]) ;
+       }
+       r=THD_rsa_fit_cv(THD_RSA_CONDITIONS,3,6,tri,NULL,&fm,mv,NULL,
+                        axis?&cf:NULL,ws,weight,z,valid) ;
+       if( t==0 && which==0 ) reference[axis]=r ;
+       if( fabsf(r-reference[axis])>2e-6f || !closef(weight[0],1.0f) ) fail=1 ;
+       for( i=0 ; i<(axis?6:3) ; i++ ) if( !valid[i] ) fail=1 ;
+     }
+   for( i=0 ; i<45 ; i++ ) tri[i]=1.0e-20f ;
+   r=THD_rsa_fit_cv(THD_RSA_CONDITIONS,3,6,tri,NULL,&fm,mv,NULL,NULL,ws,weight,z,valid) ;
+   if( r!=0.0f || weight[0]!=0.0f ) fail=1 ;
+   for( i=0 ; i<3 ; i++ ) if( valid[i] ) fail=1 ;
+   THD_simmat_free(model) ; THD_rsa_fitws_free(ws) ;
+   if( fail ) fprintf(stderr,"FAIL fitted CV scale invariance/constant folds\n") ;
+   return fail ;
+}
+
 int main( void )
 {
    int fail=condition_rdm_test()+second_order_test()+masked_rdm_test()+noise_failure_test()
            +pearson_tie_precision_test()+pearson_lag_precision_test()
            +participant_outcome_test()+fitted_workflow_test()
            +resample_workflow_test()+bootstrap_workflow_test()+runresolved_test()
-           +phase_surrogate_test()+temporal_inference_test() ;
+           +phase_surrogate_test()+temporal_inference_test()
+           +feature_precision_test()+fit_scale_test() ;
    if( fail ) return 1 ;
    puts("PASS thd_rsa geometry, fitted CV, grouped resampling, bootstrap, run-resolved and temporal inference") ;
    return 0 ;

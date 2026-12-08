@@ -1091,7 +1091,10 @@ def run_checks(BIN, work, threads, verbose):
           rc23 == 0 and len(r23) == 3 and np.allclose(got23, ref23, atol=2e-6),
           "rc=%d 3dRSA=%s ref=%s %s" % (rc23, got23, ref23, o23.strip()[-100:]))
 
-    rc23s, o23s = rsa([x if x != "rhoa" else "spearman" for x in f23base[:-2]] +
+    # Keep the two runs' saved matrices separate under the overwrite policy.
+    f23spearman = [x if x != "rhoa" else "spearman" for x in f23base[:-2]]
+    f23spearman[f23spearman.index("-save_rdm") + 1] = f23save + "_spearman"
+    rc23s, o23s = rsa(f23spearman +
                       ["-prefix", os.path.join(work, "f23_spearman")], env=env1)
     r23s = read_table(os.path.join(work, "f23_spearman.rsa.1D"), "NN")[1] \
         if rc23s == 0 else []

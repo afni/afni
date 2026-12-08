@@ -364,6 +364,14 @@ static float rsa_fit_pearson( int n, float *a, float *b )
    return (float)(ab/sqrt(aa*bb)) ;
 }
 
+/* Scale for a relative degeneracy threshold; no floor in physical units. */
+static double rsa_fit_maxabs( int n, const float *v )
+{
+   double mx=0.0 ; int ii ;
+   for( ii=0 ; ii<n ; ii++ ) if( fabs((double)v[ii])>mx ) mx=fabs((double)v[ii]) ;
+   return mx ;
+}
+
 /*! Fit standardized nonnegative ridge regression by cyclic coordinate descent.
     lambda is scaled by the number of training dyads, so its meaning is stable
     across ROI type and sample size.  Returns 0 for a degenerate fold. */
@@ -373,7 +381,10 @@ static int rsa_fit_nnls_ridge( int m, int p, float ridge, THD_rsa_fitws *fw )
    for( ii=0 ; ii<m ; ii++ ) ym+=fw->y[ii] ;
    ym/=m ;
    for( ii=0 ; ii<m ; ii++ ){ double d=fw->y[ii]-ym ; ys+=d*d ; }
-   ys=sqrt(ys/m) ; if( !(ys>1.0e-12) ) return 0 ;
+   /* Standardization must not depend on the physical units of the RDM.
+      Allow small real variance but reject constants and summation roundoff. */
+   ys=sqrt(ys/m) ;
+   if( !(ys>64.0*DBL_EPSILON*rsa_fit_maxabs(m,fw->y)) ) return 0 ;
    for( ii=0 ; ii<m ; ii++ ) fw->y[ii]=(float)((fw->y[ii]-ym)/ys) ;
    memset(fw->pred,0,sizeof(float)*m) ; memset(fw->w,0,sizeof(float)*p) ;
    for( cc=0 ; cc<p ; cc++ ){
@@ -381,7 +392,8 @@ static int rsa_fit_nnls_ridge( int m, int p, float ridge, THD_rsa_fitws *fw )
      for( ii=0 ; ii<m ; ii++ ) xm+=fw->x[cc][ii] ;
      xm/=m ;
      for( ii=0 ; ii<m ; ii++ ){ double d=fw->x[cc][ii]-xm ; xs+=d*d ; }
-     xs=sqrt(xs/m) ; if( !(xs>1.0e-12) ) return 0 ;
+     xs=sqrt(xs/m) ;
+     if( !(xs>64.0*DBL_EPSILON*rsa_fit_maxabs(m,fw->x[cc])) ) return 0 ;
      fw->xmean[cc]=(float)xm ; fw->xsd[cc]=(float)xs ;
      for( ii=0 ; ii<m ; ii++ ) fw->x[cc][ii]=(fw->x[cc][ii]-fw->xmean[cc])/fw->xsd[cc] ;
    }

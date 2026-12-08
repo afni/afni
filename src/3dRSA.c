@@ -762,6 +762,8 @@ typedef struct {
     expanded to all of its member conditions. */
 typedef THD_rsa_cond_resample RSA_cond_resample ;
 
+/* Report skipped training folds for the observed fit (weights requested),
+   without emitting a diagnostic for each permutation of the same model. */
 static float rsa_fit_cv(int axis, int ns, int ni, float *rdm, THD_simmat *neural,
                          RSA_fitmodel *fm, THD_simmat **mv, int *perm,
                          RSA_condfold *cf, RSA_fitws *ws, float *weights,
@@ -769,9 +771,23 @@ static float rsa_fit_cv(int axis, int ns, int ni, float *rdm, THD_simmat *neural
 {
    THD_rsa_fitmodel model={fm->ncomp,fm->comp,fm->ridge};
    THD_rsa_condfold folds;
+   unsigned char *ownvalid=NULL ; float result ; int nf=ns,ii,nok=0 ;
    if(cf){ folds.ncond=cf->ncond; folds.nfold=cf->nfold; folds.fold=cf->fold; }
-   return THD_rsa_fit_cv(axis,ns,ni,rdm,neural,&model,mv,perm,cf?&folds:NULL,
-                         ws,weights,foldz,valid);
+   if(cf) nf*=cf->nfold ;
+   if( weights!=NULL && valid==NULL ){
+     ownvalid=(unsigned char *)calloc((size_t)nf,1) ;
+     if( ownvalid==NULL ) ERROR_exit("3dRSA: cannot allocate fitted-fold validity") ;
+     valid=ownvalid ;
+   }
+   result=THD_rsa_fit_cv(axis,ns,ni,rdm,neural,&model,mv,perm,cf?&folds:NULL,
+                         ws,weights,foldz,valid) ;
+   if( weights!=NULL ){
+     for( ii=0 ; ii<nf ; ii++ ) nok+=(valid[ii]!=0) ;
+     if( nok<nf ) WARNING_message("3dRSA: fitted model %s: %d/%d training folds "
+                                  "usable at this location; degenerate folds omitted%s",
+                                  fm->name,nok,nf,nok?"":" (cvR and weights set to zero)") ;
+   }
+   free(ownvalid) ; return result ;
 }
 
 static double rsa_dset_bytes( THD_3dim_dataset *ds )
@@ -1919,14 +1935,18 @@ void usage_3dRSA(int detail)
 "              brains'.  Use it when that is the natural way to state your\n"
 "              hypothesis; otherwise prefer 'euclid'.\n"
 "\n"
-"  ** annak and nn are EXACTLY orthogonal, for any number of subjects, and\n"
-"     independently of your data.  'nn' depends on the rank DIFFERENCE and\n"
-"     'annak' on the rank SUM, and over the complete set of pairs those two\n"
-"     are uncorrelated.  So running both on one column is two genuinely\n"
-"     independent tests, and there is nothing to disentangle between them --\n"
-"     they need '-model_joint' no more than two unrelated variables would.\n"
-"     What DOES need disentangling is two correlated behavioral scales\n"
-"     (MADRS and HAM-D, say), or a behavior and a confound.\n"
+"  Raw-value rules use float inputs and exact floating-point ties. Decimal\n"
+"  subtraction can split mathematically equal differences. For scores on a\n"
+"  known measurement grid, convert to integer grid units before input (e.g.,\n"
+"  5.8 -> 58 for tenths), or supply a model_mat with the intended ties. No\n"
+"  tolerance is inferred: merging nearby differences could erase real spacing.\n"
+"\n"
+"  ** With untied scores, the complete off-diagonal annak and nn model vectors\n"
+"     have zero Pearson correlation (for at least three subjects). Tied scores\n"
+"     can break this symmetry; inspect the generated models with -save_rdm.\n"
+"     Zero model correlation does not establish independent statistical tests\n"
+"     or remove multiple-testing concerns. Use -model_joint when estimating\n"
+"     unique associations among correlated models or controlling confounds.\n"
 "\n"
 "-------------------------------------------------------------------\n"
 "  -model_mat LABEL FFF -- read a matrix from a file   ~2~\n"
@@ -2101,6 +2121,8 @@ void usage_3dRSA(int detail)
 "  * Components and training neural values are standardized inside each fold.\n"
 "    Nonnegative ridge regression learns weights.  Accuracy is the mean\n"
 "    held-subject Fisher-z correlation, returned as '_cvR'.\n"
+"    Degenerate training folds are omitted with a warning. If none remain,\n"
+"    cvR and weights are zero; this is not evidence of a measured null effect.\n"
 "  * Every label permutation repeats the COMPLETE nested fit.  IS-RSA jointly\n"
 "    relabels subjects in all components; classic RSA jointly relabels their\n"
 "    condition labels.  Raw/FDR/max-FWE inference therefore includes fitting.\n"
@@ -2477,7 +2499,10 @@ void usage_3dRSA(int detail)
 "                            correction, so its smallest p is 1/(N+1).\n"
 "                         ++ N=0 SKIPS inference.  In '-mode RSA' it then falls\n"
 "                            back to a parametric one-sample t across the (\n"
-"                            independent) subjects, a legitimate z.  In '-mode\n"
+"                            independent) subjects, a legitimate z. Identical\n"
+"                            nonzero subject Fisher scores have zero variance;\n"
+"                            the limiting t can yield a reported p of 0. Other\n"
+"                            very small p-values can also print as 0. In '-mode\n"
 "                            RSA -classic_null conditions', N=0 is rejected:\n"
 "                            the fixed-effects null has no parametric replacement.\n"
 "                            In '-mode\n"
@@ -2645,7 +2670,13 @@ void usage_3dRSA(int detail)
 "                 dataset 'PPP', in which each ROI is painted with its own\n"
 "                 result: two sub-bricks per model, the effect and a z-score\n"
 "                 marked as such so it thresholds in the AFNI GUI.\n"
-"                 Default prefix is 'RSA'.\n"
+"                 Default prefix is 'RSA'. Existing tables and saved matrices\n"
+"                 are refused unless AFNI overwrite is enabled (-overwrite).\n"
+"                 A failed -save_rdm write terminates with a nonzero status.\n"
+"                 Classic group _r and nc_low/nc_high Fisher-average subject\n"
+"                 scores: correlations beyond +/-0.999329 map to z=+/-4.\n"
+"                 A perfect group fit therefore reports tanh(4) ~ 0.999329,\n"
+"                 rather than 1. This does not change the single IS-RSA _r.\n"
 "                 ++ Per-ROI/voxel inference gives three multiplicity handles per\n"
 "                    model, from least to most stringent: the raw permutation p\n"
 "                    ('_p'), a Benjamini-Hochberg FDR q over the ROIs ('_q'), and\n"
@@ -2754,9 +2785,9 @@ void usage_3dRSA(int detail)
 "   Convert very small physical-unit amplitudes to larger working units\n"
 "   before input; for example, multiply magnetometer values in tesla by\n"
 "   1e15 to express them in femtotesla. Float storage can represent native\n"
-"   MEG amplitudes, but some intermediate products can underflow: cosine\n"
-"   similarity is one affected path. Direct Pearson feature comparisons\n"
-"   accumulate in double precision, but this does not make every metric\n"
+"   MEG amplitudes, but some intermediate products can underflow. Direct\n"
+"   Pearson, cosine, and Euclidean feature matrices accumulate in double\n"
+"   precision, but float storage does not make every metric\n"
 "   or later RDM comparison safe at arbitrarily small scales.\n"
 "   Use the same positive conversion factor across subjects, conditions,\n"
 "   and runs, and apply it to BOTH patterns/betas and their residuals when\n"
@@ -4224,7 +4255,7 @@ static FILE *rsa_subject_output(char *prefix,const char *suffix,char *path,size_
    FILE *fp;
    if(snprintf(path,size,"%s%s",prefix,suffix)>=(int)size)
      ERROR_exit("3dRSA: subject output path is too long");
-   if(THD_deathcon() && THD_is_file(path)) ERROR_exit("3dRSA: output %s already exists",path);
+   if(!THD_ok_overwrite() && THD_is_file(path)) ERROR_exit("3dRSA: output %s already exists",path);
    fp=fopen(path,"w"); if(!fp) ERROR_exit("3dRSA: cannot write %s",path);
    return fp;
 }
@@ -6979,12 +7010,23 @@ int main( int argc , char *argv[] )
      }
    }
 
+   /* Refuse a stale table before emitting any new saved matrices. The writer
+      checks again when opening the table, including the AFNI -overwrite policy. */
+   if( !subject_outcome ){
+     char fn[THD_MAX_NAME] ;
+     if( snprintf(fn,sizeof(fn),"%s.rsa.1D",prefix)>=(int)sizeof(fn) )
+       ERROR_exit("3dRSA: output path is too long") ;
+     if( !THD_ok_overwrite() && THD_is_file(fn) )
+       ERROR_exit("3dRSA: output %s already exists (use -overwrite)",fn) ;
+   }
+
    if( save_rdm != NULL ){
      char fn[THD_MAX_NAME] ;
      for( mm=0 ; mm < nmod ; mm++ ){
        if( mod[mm].mat == NULL ) continue ;   /* -model_dset varies per ROI */
        sprintf(fn,"%s_model_%s.1D",save_rdm,mod[mm].name) ;
-       THD_simmat_write_1D( fn , mod[mm].mat ) ;
+       if( !THD_simmat_write_1D(fn,mod[mm].mat) )
+         ERROR_exit("3dRSA: failed to save matrix %s",fn) ;
      }
    }
 
@@ -7038,14 +7080,16 @@ int main( int argc , char *argv[] )
      if( save_rdm != NULL ){
        char fn[THD_MAX_NAME] ;
        snprintf(fn,sizeof(fn),"%s_model_%s.1D",save_rdm,mod[0].name) ;
-       THD_simmat_write_1D(fn,mod[0].mat) ;
+       if( !THD_simmat_write_1D(fn,mod[0].mat) )
+         ERROR_exit("3dRSA: failed to save matrix %s",fn) ;
        if( rdm_over==RDM_BRICK ){
          THD_simmat *ss=THD_simmat_new(nitem) ;
          for( jj=0 ; jj<nsub ; jj++ ){
            THD_tri_to_simmat(nitem,seed_srdm+(size_t)jj*ntri,ss) ;
            ss->is_dist=(runset!=NULL || neu_metric==SIM_EUCLID) ;
            snprintf(fn,sizeof(fn),"%s_seed_subj%04d.1D",save_rdm,jj) ;
-           THD_simmat_write_1D(fn,ss) ;
+           if( !THD_simmat_write_1D(fn,ss) )
+             ERROR_exit("3dRSA: failed to save matrix %s",fn) ;
          }
          THD_simmat_free(ss) ;
        }
@@ -8288,7 +8332,8 @@ int main( int argc , char *argv[] )
          if( save_rdm != NULL ){
            char fn[THD_MAX_NAME] ;
            sprintf(fn,"%s_roi%04d.1D",save_rdm,rl->val[kk_]) ;
-           THD_simmat_write_1D( fn , neural ) ;
+           if( !THD_simmat_write_1D(fn,neural) )
+             ERROR_exit("3dRSA: failed to save matrix %s",fn) ;
          }
 
          /* Assemble this ROI's models.  Fixed ones are shared across ROIs; a
@@ -9326,9 +9371,7 @@ int main( int argc , char *argv[] )
 
      {  char fn[THD_MAX_NAME] ; FILE *fp ;
 
-        sprintf(fn,"%s.rsa.1D",prefix) ;
-        fp = fopen(fn,"w") ;
-        if( fp == NULL ) ERROR_exit("3dRSA: can't write '%s'",fn) ;
+        fp=rsa_subject_output(prefix,".rsa.1D",fn,sizeof(fn)) ;
 
         fprintf(fp,"# 3dRSA output\n") ;
         fprintf(fp,"# output schema: 3dRSA-rsa-v2\n") ;
@@ -9839,7 +9882,10 @@ int main( int argc , char *argv[] )
           fprintf(fp,"\n") ;
         }
         }
-        fclose(fp) ;
+        { int failed=ferror(fp) ;
+          if( fclose(fp)!=0 ) failed=1 ;
+          if( failed ) ERROR_exit("3dRSA: failed to write table %s",fn) ;
+        }
         if( !quiet ) INFO_message("3dRSA: wrote table %s",fn) ;
      }
 

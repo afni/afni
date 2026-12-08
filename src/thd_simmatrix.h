@@ -95,10 +95,10 @@ extern int THD_simmat_fill_from_features( THD_simmat *sm, int nfeat, float *F,
     standard strict-upper-triangle pair order.  Optional need[] has the same
     layout and skips lags absent from the shared draw set. prep [nit*nfeat] and
     norm[nit] are caller-owned scratch, allowing one allocation per worker.
-    Pearson reuses double means and sums of squares for each pair's lags,
-    rounding only final correlations to float; its prep/norm scratch is unused.
-    Spearman ranks and centers each series once;
-    cosine retains its level; Euclidean stores direct squared-difference sums.
+    Pearson and cosine reuse double means/norms for each pair's lags, rounding
+    only final correlations to float; Euclidean accumulates squared differences
+    in double and stores their square root. These metrics do not use prep/norm.
+    Spearman ranks and centers each series once in prep/norm.
     Returns 0 on success. */
 extern int THD_simmat_lag_table( int nit, int nfeat, float *F, int metric,
                                  unsigned char *need, float *table,
@@ -209,8 +209,9 @@ extern int THD_noise_whalf( int nvox, int nresid, float *R, float *Whalf,
     of off-diagonal entries to mark that dyad as outside the model's estimand. */
 extern THD_simmat * THD_simmat_read_1D( char *fname, int nexpect ) ;
 
-/*! Write as a 1D file.  Complete matrices use mri_write_1D; masked entries are
-    written as '.', so that THD_simmat_read_1D can read them back unchanged. */
+/*! Write as a 1D file, honoring AFNI overwrite settings. Masked entries are
+    written as '.' for THD_simmat_read_1D. Return 1 on success, 0 on I/O error.
+    Complete .tsv output retains mri_write_1D's extension-specific writer. */
 extern int THD_simmat_write_1D( char *fname, THD_simmat *sm ) ;
 
 /*! Number of finite strict-upper-triangle dyads, and whether any are masked.

@@ -124,3 +124,94 @@ pip install rsatoolbox scipy && python3 rsatoolbox_crosscheck.py  # validates or
 ## Not covered
 
 IS-RSA behavioral model rules (annak/nn/euclid/match), `-model_dset`, `-model_series`, temporal nulls, bootstrap intervals, commonality/contrast inference, searchlight, surface, `-subject_outcome` regression, F21/S6 unbalanced crossnobis. The existing developer tests in `src/pmolfese/tests/` cover some of these.
+
+## December 2026 audit verification (2026-12-08)
+
+The separately supplied December report and proposed patch were checked against
+this checkout on macOS arm64. They were treated as claims to verify, not applied
+wholesale. The baseline was rebuilt before testing. Its existing five audit
+modules passed all 619 strict checks. The report's `test6_isrsa.py` and
+`probe_edge_cases.py` were not present in this checkout, so its claimed extra
+43 checks and 662-check total were not independently rerun.
+
+Confirmed findings and disposition:
+
+- **F1, feature arithmetic:** reproduced cosine/Euclidean underflow, overflow,
+  and offset-dependent accumulation error. Both ordinary matrices and circular
+  relative-lag tables now accumulate in double and convert the final entry to
+  float. Cosine clips numerical excursions outside [-1, 1]. Zero-vector cosine
+  retains its existing value of zero. Pearson's existing arithmetic is retained.
+- **F2, fitted-model scale:** reproduced skipped CV folds for small Euclidean
+  RDMs. Replaced the absolute standard-deviation floor with
+  `64 * DBL_EPSILON * max(abs(training_vector))`, independently for the target
+  and each component. Constant training vectors still fail. Observed fits now
+  warn with the number of usable training folds, including when all folds are
+  skipped and the returned effect/weights are zero.
+- **F3, decimal ties:** reproduced the effect, but **rejected the proposed
+  automatic merging**. Float input cannot establish the intended decimal
+  measurement grid. For example, exactly representable scores
+  `100000000 + 8*i` have real differences 8, 16, 24, etc.; the proposed tolerance
+  is about 48 and merges these distinct distances. Defaults remain unchanged.
+  Help now recommends integer measurement units or an explicitly tied model
+  matrix. A regression fixture gives Spearman r=0.184334 for decimal float
+  scores versus 0.184615 for integer grid units, and checks each against its
+  actual input contract. It also guards against collapsing the large-offset
+  integer spacings.
+- **F4, saved output:** reproduced exit status zero after failed matrix writes
+  and replacement of an existing result table. Tables now require explicit
+  AFNI overwrite permission, matching saved matrices. The existing table is
+  checked before matrices are emitted; all requested matrix-write return values
+  are checked. Complete and dot-masked 1D writers honor the same overwrite
+  policy and detect buffered write/close errors. The existing complete-matrix
+  TSV dispatch remains delegated to the AFNI writer. Output is not transactional:
+  an error can leave earlier files from the failed run, but exits nonzero.
+- **F5, orthogonality:** reproduced a Pearson model correlation of 0.093505 for
+  tie-group sizes 2,3,1,2,4, versus effectively zero for untied ranks. Help now
+  restricts the zero-correlation statement to complete untied model vectors
+  and removes the claim that this establishes independent tests. Model-model
+  correlation diagnostics were already implemented; no new diagnostic was
+  needed.
+- **F6, Fisher clipping:** confirmed the existing convention and documented it.
+  Perfect classic group fits and ceilings return approximately tanh(4), not 1.
+  Identical nonzero subject scores can produce p=0; this is not the only reason
+  a printed p-value can be zero. No estimator or clipping limit was changed.
+- **ROI mean accumulation:** also reproduced the informational finding with a
+  30,000-voxel ROI on a large baseline. The accumulator is now double, preserving
+  brick scaling, zero-censor flags, and float output.
+
+New regression coverage lives in `test6_precision_edges.py`, and in the existing
+`test_rsa.c` and `test_patterns.c` units. The Python module is included in
+`run_all.py` and registered as CTest `3dRSA:precision-edges`. C tests check every
+circular lag against a double reference, feature scales from 1e-38 to 1e30,
+large offsets, zero/nonfinite inputs, both subject and subject/condition fitted
+CV, and scaled ROI means. New numerical C tests failed against the baseline
+objects and passed after the fixes.
+
+Validation after the fixes on macOS arm64:
+
+- Makefile and CMake builds of `3dRSA`, `3dInSync`, and `1dTrdm` succeeded.
+- The original **619/619** strict audit checks passed on both `3dRSA` builds;
+  the new edge suite passed **35/35** on both builds (654 checks combined).
+- The broader `run_numeric.py` suite passed **324/324** checks against the
+  Makefile `3dRSA`, including atlas/searchlight and thread comparisons. One test
+  now uses a separate saved-RDM prefix for its second comparison run, rather
+  than relying on a failed overwrite being ignored. Its native AFNI-format
+  fixture used a freshly built local `3dcopy`.
+- `run_trdm_numeric.py` passed **91/91** checks against the Makefile `1dTrdm`
+  and `3dRSA` executables.
+- The extended RSA and pattern C units passed against both builds. CTest's
+  `3dRSA:1d-oracle`, `3dInSync:edges-oracle`, and new precision-edge gate passed.
+- `git diff --check` passed. Build outputs and synthetic data are not source
+  changes; no generated artifacts are included in the patch.
+
+Reproduce the audit checks with a fresh output directory:
+
+```sh
+RSA_BIN=/absolute/path/to/3dRSA python3 src/pmolfese/tests/rsa_audit/run_all.py /tmp/rsa-audit-fresh
+ctest --test-dir build/macos-arm64 -R '3dRSA:precision-edges|thd_(rsa|patterns):unit' --output-on-failure
+```
+
+Remaining limits: similarity/distance storage is still float; double feature
+accumulation does not make all downstream comparators safe for arbitrarily
+extreme RDM scales. No automatic decimal-grid inference was introduced. The
+external rsatoolbox-package crosscheck was not run.

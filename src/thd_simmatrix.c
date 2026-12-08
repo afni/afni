@@ -100,7 +100,7 @@ static float simmat_pearson_corr( int n, const float *x, const float *y )
 int THD_simmat_fill_from_features( THD_simmat *sm, int nfeat, float *F,
                                     int metric, float *sc1, float *sc2 )
 {
-   int nit,ii,jj,kk,ownsc=0 ; size_t qq,ntot ; float val,sa,sb,sab,dd ;
+   int nit,ii,jj,kk,ownsc=0 ; size_t qq,ntot ; float val ;
 
    if( sm == NULL || sm->mat == NULL || sm->n < 2 || nfeat < 2 || F == NULL ||
        metric < SIM_PEARSON || metric > SIM_EUCLID ) return 1 ;
@@ -137,19 +137,26 @@ int THD_simmat_fill_from_features( THD_simmat *sm, int nfeat, float *F,
            val = THD_pearson_corr( nfeat , sc1 , sc2 ) ;
          break ;
 
-         case SIM_COSINE:
-           sa = sb = sab = 0.0f ;
+         case SIM_COSINE: {
+           /* Promote before multiplication: finite float features can have
+              squares (or products of squared norms) outside float range. */
+           double sa=0.0,sb=0.0,sab=0.0,rr=0.0 ;
            for( kk=0 ; kk < nfeat ; kk++ ){
-             sab += a[kk]*b[kk] ; sa += a[kk]*a[kk] ; sb += b[kk]*b[kk] ;
+             double xa=a[kk],xb=b[kk] ;
+             sab+=xa*xb ; sa+=xa*xa ; sb+=xb*xb ;
            }
-           val = (sa > 0.0f && sb > 0.0f) ? sab/sqrtf(sa*sb) : 0.0f ;
-         break ;
+           if( sa>0.0 && sb>0.0 ) rr=sab/(sqrt(sa)*sqrt(sb)) ;
+           if( rr>1.0 ) rr=1.0 ; else if( rr< -1.0 ) rr= -1.0 ;
+           val=(float)rr ;
+         } break ;
 
-         case SIM_EUCLID:
-           sab = 0.0f ;
-           for( kk=0 ; kk < nfeat ; kk++ ){ dd = a[kk]-b[kk] ; sab += dd*dd ; }
-           val = sqrtf(sab) ;
-         break ;
+         case SIM_EUCLID: {
+           double ss=0.0 ;
+           for( kk=0 ; kk < nfeat ; kk++ ){
+             double dd=(double)a[kk]-(double)b[kk] ; ss+=dd*dd ;
+           }
+           val=(float)sqrt(ss) ;
+         } break ;
        }
        if( !isfinite(val) ){
          if( ownsc ){ free(sc1) ; free(sc2) ; }
@@ -238,7 +245,7 @@ int THD_simmat_lag_table( int nit, int nfeat, float *F, int metric,
                           unsigned char *need, float *table,
                           float *prep, float *norm )
 {
-   int ii,jj,kk,ll,ky,pair=0 ; size_t qq,ntot ; float mean,ss,dot,dd,*x,*y ;
+   int ii,jj,kk,ll,ky,pair=0 ; size_t qq,ntot ; float mean,ss,dot,*x,*y ;
 
    if( nit < 2 || nfeat < 2 || F == NULL || table == NULL ||
        prep == NULL || norm == NULL || metric < SIM_PEARSON ||
@@ -246,29 +253,40 @@ int THD_simmat_lag_table( int nit, int nfeat, float *F, int metric,
    ntot=(size_t)nit*(size_t)nfeat ;
    for( qq=0 ; qq<ntot ; qq++ ) if( !isfinite(F[qq]) ) return 1 ;
 
-   /* Match simmat_pearson_corr for the temporal null as well as the observed
-      matrix. Centering into float prep[] would already lose precision before
-      a double dot product. Keep pair means and SS in double, reuse them over
-      all requested lags, and round only the final correlations to float. */
-   if( metric == SIM_PEARSON ){
+   /* Match the observed matrix's double accumulation for the temporal null.
+      Centering into float prep[] would lose precision for Pearson; float
+      squared norms would overflow/underflow for cosine. Reuse double pair
+      means and norms over the requested lags and round only final entries. */
+   if( metric != SIM_SPEARMAN ){
      for( ii=0 ; ii<nit ; ii++ ) for( jj=ii+1 ; jj<nit ; jj++,pair++ ){
        double xm=0.0,ym=0.0,xx=0.0,yy=0.0,den ;
        x=F+(size_t)ii*nfeat ; y=F+(size_t)jj*nfeat ;
-       for( kk=0 ; kk<nfeat ; kk++ ){ xm+=x[kk] ; ym+=y[kk] ; }
-       xm/=nfeat ; ym/=nfeat ;
+       if( metric == SIM_PEARSON ){
+         for( kk=0 ; kk<nfeat ; kk++ ){ xm+=x[kk] ; ym+=y[kk] ; }
+         xm/=nfeat ; ym/=nfeat ;
+       }
        for( kk=0 ; kk<nfeat ; kk++ ){
          double a=(double)x[kk]-xm,b=(double)y[kk]-ym ;
          xx+=a*a ; yy+=b*b ;
        }
-       den=sqrt(xx*yy) ;
+       den=(metric==SIM_PEARSON) ? sqrt(xx*yy) : sqrt(xx)*sqrt(yy) ;
        for( ll=0 ; ll<nfeat ; ll++ ){
          double xy=0.0 ; float val ;
          if( need != NULL && !need[(size_t)pair*nfeat+ll] ) continue ;
          for( kk=0,ky=ll ; kk<nfeat ; kk++ ){
-           xy+=((double)x[kk]-xm)*((double)y[ky]-ym) ;
+           if( metric == SIM_EUCLID ){
+             double diff=(double)x[kk]-(double)y[ky] ; xy+=diff*diff ;
+           } else xy+=((double)x[kk]-xm)*((double)y[ky]-ym) ;
            if( ++ky == nfeat ) ky=0 ;
          }
-         val=(xx>0.0 && yy>0.0) ? (float)(xy/den) : 0.0f ;
+         if( metric == SIM_EUCLID ) val=(float)sqrt(xy) ;
+         else {
+           double rr=(xx>0.0 && yy>0.0) ? xy/den : 0.0 ;
+           if( metric == SIM_COSINE ){
+             if( rr>1.0 ) rr=1.0 ; else if( rr< -1.0 ) rr= -1.0 ;
+           }
+           val=(float)rr ;
+         }
          if( !isfinite(val) ) return 1 ;
          table[(size_t)pair*nfeat+ll]=val ;
        }
@@ -281,11 +299,9 @@ int THD_simmat_lag_table( int nit, int nfeat, float *F, int metric,
    for( ii=0 ; ii < nit ; ii++ ){
      x=prep+(size_t)ii*nfeat ;
      memcpy(x,F+(size_t)ii*nfeat,sizeof(float)*nfeat) ;
-     if( metric == SIM_SPEARMAN ) rank_order_float(nfeat,x) ;
-     if( metric == SIM_SPEARMAN ){
-       mean=0.5f*(nfeat-1) ;
-       for( kk=0 ; kk < nfeat ; kk++ ) x[kk] -= mean ;
-     }
+     rank_order_float(nfeat,x) ;
+     mean=0.5f*(nfeat-1) ;
+     for( kk=0 ; kk < nfeat ; kk++ ) x[kk] -= mean ;
      for( ss=0.0f,kk=0 ; kk < nfeat ; kk++ ) ss += x[kk]*x[kk] ;
      norm[ii]=ss ;
    }
@@ -294,19 +310,12 @@ int THD_simmat_lag_table( int nit, int nfeat, float *F, int metric,
      x=prep+(size_t)ii*nfeat ; y=prep+(size_t)jj*nfeat ;
      for( ll=0 ; ll < nfeat ; ll++ ){
        if( need != NULL && !need[(size_t)pair*nfeat+ll] ) continue ;
-       if( metric == SIM_EUCLID ){
-         for( ss=0.0f,kk=0,ky=ll ; kk < nfeat ; kk++ ){
-           dd=x[kk]-y[ky] ; ss += dd*dd ; if( ++ky == nfeat ) ky=0 ;
-         }
-         table[(size_t)pair*nfeat+ll]=sqrtf(ss) ;
-       } else {
-         for( dot=0.0f,kk=0,ky=ll ; kk < nfeat ; kk++ ){
-           dot += x[kk]*y[ky] ; if( ++ky == nfeat ) ky=0 ;
-         }
-         table[(size_t)pair*nfeat+ll]
-           = (norm[ii] > 0.0f && norm[jj] > 0.0f)
-             ? dot/sqrtf(norm[ii]*norm[jj]) : 0.0f ;
+       for( dot=0.0f,kk=0,ky=ll ; kk < nfeat ; kk++ ){
+         dot += x[kk]*y[ky] ; if( ++ky == nfeat ) ky=0 ;
        }
+       table[(size_t)pair*nfeat+ll]
+         = (norm[ii] > 0.0f && norm[jj] > 0.0f)
+           ? dot/sqrtf(norm[ii]*norm[jj]) : 0.0f ;
        if( !isfinite(table[(size_t)pair*nfeat+ll]) ) return 1 ;
      }
    }
@@ -920,38 +929,40 @@ THD_simmat * THD_simmat_read_1D( char *fname , int nexpect )
    return sm ;
 }
 
+/* Write row-major matrices with the existing 1D text formats, honoring AFNI's
+   overwrite policy for complete and dot-masked matrices alike. Return failure
+   on open, buffered write, or close errors so callers cannot report success
+   beside a stale or incomplete matrix. */
 int THD_simmat_write_1D( char *fname , THD_simmat *sm )
 {
-   MRI_IMAGE *im ; float *iar ; int ii , jj , n , rv ;
+   FILE *fp ; int ii,jj,n,rv,missing ;
 
    if( sm == NULL ) return 0 ;
-   n = sm->n ;
-
-   if( THD_simmat_has_missing(sm) ){
-     FILE *fp=fopen(fname,"w") ;
-     if( fp==NULL ){ WARNING_message("can't write matrix file %s",fname) ; return 0 ; }
-     for( ii=0 ; ii<n ; ii++ ){
-       for( jj=0 ; jj<n ; jj++ ){
-         float x=sm->mat[(size_t)ii*n+jj] ;
+   n=sm->n ; missing=THD_simmat_has_missing(sm) ;
+   /* Retain mri_write_1D's extension-specific TSV export for other callers. */
+   if( fname!=NULL && !missing && STRING_HAS_SUFFIX_CASE(fname,".tsv") ){
+     MRI_IMAGE *im=mri_new(n,n,MRI_float) ; float *ar=MRI_FLOAT_PTR(im) ;
+     for( ii=0 ; ii<n ; ii++ ) for( jj=0 ; jj<n ; jj++ )
+       ar[(size_t)jj*n+ii]=sm->mat[(size_t)ii*n+jj] ;
+     rv=mri_write_1D(fname,im) ; mri_free(im) ; return rv ;
+   }
+   if( fname==NULL || *fname=='\0' ) fname="-" ;
+   fp=fopen_maybe(fname) ;
+   if( fp==NULL ){ WARNING_message("can't write matrix file %s",fname) ; return 0 ; }
+   for( ii=0 ; ii<n ; ii++ ){
+     for( jj=0 ; jj<n ; jj++ ){
+       float x=sm->mat[(size_t)ii*n+jj] ;
+       if( missing ){
          if( jj>0 ) fputc(' ',fp) ;
          if( isnan(x) ) fputc('.',fp) ; else fprintf(fp,"%.9g",x) ;
-       }
-       fputc('\n',fp) ;
+       } else fprintf(fp," %14g",x) ;
      }
-     rv=(fclose(fp)==0) ;
-     if( !rv ) WARNING_message("can't write matrix file %s",fname) ;
-     return rv ;
+     fputc('\n',fp) ;
    }
-
-   /* build in the layout mri_read_1D produces, then let mri_write_1D (which
-      transposes on the way out) make it an exact round trip */
-   im  = mri_new( n , n , MRI_float ) ;
-   iar = MRI_FLOAT_PTR(im) ;
-   for( ii=0 ; ii < n ; ii++ )
-     for( jj=0 ; jj < n ; jj++ ) iar[ jj*n + ii ] = sm->mat[ ii*n + jj ] ;
-
-   rv = mri_write_1D( fname , im ) ;
-   mri_free(im) ;
+   rv=!ferror(fp) ;
+   if( fp==stdout || fp==stderr ){
+     if( fflush(fp)!=0 ) rv=0 ;
+   } else if( fclose(fp)!=0 ) rv=0 ;
    if( !rv ) WARNING_message("can't write matrix file %s",fname) ;
    return rv ;
 }
