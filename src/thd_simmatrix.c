@@ -10,6 +10,7 @@ Check matrix layout, metric conventions, and whether values encode distance.
 */
 #include "mrilib.h"
 #include "thd_simmatrix.h"
+#include <stdint.h>
 
 /*----------------------------------------------------------------------------
   Item-by-item similarity matrices.  See thd_simmatrix.h.
@@ -385,6 +386,167 @@ THD_simmat * THD_simmat_from_column( int n , float *x , int rule )
      }
    }
    free(v) ; return sm ;
+}
+
+/* A decimal token is sign * digits * 10^power. Leading/trailing zeroes are
+   removed so equality and grid membership never depend on binary rounding.
+   digits is owned; power is wider than the parsed exponent/fraction length. */
+typedef struct {
+   char *digits ; int n,negative ; int64_t power ;
+} simmat_decimal ;
+
+/* Accept ordinary decimal/scientific notation only, with an exponent whose
+   magnitude fits INT_MAX. On failure d owns nothing; callers free d->digits
+   after success. No strtod rounding participates in this representation. */
+static int simmat_decimal_parse( const char *text, simmat_decimal *d )
+{
+   const char *p=text ; char *digits ; size_t len ;
+   int n=0,frac=0,point=0,negative=0,expneg=0,exponent=0,first,last ;
+   memset(d,0,sizeof(*d)) ;
+   if( text==NULL || (len=strlen(text))==0 || len>INT_MAX-32 ) return 0 ;
+   if( *p=='+' || *p=='-' ){ negative=(*p=='-') ; p++ ; }
+   digits=(char *)malloc(len+1) ; if( digits==NULL ) return 0 ;
+   while( (*p>='0' && *p<='9') || (*p=='.' && !point) ){
+     if( *p=='.' ) point=1 ;
+     else { digits[n++]=*p ; if( point ) frac++ ; }
+     p++ ;
+   }
+   if( n==0 ){ free(digits) ; return 0 ; }
+   if( *p=='e' || *p=='E' ){
+     p++ ; if( *p=='+' || *p=='-' ){ expneg=(*p=='-') ; p++ ; }
+     if( *p<'0' || *p>'9' ){ free(digits) ; return 0 ; }
+     while( *p>='0' && *p<='9' ){
+       int v=*p++-'0' ;
+       if( exponent>(INT_MAX-v)/10 ){ free(digits) ; return 0 ; }
+       exponent=10*exponent+v ;
+     }
+   }
+   if( *p!='\0' ){ free(digits) ; return 0 ; }
+   for( first=0 ; first<n && digits[first]=='0' ; first++ ) ;
+   if( first==n ){
+     digits[0]='0' ; digits[1]='\0' ; d->digits=digits ; d->n=1 ; return 1 ;
+   }
+   for( last=n ; digits[last-1]=='0' ; last-- ) ;
+   d->power=(expneg?-(int64_t)exponent:(int64_t)exponent)-frac+(n-last) ;
+   d->n=last-first ; d->negative=negative ;
+   memmove(digits,digits+first,d->n) ; digits[d->n]='\0' ; d->digits=digits ;
+   return 1 ;
+}
+
+/* Divide normalized decimal magnitudes exactly. A signed 64-bit grid index
+   has at most 19 significant decimal digits. After rejecting obvious range
+   failures, aligned numerator/divisor lengths are bounded by the token lengths
+   plus 19, even for enormous exponents. Decimal long division then needs at
+   most 20 quotient digits, with at most nine subtractions per digit.
+   Returns NULL on success, otherwise a static diagnostic. */
+static const char *simmat_decimal_ticks( const simmat_decimal *value,
+                                         const simmat_decimal *step, int64_t *ticks )
+{
+   int64_t delta=value->power-step->power ;
+   int64_t nv=value->n+(delta>0?delta:0),nd=step->n+(delta<0?-delta:0) ;
+   size_t len,k ; int places,pos,digit,borrow ; unsigned char *rem,*div ;
+   uint64_t q=0,limit=value->negative ? (UINT64_C(1)<<63) : INT64_MAX ;
+   const char *error=NULL ;
+   if( value->digits[0]=='0' ){ *ticks=0 ; return NULL ; }
+   if( nv<nd ) return "off-grid value (not an exact multiple of step)" ;
+   if( nv-nd>19 ) return "integer-grid index overflow (requires signed 64-bit)" ;
+   places=(int)(nv-nd) ; len=(size_t)nv ;
+   rem=(unsigned char *)calloc(len,1) ; div=(unsigned char *)calloc(len,1) ;
+   if( rem==NULL || div==NULL ){ free(rem) ; free(div) ; return "cannot allocate decimal division" ; }
+   for( k=0 ; k<(size_t)value->n ; k++ ) rem[k]=value->digits[k]-'0' ;
+   for( k=0 ; k<(size_t)step->n ; k++ ) div[k]=step->digits[k]-'0' ;
+   for( pos=places ; pos>=0 ; pos-- ){
+     digit=0 ;
+     while( memcmp(rem,div,len)>=0 ){
+       borrow=0 ;
+       for( k=len ; k>0 ; ){
+         int v ; --k ; v=(int)rem[k]-div[k]-borrow ;
+         borrow=(v<0) ; rem[k]=(unsigned char)(v+(borrow?10:0)) ;
+       }
+       digit++ ;
+     }
+     if( q>(limit-(unsigned)digit)/10 ){
+       error="integer-grid index overflow (requires signed 64-bit)" ; break ;
+     }
+     q=10*q+(unsigned)digit ;
+     if( pos>0 ){ memmove(div+1,div,len-1) ; div[0]=0 ; }
+   }
+   if( error==NULL ) for( k=0 ; k<len ; k++ ) if( rem[k]!=0 ){
+     error="off-grid value (not an exact multiple of step)" ; break ;
+   }
+   free(rem) ; free(div) ;
+   if( error!=NULL ) return error ;
+   *ticks=value->negative ? (q==(UINT64_C(1)<<63) ? INT64_MIN : -(int64_t)q)
+                          : (int64_t)q ;
+   return NULL ;
+}
+
+/* Exact grid differences precede the one conversion to float matrix storage.
+   Unsigned subtraction safely spans INT64_MIN through INT64_MAX. Equal integer
+   differences follow identical conversion paths, preserving their ties. */
+THD_simmat * THD_simmat_from_grid_column( int n, const char * const *text,
+                                         const char *step_text, int rule,
+                                         char *err, int nerr )
+{
+   simmat_decimal step={0},value={0} ; THD_simmat *sm=NULL ; int64_t *ticks=NULL ;
+   int64_t lo=INT64_MAX,hi=INT64_MIN ; uint64_t span,diff ;
+   double step_value ; int ii,jj ; const char *error ; char *end ;
+#define GRID_ERROR(...) do{ if( err!=NULL && nerr>0 ) snprintf(err,nerr,__VA_ARGS__) ; }while(0)
+   if( err!=NULL && nerr>0 ) err[0]='\0' ;
+   if( n<2 || text==NULL || (rule!=RUL_EUCLID && rule!=RUL_ABSDIFF) ){
+     GRID_ERROR("measurement step requires a scalar euclid or absdiff model") ; return NULL ;
+   }
+   if( !simmat_decimal_parse(step_text,&step) ){
+     GRID_ERROR("step must be a positive finite decimal number") ; return NULL ;
+   }
+   step_value=strtod(step_text,&end) ;
+   if( *end!='\0' || step.negative || step.digits[0]=='0' ||
+       !isfinite(step_value) || step_value<=0.0 ){
+     GRID_ERROR("step must be a positive finite decimal number representable in double precision") ;
+     free(step.digits) ; return NULL ;
+   }
+   if( (size_t)n>SIZE_MAX/sizeof(int64_t) ){
+     GRID_ERROR("integer-grid allocation overflow") ; free(step.digits) ; return NULL ;
+   }
+   ticks=(int64_t *)malloc(sizeof(int64_t)*(size_t)n) ;
+   if( ticks==NULL ){ GRID_ERROR("cannot allocate integer-grid values") ; goto cleanup ; }
+   for( ii=0 ; ii<n ; ii++ ){
+     if( !simmat_decimal_parse(text[ii],&value) ){
+       GRID_ERROR("item %d: expected finite decimal score, got '%s'",ii+1,text[ii]?text[ii]:"(null)") ;
+       goto cleanup ;
+     }
+     error=simmat_decimal_ticks(&value,&step,ticks+ii) ;
+     free(value.digits) ; value.digits=NULL ;
+     if( error!=NULL ){
+       GRID_ERROR("item %d ('%s'): %s",ii+1,text[ii],error) ; goto cleanup ;
+     }
+     if( ticks[ii]<lo ) lo=ticks[ii] ;
+     if( ticks[ii]>hi ) hi=ticks[ii] ;
+   }
+   span=(uint64_t)hi-(uint64_t)lo ;
+   sm=THD_simmat_new(n) ;
+   if( sm==NULL ){ GRID_ERROR("cannot allocate grid model matrix") ; goto cleanup ; }
+   sm->is_dist=(rule==RUL_ABSDIFF) ;
+   for( ii=0 ; ii<n ; ii++ ){
+     sm->mat[(size_t)ii*n+ii]=sm->is_dist?0.0f:1.0f ;
+     for( jj=ii+1 ; jj<n ; jj++ ){
+       float v ;
+       diff=(ticks[ii]>=ticks[jj]) ? (uint64_t)ticks[ii]-(uint64_t)ticks[jj]
+                                  : (uint64_t)ticks[jj]-(uint64_t)ticks[ii] ;
+       /* Subtract from span in integer units before normalization, avoiding
+          cancellation near zero similarity. absdiff retains physical units. */
+       v=sm->is_dist ? (float)((double)diff*step_value)
+                     : (span ? (float)((double)(span-diff)/(double)span) : 1.0f) ;
+       if( !isfinite(v) || (sm->is_dist && diff!=0 && v==0.0f) ){
+         GRID_ERROR("items %d,%d: grid distance is outside nonzero finite float range",ii+1,jj+1) ;
+         THD_simmat_free(sm) ; sm=NULL ; goto cleanup ;
+       }
+       sm->mat[(size_t)ii*n+jj]=sm->mat[(size_t)jj*n+ii]=v ;
+     }
+   }
+cleanup:
+   free(ticks) ; free(step.digits) ; return sm ;
+#undef GRID_ERROR
 }
 
 THD_simmat * THD_simmat_from_profile( int n , int p , float **cols )

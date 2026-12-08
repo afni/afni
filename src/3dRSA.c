@@ -312,12 +312,34 @@ static THD_simmat * rsa_simmat_from_labels( THD_datatable *tab, int icol, int n 
    return sm ;
 }
 
+/* Gather original decimal cells in the matrix's item order. The grid builder
+   owns its integer workspace; the table text is borrowed and never modified.
+   A constructor error identifies the model and the 1-based matrix item. */
+static THD_simmat *rsa_grid_column( THD_datatable *tab, int col, const int *rows,
+                                   int n, const char *step, int rule,
+                                   const char *label, const char *subject )
+{
+   const char **text=(const char **)malloc(sizeof(char *)*(size_t)n) ;
+   THD_simmat *sm ; int ii ; char err[512] ;
+   if( text==NULL ) ERROR_exit("3dRSA: cannot allocate measurement-grid input") ;
+   for( ii=0 ; ii<n ; ii++ ) text[ii]=DT_CELL(tab,rows?rows[ii]:ii,col) ;
+   sm=THD_simmat_from_grid_column(n,text,step,rule,err,sizeof(err)) ;
+   free(text) ;
+   if( sm==NULL ) ERROR_exit("3dRSA: -model_step %s %s (column %s%s%s): %s",
+                            label,step,tab->cname[col],subject?", Subj ":"",
+                            subject?subject:"",err) ;
+   return sm ;
+}
+
 typedef struct RSA_model {
    int kind ; char *spec ; int rule,icol,ncol,*icols ;
    THD_simmat *mat,**run_mat ; THD_3dim_dataset **dset ;
    THD_simmat **sub_mat ; float *sub_tri ;
    float **cmean ; int mvals ; char name[128] ;
+   const char *step ;                 /* optional exact scalar measurement grid */
 } RSA_model ;
+
+typedef struct { char *label,*step ; } RSA_model_step ;
 
 typedef struct {
    char *name,*csv ;
@@ -1937,8 +1959,8 @@ void usage_3dRSA(int detail)
 "\n"
 "  Raw-value rules use float inputs and exact floating-point ties. Decimal\n"
 "  subtraction can split mathematically equal differences. For scores on a\n"
-"  known measurement grid, convert to integer grid units before input (e.g.,\n"
-"  5.8 -> 58 for tenths), or supply a model_mat with the intended ties. No\n"
+"  known measurement grid, use -model_step (below), convert to integer grid\n"
+"  units before input, or supply a model_mat with the intended ties. No\n"
 "  tolerance is inferred: merging nearby differences could erase real spacing.\n"
 "\n"
 "  ** With untied scores, the complete off-diagonal annak and nn model vectors\n"
@@ -1947,6 +1969,40 @@ void usage_3dRSA(int detail)
 "     Zero model correlation does not establish independent statistical tests\n"
 "     or remove multiple-testing concerns. Use -model_joint when estimating\n"
 "     unique associations among correlated models or controlling confounds.\n"
+"\n"
+"-------------------------------------------------------------------\n"
+"  -model_step LABEL STEP -- exact scalar measurement grid (optional)   ~2~\n"
+"-------------------------------------------------------------------\n"
+"Applies only to the named '-model LABEL COLUMN:absdiff' or ':euclid'.\n"
+"May precede or follow -model, and may be repeated for DIFFERENT labels.\n"
+"Other models keep their default behavior, even when using the same column.\n"
+"Supports IS-RSA and classic RSA subject x condition ratings. Not supported\n"
+"for profiles, rank/match rules, matrix/dataset/run models, or with -loo\n"
+"(whose prediction targets use float scores).\n"
+"\n"
+"STEP is a positive decimal measurement unit. Each original table score must\n"
+"be an EXACT integer multiple of STEP, anchored at zero. Decimal and e/E\n"
+"scientific notation are accepted; no binary-float tolerance or rounding is\n"
+"used to decide membership. Thus 5.8 and 5.3 on step 0.1 become integers 58\n"
+"and 53, and their difference ties exactly with that of 1.5 and 1.0.\n"
+"An off-grid value such as 5.81 is an error, not silently rounded to 5.8.\n"
+"\n"
+"Example (scores recorded in tenths):\n"
+"  -model behavior Score:absdiff -model_step behavior 0.1\n"
+"\n"
+"Grid indices must fit signed 64-bit integers (-9223372036854775808 through\n"
+"9223372036854775807); overflow is an error. Pair differences use unsigned\n"
+"64-bit integers. absdiff converts these differences back to the original\n"
+"score units (0.5, not 5, in the example); euclid returns 1-distance/max.\n"
+"The step must also be finite and positive in double precision; decimal\n"
+"exponent magnitudes must fit a signed 32-bit integer.\n"
+"\n"
+"Matrices still use float storage. Equal grid differences retain their ties,\n"
+"but very close distinct differences may round to the same float. Nonzero\n"
+"absdiff distances that underflow to zero or overflow float are errors;\n"
+"choose suitable physical units in that case. Constant scores retain the\n"
+"usual zero-distance/unit-similarity matrix. The step is recorded in the\n"
+"result table. Without -model_step, the existing float arithmetic is unchanged.\n"
 "\n"
 "-------------------------------------------------------------------\n"
 "  -model_mat LABEL FFF -- read a matrix from a file   ~2~\n"
@@ -4562,7 +4618,7 @@ static char *rsa_options[] = {
    "-run_model" , "-run_center" , "-run_factor" , "-run_contrast" ,
    "-runwiseTable" , "-xmatTable" , "-xmat_stims" , "-xmat_stims_group" , "-condition_group" , "-noise_norm" ,
    "-center_conditions" ,
-   "-model" , "-model_mat" , "-model_groups" , "-contrast" , "-model_series" , "-model_series_subjects" , "-model_dset" , "-model_joint" , "-ortvec" ,
+   "-model" , "-model_step" , "-model_mat" , "-model_groups" , "-contrast" , "-model_series" , "-model_series_subjects" , "-model_dset" , "-model_joint" , "-ortvec" ,
    "-model_fit" , "-fit_ridge" , "-fit_condfold" ,
    "-model_contrast" , "-contrast_hypothesis" , "-model_commonality" , "-group_test" , "-classic_null" ,
    "-noise_ceiling" , "-nc_split" , "-loo" , "-block" ,
@@ -4645,6 +4701,7 @@ int main( int argc , char *argv[] )
    RSA_fitmodel *fit=NULL ; int nfit=0 , nfitw=0 ;
    RSA_fitcontrast *fcon=NULL ; int nfitcon=0 ;
    char **modspec=NULL ; int nmodspec=0 ;
+   RSA_model_step *stepspec=NULL ; int nstepspec=0 ; char **model_step=NULL ;
    char **matspec=NULL ; int nmatspec=0 ;
    char *series_file=NULL , *subject_series_file=NULL , **series_time=NULL ;
    int nseries=0,nsubjectseries=0,subject_series_mode=SUBSERIES_NONE,series_active=0 ;
@@ -4926,6 +4983,14 @@ int main( int argc , char *argv[] )
         nopt++ ; continue ;
       }
 
+      if( strcasecmp(argv[nopt],"-model_step") == 0 ){
+        RSA_model_step *next ;
+        if( nopt+2>=argc ) ERROR_exit("3dRSA: -model_step needs LABEL STEP") ;
+        next=(RSA_model_step *)realloc(stepspec,sizeof(*stepspec)*(nstepspec+1)) ;
+        if( next==NULL ) ERROR_exit("3dRSA: cannot allocate model-step options") ;
+        stepspec=next ; stepspec[nstepspec].label=argv[nopt+1] ;
+        stepspec[nstepspec++].step=argv[nopt+2] ; nopt+=3 ; continue ;
+      }
       if( strcasecmp(argv[nopt],"-model") == 0 ){
         if( nopt+2 >= argc )
           ERROR_exit("3dRSA: need LABEL and COLUMN:RULE after -model") ;
@@ -5150,6 +5215,27 @@ int main( int argc , char *argv[] )
    }
 
    /*================== validate ==================*/
+
+   /* Resolve by explicit model label, independent of option order. Grid
+      parsing uses original table cells; never substitute the float cache. */
+   if( nstepspec>0 ){
+     model_step=(char **)calloc(nmodspec?nmodspec:1,sizeof(char *)) ;
+     if( model_step==NULL ) ERROR_exit("3dRSA: cannot allocate model-step map") ;
+     for( ii=0 ; ii<nstepspec ; ii++ ){
+       int index=-1,count=0 ; char *colon ;
+       for( jj=0 ; jj<nmodspec ; jj++ ) if( strcmp(stepspec[ii].label,modlabel[jj])==0 ){
+         index=jj ; count++ ;
+       }
+       if( count!=1 ) ERROR_exit("3dRSA: -model_step label '%s' must name exactly one -model LABEL COLUMN:RULE",stepspec[ii].label) ;
+       if( model_step[index]!=NULL ) ERROR_exit("3dRSA: duplicate -model_step for '%s'",stepspec[ii].label) ;
+       colon=strrchr(modspec[index],':') ;
+       if( colon==NULL || strchr(modspec[index],',')!=NULL ||
+           (strcasecmp(colon+1,"euclid")!=0 && strcasecmp(colon+1,"absdiff")!=0) )
+         ERROR_exit("3dRSA: -model_step '%s' requires one scalar euclid or absdiff column",stepspec[ii].label) ;
+       model_step[index]=stepspec[ii].step ;
+     }
+     if( do_loo ) ERROR_exit("3dRSA: -model_step is not supported with -loo (its prediction targets use float scores)") ;
+   }
 
    if( subject_table || subject_predictor || subject_covariates || subject_outcome ){
      if( !subject_table || !subject_predictor || !subject_outcome )
@@ -5436,7 +5522,7 @@ int main( int argc , char *argv[] )
        *colon='\0';ic=THD_datatable_column(tab,spec);
        if(ic<0 || ic==tab->icol_subj || ic==tab->icol_input)
          ERROR_exit("3dRSA: condition model column '%s' is missing or reserved",spec);
-       if(strcasecmp(colon+1,"match")){
+       if(strcasecmp(colon+1,"match") && !(model_step && model_step[jj2])){
          if(!tab->isnum[ic])ERROR_exit("3dRSA: condition model column '%s' must be numeric",spec);
          rsa_require_finite_column(tab,ic,"condition model");
        }
@@ -6238,6 +6324,7 @@ int main( int argc , char *argv[] )
        ERROR_exit("3dRSA: -model '%s' has no rule.  Write it as COLUMN:RULE,\n"
                   "       e.g. -model my_model %s:annak",spec,spec) ;
      *colon = '\0' ;
+     mod[mm].step=model_step?model_step[ii]:NULL ;
 
      if(condition_index){
        int ss,cc;float *values=malloc(sizeof(float)*nitem);
@@ -6258,6 +6345,9 @@ int main( int argc , char *argv[] )
            THD_datatable *st=THD_datatable_select_rows(longtab,condition_index->row_of+ss*nitem,nitem);
            if(!st)ERROR_exit("3dRSA: cannot collect condition labels");
            sm=rsa_simmat_from_labels(st,icol,nitem);THD_free_datatable(st);
+         } else if( mod[mm].step!=NULL ){
+           sm=rsa_grid_column(longtab,icol,condition_index->row_of+ss*nitem,nitem,
+                              mod[mm].step,rule,modlabel[ii],tab->subj[ss]) ;
          } else {
            for(cc=0;cc<nitem;cc++)values[cc]=longtab->val[icol][condition_index->row_of[ss*nitem+cc]];
            sm=THD_simmat_from_column(nitem,values,rule);
@@ -6333,17 +6423,19 @@ int main( int argc , char *argv[] )
      icol = THD_datatable_column( tab , spec ) ;
      if( icol < 0 )
        ERROR_exit("3dRSA: -model refers to column '%s', not in the data table",spec) ;
-     if( rule!=RUL_MATCH && !tab->isnum[icol] )
+     if( rule!=RUL_MATCH && mod[mm].step==NULL && !tab->isnum[icol] )
        ERROR_exit("3dRSA: data table column '%s' is not numeric, so a model\n"
                   "       matrix cannot be built from it",spec) ;
-     if( rule!=RUL_MATCH ) rsa_require_finite_column(tab,icol,"model") ;
+     if( rule!=RUL_MATCH && mod[mm].step==NULL ) rsa_require_finite_column(tab,icol,"model") ;
 
      mod[mm].kind = MODK_COLUMN ; mod[mm].spec = spec ;
      mod[mm].rule = rule ; mod[mm].icol = icol ;
      if( rule!=RUL_MATCH ){
        mod[mm].ncol = 1 ; mod[mm].icols = (int *)malloc(sizeof(int)) ;
        mod[mm].icols[0] = icol ;
-       mod[mm].mat=THD_simmat_from_column(nitem,tab->val[icol],rule) ;
+       mod[mm].mat=(mod[mm].step!=NULL)
+         ? rsa_grid_column(tab,icol,NULL,nitem,mod[mm].step,rule,modlabel[ii],NULL)
+         : THD_simmat_from_column(nitem,tab->val[icol],rule) ;
      } else mod[mm].mat=rsa_simmat_from_labels(tab,icol,nitem) ;
      if( mod[mm].mat==NULL )
        ERROR_exit("3dRSA: -model column '%s' could not form a model RDM%s",spec,
@@ -9438,6 +9530,9 @@ int main( int argc , char *argv[] )
         }
         fprintf(fp,"# matrices : %d x %d (rows are %s)\n",nitem,nitem,
                 (rdm_over==RDM_SUBJ)?"subjects":"conditions") ;
+        for( mm=0 ; mm<nmod ; mm++ ) if( mod[mm].step!=NULL )
+          fprintf(fp,"# model_step %s: %s; exact decimal multiples from zero; signed 64-bit indices, integer differences, float matrix storage\n",
+                  mod[mm].name,mod[mm].step) ;
         fprintf(fp,"# models   : %s%s\n",
                 joint?"joint regression":(regout?"separate, nuisance-adjusted":"tested separately"),
                 (nort>0)?"  [with -ortvec nuisances projected out]":"") ;
@@ -10437,6 +10532,7 @@ int main( int argc , char *argv[] )
    rsa_series_runs_free(series_runs) ;
    rsa_subject_series_free(subject_series) ;
    free(rdmspec);free(rdmlabel);
+   free(stepspec); free(model_step);
    THD_free_datatable_index(condition_index) ;
    for( ii=0 ; ii<ncondition_level ; ii++ ) free(condition_level[ii]) ;
    free(condition_level) ;

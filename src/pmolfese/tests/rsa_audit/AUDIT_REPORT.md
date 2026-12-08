@@ -215,3 +215,43 @@ Remaining limits: similarity/distance storage is still float; double feature
 accumulation does not make all downstream comparators safe for arbitrarily
 extreme RDM scales. No automatic decimal-grid inference was introduced. The
 external rsatoolbox-package crosscheck was not run.
+
+## F3 opt-in measurement grid (2026-12-08)
+
+F3 now has an explicit alternative to the unchanged default float path:
+
+```sh
+-model behavior Score:absdiff -model_step behavior 0.1
+```
+
+`-model_step LABEL STEP` applies independently to a scalar `absdiff` or `euclid`
+model, including subject-specific classic condition-rating models. Labels resolve
+independently of option order. The original table strings are parsed into exact
+decimal mantissas and powers; bounded decimal long division determines whether
+each score is an exact multiple of the step from zero. No float tolerance,
+rounding, or automatically inferred measurement resolution is used.
+
+Indices must fit signed 64-bit integers. Differences use unsigned 64-bit
+subtraction, including pairs spanning the entire signed range. `absdiff` converts
+differences back to the original score units; `euclid` normalizes integer
+differences. Equal differences retain ties when converted to float matrices.
+Float storage still limits distinguishable distances. Invalid steps, off-grid
+scores, index overflow, and nonzero distances outside finite float storage are
+errors. The requested step is recorded in result-table metadata. The option is
+not supported for rank/categorical/profile models or with `-loo`, whose outcome
+prediction uses float scores rather than the model matrix.
+
+`test7_measurement_grid.py` independently checks membership/differences using
+Python `Fraction`/`Decimal`, and checks five comparison metrics, synchronized
+permutation results against integer models, original-unit output, unchanged
+unstepped models, scientific notation, large offsets, long decimal coefficients,
+64-bit boundaries, constant scores, error paths, inline tables, and shuffled
+classic condition tables. It is included in `run_all.py` and CTest as
+`3dRSA:measurement-grid`.
+
+Validation: both Makefile and CMake builds passed **729/729 audit checks**
+(the previous 654 plus 75 new grid checks). The extended RSA C unit and CTest
+grid gate passed. The RSA unit also passed with the changed similarity module
+and test code instrumented by AddressSanitizer and UndefinedBehaviorSanitizer;
+linked AFNI support objects were not instrumented, and leak detection was off.
+`git diff --check` passed.

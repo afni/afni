@@ -113,6 +113,21 @@ extern int THD_simmat_from_lag_table( THD_simmat *sm, int nfeat,
 /*! From one column of n numbers, using one of the RUL_* rules. */
 extern THD_simmat * THD_simmat_from_column( int n, float *x, int rule ) ;
 
+/*! Opt-in exact decimal grid for scalar RUL_EUCLID/RUL_ABSDIFF models. Parse
+    original score tokens as exact multiples of the positive decimal step,
+    anchored at zero, into signed 64-bit indices; reject off-grid or overflowing
+    indices without rounding. Decimal/scientific notation is accepted (exponent
+    magnitude <= INT_MAX); step must be positive and finite as a double.
+    Differences are unsigned 64-bit integers before float matrix conversion.
+    absdiff retains step's physical units; euclid is 1-distance/max(distance).
+    Equal differences retain ties, but distinct differences can still round to
+    the same float. Reject nonzero absdiff distances that underflow/overflow
+    float storage. Inputs are unmodified. Caller frees the returned matrix;
+    failure returns NULL with an optional diagnostic (item indices are 1-based). */
+extern THD_simmat * THD_simmat_from_grid_column(
+                            int n, const char * const *text,
+                            const char *step, int rule, char *err, int nerr ) ;
+
 /*! From a multivariate behavioral profile: p columns, each of length n (cols[k]
     is the k-th measure over the n subjects).  Each column is standardized
     (z-scored across subjects) so no measure dominates by scale, then the

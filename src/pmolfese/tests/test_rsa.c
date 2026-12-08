@@ -625,6 +625,68 @@ static int fit_scale_test( void )
    return fail ;
 }
 
+/* Decimal parsing must be exact even when strtod/float would erase a grid
+   violation, a large-offset spacing, or the signed 64-bit boundary. */
+static int measurement_grid_test( void )
+{
+   const char *scores[]={"5.8","5.30","15e-1","+1.000"} ;
+   const char *offset[]={"1000000000000000.0","1000000000000000.1","1000000000000000.3"} ;
+   const char *bounds[]={"-9223372036854775808","9223372036854775807","0"} ;
+   const char *longdec[]={"0",".100000000000000000000000000000000000001",
+                              ".300000000000000000000000000000000000003"} ;
+   const char *offgrid[]={"0","0.100000000000000000000000000000000000001"} ;
+   const char *too_big[]={"0","9223372036854775808"} ;
+   const char *too_small[]={"0","-9223372036854775809"} ;
+   const char *tiny[]={"0","1e-300","3e-300"} ;
+   const char *bad[]={"nan","inf","0x1p0","1e","1.2.3","1e2147483648"} ;
+   const char *badstep[]={"0","-0","-.1","nan","inf","0x1p0","1e-999","1e999"} ;
+   const char *pair[]={"0","1"} ;
+   THD_simmat *sm ; int ii,fail=0 ; char err[256] ;
+   sm=THD_simmat_from_grid_column(4,scores,"0.1",RUL_ABSDIFF,err,sizeof(err)) ;
+   if( !sm || sm->mat[1]!=0.5f || sm->mat[11]!=0.5f || !sm->is_dist ) fail=1 ;
+   THD_simmat_free(sm) ;
+   sm=THD_simmat_from_grid_column(3,offset,".1",RUL_ABSDIFF,err,sizeof(err)) ;
+   if( !sm || sm->mat[1]!=0.1f || sm->mat[2]!=0.3f || sm->mat[5]!=0.2f ) fail=1 ;
+   THD_simmat_free(sm) ;
+   sm=THD_simmat_from_grid_column(3,bounds,"1",RUL_ABSDIFF,err,sizeof(err)) ;
+   if( !sm || sm->mat[1]!=(float)18446744073709551615.0 ||
+       sm->mat[2]!=(float)9223372036854775808.0 ) fail=1 ;
+   THD_simmat_free(sm) ;
+   sm=THD_simmat_from_grid_column(3,longdec,longdec[1],RUL_EUCLID,err,sizeof(err)) ;
+   if( !sm || !closef(sm->mat[1],2.0f/3.0f) || sm->mat[2]!=0.0f ) fail=1 ;
+   THD_simmat_free(sm) ;
+   sm=THD_simmat_from_grid_column(2,offgrid,".1",RUL_ABSDIFF,err,sizeof(err)) ;
+   if( sm || !strstr(err,"off-grid") ) fail=1 ; THD_simmat_free(sm) ;
+   sm=THD_simmat_from_grid_column(2,too_big,"1",RUL_ABSDIFF,err,sizeof(err)) ;
+   if( sm || !strstr(err,"overflow") ) fail=1 ; THD_simmat_free(sm) ;
+   sm=THD_simmat_from_grid_column(2,too_small,"1",RUL_ABSDIFF,err,sizeof(err)) ;
+   if( sm || !strstr(err,"overflow") ) fail=1 ; THD_simmat_free(sm) ;
+   sm=THD_simmat_from_grid_column(3,tiny,"1e-300",RUL_EUCLID,err,sizeof(err)) ;
+   if( !sm || !closef(sm->mat[1],2.0f/3.0f) ) fail=1 ; THD_simmat_free(sm) ;
+   sm=THD_simmat_from_grid_column(3,tiny,"1e-300",RUL_ABSDIFF,err,sizeof(err)) ;
+   if( sm || !strstr(err,"float range") ) fail=1 ; THD_simmat_free(sm) ;
+   for( ii=0 ; ii<(int)(sizeof(bad)/sizeof(bad[0])) ; ii++ ){
+     pair[1]=bad[ii] ;
+     sm=THD_simmat_from_grid_column(2,pair,".1",RUL_ABSDIFF,err,sizeof(err)) ;
+     if( sm || err[0]=='\0' ) fail=1 ; THD_simmat_free(sm) ;
+   }
+   pair[1]="1" ;
+   for( ii=0 ; ii<(int)(sizeof(badstep)/sizeof(badstep[0])) ; ii++ ){
+     sm=THD_simmat_from_grid_column(2,pair,badstep[ii],RUL_ABSDIFF,err,sizeof(err)) ;
+     if( sm || err[0]=='\0' ) fail=1 ; THD_simmat_free(sm) ;
+   }
+   /* Exercise long division for non-power-of-ten steps and exponent shifts. */
+   for( ii=-50 ; ii<=50 ; ii++ ){
+     char token[32] ; const char *values[]={"0",token} ;
+     snprintf(token,sizeof(token),"%de-4",125*ii) ;
+     sm=THD_simmat_from_grid_column(2,values,".0125",RUL_ABSDIFF,err,sizeof(err)) ;
+     if( !sm || sm->mat[1]!=(float)(fabs((double)ii)*.0125) ) fail=1 ;
+     THD_simmat_free(sm) ;
+   }
+   if( fail ) fprintf(stderr,"FAIL exact decimal measurement grid\n") ;
+   return fail ;
+}
+
 int main( void )
 {
    int fail=condition_rdm_test()+second_order_test()+masked_rdm_test()+noise_failure_test()
@@ -632,7 +694,7 @@ int main( void )
            +participant_outcome_test()+fitted_workflow_test()
            +resample_workflow_test()+bootstrap_workflow_test()+runresolved_test()
            +phase_surrogate_test()+temporal_inference_test()
-           +feature_precision_test()+fit_scale_test() ;
+           +feature_precision_test()+fit_scale_test()+measurement_grid_test() ;
    if( fail ) return 1 ;
    puts("PASS thd_rsa geometry, fitted CV, grouped resampling, bootstrap, run-resolved and temporal inference") ;
    return 0 ;
