@@ -289,6 +289,13 @@ def test_3dDWUncert(data, ptaylor_env):
         data,
         cmd,
         kwargs_log={"append_to_ignored": [" min", "Nvox progress proxy count"]},
+        # Bias and stdev are accumulated/stored as float32 (angles in radians,
+        # FA dimensionless). Near-zero biases need an absolute roundoff floor:
+        # allow two float32 epsilons at unit scale for independently computed
+        # outputs, retaining the default relative check and all header/log checks.
+        kwargs_scans={
+            "data_kwargs": {"rtol": 1e-7, "atol": 2 * np.finfo(np.float32).eps}
+        },
     )
 
     differ.run(timeout=60)
