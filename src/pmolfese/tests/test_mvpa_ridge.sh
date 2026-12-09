@@ -50,7 +50,10 @@ awk -F '\t' '
   }
   END {if(NR!=25 || !found) exit 1}
 ' "$work/pred.1D"
-test "$("$dinfo" -nv "$work/decode+orig")" = 16
+test "$("$dinfo" -nv "$work/decode+orig")" = 29
+# 2026-12-08: Append validity masks without changing existing score indices.
+test "$("$dinfo" -label2index VALID_MAE_Y "$work/decode+orig")" = 20
+test "$("$dinfo" -label2index VALID "$work/decode+orig")" = 28
 test "$("$dinfo" -label2index CVR2_Y "$work/decode+orig")" = 3
 test "$("$dinfo" -label2index SCORE_Z "$work/decode+orig")" = 7
 awk -F '\t' 'NR>1 {n++;if($5!=3 || $6!=3)exit 1} END {if(n!=8)exit 1}' "$work/fold.1D"
@@ -68,7 +71,7 @@ awk -F '\t' '
 "$dump" -noijk -mask "$work/mask+orig" "$work/voxel+orig[0,6]" > "$work/voxel.txt"
 awk 'function abs(x){return x<0?-x:x} NR<=2 {if(abs($1-8/9)>1e-6 || $2!=1)exit 1} NR>2 {if($1!=0 || $2!=0)exit 1} END {if(NR!=4)exit 1}' "$work/voxel.txt"
 "$mvpa" -mode decode "${common[@]}" -target_column Y -searchlight 'SPHERE(0.1)' -prefix "$work/search"
-test "$("$dinfo" -nv "$work/search+orig")" = 9
+test "$("$dinfo" -nv "$work/search+orig")" = 16
 "$mvpa" -mode encode "${common[@]}" -design_columns X -score pattern \
   -searchlight 'SPHERE(0.1)' -prefix "$work/encode_search"
 
@@ -159,7 +162,7 @@ awk -F '\t' '
   $1==2 {if($6!=1 || $8!=1 || $9!=1)exit 1; flat++}
   END{if(signal!=2 || flat!=2)exit 1}
 ' "$work/continuous_perm.inference.1D"
-test "$("$dinfo" -nv "$work/continuous_perm+orig")" = 32
+test "$("$dinfo" -nv "$work/continuous_perm+orig")" = 45
 test "$("$dinfo" -label2index PVAL_Y "$work/continuous_perm+orig")" = 16
 test "$("$dinfo" -label2index ZSCR_Y "$work/continuous_perm+orig")" = 17
 test "$("$dinfo" -label2index ZFWE_Z "$work/continuous_perm+orig")" = 28
@@ -178,8 +181,9 @@ awk 'NR>1 && $5==10 {$5=8} {print}' "$work/samples.1D" > "$work/tied_targets.1D"
   -mask "$work/mask+orig" -scale none -lambda 1 -target_column Y -metric pearson \
   -nperm 99 -permute_within Run -prefix "$work/undefined_null"
 awk -F '\t' '
+  function abs(x){return x<0?-x:x}
   /^#/ || $1=="Unit"{next}
-  $1==1{if(tolower($3)=="nan" || $11<=0 || $11>=36 || $6<(36-$11)/36 || $9<$6 || $12!=36)exit 1;found=1}
+  $1==1{if(tolower($3)=="nan" || $11!=36 || abs($6-8/36)>1e-7 || $9<$6 || $12!=36)exit 1;found=1}
   END{if(!found)exit 1}
 ' "$work/undefined_null.inference.1D"
 "$mvpa" -mode encode "${common[@]}" -design_columns X -score pattern \

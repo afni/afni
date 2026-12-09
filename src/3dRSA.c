@@ -789,7 +789,7 @@ typedef THD_rsa_cond_resample RSA_cond_resample ;
 static float rsa_fit_cv(int axis, int ns, int ni, float *rdm, THD_simmat *neural,
                          RSA_fitmodel *fm, THD_simmat **mv, int *perm,
                          RSA_condfold *cf, RSA_fitws *ws, float *weights,
-                         float *foldz, unsigned char *valid)
+                         float *foldz, unsigned char *valid, int loc)
 {
    THD_rsa_fitmodel model={fm->ncomp,fm->comp,fm->ridge};
    THD_rsa_condfold folds;
@@ -805,8 +805,8 @@ static float rsa_fit_cv(int axis, int ns, int ni, float *rdm, THD_simmat *neural
                          ws,weights,foldz,valid) ;
    /* 2026.12.8: never count an unconverged fitted null as a valid draw. */
    if( THD_rsa_fitws_nonconverged(ws)>0 )
-     ERROR_exit("3dRSA: fitted model %s did not converge in %d folds; increase ridge or remove redundant components",
-                fm->name,THD_rsa_fitws_nonconverged(ws)) ;
+     ERROR_exit("3dRSA: fitted model %s did not converge in %d folds at ROI/searchlight %d; increase ridge or remove redundant components",
+                fm->name,THD_rsa_fitws_nonconverged(ws),loc) ;
    if( weights!=NULL ){
      for( ii=0 ; ii<nf ; ii++ ) nok+=(valid[ii]!=0) ;
      if( nok<nf ) WARNING_message("3dRSA: fitted model %s: %d/%d training folds "
@@ -2651,10 +2651,16 @@ void usage_3dRSA(int detail)
 "(also undefined tau-b comparisons) stop the analysis; no subject is silently\n"
 "dropped or assigned a zero correlation. Check mask/FOV coverage. Joint and\n"
 "nuisance designs must have normalized singular-value ratio > 1e-4; redundant\n"
-"columns must be removed. Failed temporal draws and unconverged fitted models\n"
+"columns must be removed. The same rank criterion applies to two- and three-\n"
+"model commonality after ranking/standardization, including bootstrap draws.\n"
+"Failed temporal draws and unconverged fitted models\n"
 "stop inference instead of entering the permutation count. Degenerate bootstrap\n"
 "regressions also stop rather than contributing artificial zero betas. RDM numeric\n"
 "entries use nine significant digits for float-exact round trips.\n"
+"For these modes, one invalid ROI/searchlight stops the run. Use a mask of\n"
+"coverage shared by every subject (e.g., 3dmask_tool -frac 1.0 applied to\n"
+"subject coverage masks). Coverage alone does not guarantee nonconstant\n"
+"features after preprocessing; inspect the named subject and location.\n"
 "\n"
 "  -min_shift K       = With '-null timeshift', require every random offset to\n"
 "                       have circular distance at least K TRs from zero [1].\n"
@@ -3786,12 +3792,32 @@ static void rsa_subject_patterns( int jj, int ncond, int nvx,
 
 /* 2026.12.8: observed undefined similarities must not become artificial zeros.
    Keep the full subject set: fail rather than silently changing the estimand. */
-static THD_simmat *rsa_features_rdm( int n, int nf, float *F, int metric )
+/* 2026.12.8: on failure identify the subject and spatial context. The
+   feature rows and subject labels are borrowed; no subject is dropped. */
+static THD_simmat *rsa_features_rdm( int n, int nf, float *F, int metric,
+                                    const char *context, THD_roilist *rl,
+                                    int kk, char **subjects )
 {
    THD_simmat *sm=THD_rsa_condition_rdm_checked(n,nf,F,metric,0) ;
-   if( !sm ) ERROR_exit("3dRSA: undefined feature similarity (constant/nonfinite "
-                       "feature vector or zero cosine norm). Check every subject's "
-                       "mask/FOV and the requested ROI/searchlight.") ;
+   if( !sm ){
+     int i,j,loc=rl?rl->val[kk]:0 ;
+     const char *where=rl?(rl->center[kk]>=0?"searchlight center voxel/node":"ROI"):"nonspatial model" ;
+     for( i=0 ; F && i<n ; i++ ){
+       float lo=FLT_MAX,hi=-FLT_MAX ; int finite=1 ;
+       for( j=0 ; j<nf ; j++ ){
+         float v=F[(size_t)i*nf+j] ;
+         if( !isfinite(v) ) finite=0 ;
+         if( v<lo ) lo=v ; if( v>hi ) hi=v ;
+       }
+       if( !finite || ((metric==SIM_PEARSON || metric==SIM_SPEARMAN) && !(hi>lo)) ||
+           (metric==SIM_COSINE && lo==0.0f && hi==0.0f) )
+         ERROR_exit("3dRSA: undefined feature similarity for subject %d ('%s'), %s at %s %d: "
+                    "constant/nonfinite feature vector or zero cosine norm; check mask/FOV and preprocessing",
+                    i+1,subjects?subjects[i]:"index in input order",context,where,loc) ;
+     }
+     ERROR_exit("3dRSA: cannot construct feature RDM for %s at %s %d: "
+                "invalid dimensions, numerical failure or allocation failure",context,where,loc) ;
+   }
    return sm ;
 }
 
@@ -3825,6 +3851,19 @@ static void rsa_design_failure( int nmod, RSA_model *mod, int nort,
    for( c=0 ; c<nort ; c++ ) ERROR_message("design nuisance %d: %s",c+1,ort[c]->name) ;
    ERROR_exit("3dRSA: constant, nonfinite or numerically dependent design at ROI/searchlight %d "
               "(or design allocation failure); remove redundant model/nuisance columns",loc) ;
+}
+
+/* 2026.12.8: propagate commonality failures before publishing any effects
+   or adding null statistics to the spatial correction family. */
+static void rsa_commonality_failure( RSA_common *request, RSA_model *models,
+                                      int loc, const char *stage )
+{
+   int c ;
+   for( c=0 ; c<request->nmodel ; c++ )
+     ERROR_message("commonality model: %s",models[request->imod[c]].name) ;
+   ERROR_exit("3dRSA: %s commonality failed at ROI/searchlight %d: constant, "
+              "nonfinite or numerically dependent model design (or allocation failure); "
+              "remove redundant models",stage,loc) ;
 }
 
 static void rsa_noise_failure( int status, int mode, THD_runset *runset,
@@ -4030,7 +4069,7 @@ static THD_simmat * rsa_build_seed_model(
                                               F+(size_t)jj*nvals,keep+(size_t)jj*nvals) ;
          else THD_roi_mean_ts(dset[jj],seedrl->vox,polort,F+(size_t)jj*nvals) ;
        out=zcensor ? THD_simmat_from_features_zcensor(nsub,nvals,F,keep,neu_metric,NULL)
-                   : rsa_features_rdm(nsub,nvals,F,neu_metric) ;
+                   : rsa_features_rdm(nsub,nvals,F,neu_metric,"seed",seedrl,0,runset?runset->subj:NULL) ;
      } else if( mode==MODE_RDM ){
        pat=(float *)malloc(sizeof(float)*(size_t)nvals*svx) ;
        out=rsa_second_order_rdm(seedrl,0,nsub,nvals,svx,cond_metric,
@@ -4042,7 +4081,7 @@ static THD_simmat * rsa_build_seed_model(
        for( jj=0 ; jj<nsub ; jj++ )
          rsa_subject_patterns(jj,nvals,svx,dset,condition_index,seedrl->vox,
                               F+(size_t)jj*nf) ;
-       out=rsa_features_rdm(nsub,nf,F,neu_metric) ;
+       out=rsa_features_rdm(nsub,nf,F,neu_metric,"seed",seedrl,0,runset?runset->subj:NULL) ;
      }
    } else {
      int ok=1 ;
@@ -6732,7 +6771,7 @@ int main( int argc , char *argv[] )
        }
      }
      if(rdm_over==RDM_SUBJ){
-       mod[mm].mat=rsa_features_rdm(nsub,nt,features,neu_metric);free(features);
+       mod[mm].mat=rsa_features_rdm(nsub,nt,features,neu_metric,mod[mm].name,NULL,0,tab->subj);free(features);
        if(!mod[mm].mat)ERROR_exit("3dRSA: cannot build subject geometry for -model_rdm %s",rdmlabel[ii]);
      }
    }
@@ -7521,7 +7560,7 @@ int main( int argc , char *argv[] )
                                     Fs + (size_t)jj*mvv ) ;
                else
                  memcpy( Fs , mod[mm].cmean[kk2] , sizeof(float)*(size_t)nsub*mvv ) ;
-               mv[mm] = rsa_features_rdm( nitem , mvv , Fs , neu_metric ) ;
+               mv[mm] = rsa_features_rdm( nitem , mvv , Fs , neu_metric ,mod[mm].name,rl,kk2,tab->subj) ;
              } else if( mode == MODE_RDM ){
                mv[mm] = rsa_second_order_rdm(rl,kk2,nsub,mod[mm].mvals,
                                               rl->vox[kk2].nar,cond_metric,neu_metric,
@@ -7531,7 +7570,7 @@ int main( int argc , char *argv[] )
                int mvv = mod[mm].mvals , nf2 = rl->vox[kk2].nar*mvv ;
                for( jj=0 ; jj < nsub ; jj++ )
                  THD_roi_pattern( mod[mm].dset[jj] , rl->vox+kk2 , Fs+(size_t)jj*nf2 ) ;
-               mv[mm] = rsa_features_rdm( nitem , nf2 , Fs , neu_metric ) ;
+               mv[mm] = rsa_features_rdm( nitem , nf2 , Fs , neu_metric ,mod[mm].name,rl,kk2,tab->subj) ;
              }
            }
            THD_rdm_model_corr( nmod , mv , cmp_metric , w0 , cm ) ;
@@ -8397,7 +8436,7 @@ int main( int argc , char *argv[] )
            if( !run_resolved )
              neural = zcensor ? THD_simmat_from_features_zcensor(nitem,nfeat,F,Z,
                                                                   neu_metric,&minkeep)
-                              : rsa_features_rdm(nitem,nfeat,F,neu_metric) ;
+                              : rsa_features_rdm(nitem,nfeat,F,neu_metric,"neural data",rl,kk_,tab->subj) ;
            if( zcensor ){
              zcmin[kk_]=minkeep ;
              if( neural==NULL ) ERROR_exit("3dRSA: -zcensor retained fewer than 3 jointly valid TRs\n"
@@ -8413,7 +8452,7 @@ int main( int argc , char *argv[] )
            nfeat = nvx * nvals ;
            for( jj_=0 ; jj_ < nsub ; jj_++ )
              THD_roi_pattern( dset[jj_] , rl->vox+kk_ , F + (size_t)jj_*nfeat ) ;
-           neural = rsa_features_rdm( nitem , nfeat , F , neu_metric ) ;
+           neural = rsa_features_rdm( nitem , nfeat , F , neu_metric ,"neural data",rl,kk_,tab->subj) ;
          }
          if( !run_resolved )
            rsa_require_comparison(neural,NULL,cmp_metric,"neural data",rl->val[kk_]) ;
@@ -8438,14 +8477,14 @@ int main( int argc , char *argv[] )
                for( t=0 ; t < nhA ; t++ )
                  dst[t] = src[ (nc_split==NC_INTERLEAVE) ? 2*t : t ] ;
              }
-             sA = rsa_features_rdm( nitem , nhA , Fh , neu_metric ) ;
+             sA = rsa_features_rdm( nitem , nhA , Fh , neu_metric ,"noise-ceiling feature split",rl,kk_,tab->subj) ;
              THD_simmat_to_tri( sA , triA ) ;
              for( jj_=0 ; jj_ < nsub ; jj_++ ){
                float *src = F+(size_t)jj_*nfeat , *dst = Fh+(size_t)jj_*nhB ;
                for( t=0 ; t < nhB ; t++ )
                  dst[t] = src[ (nc_split==NC_INTERLEAVE) ? 2*t+1 : nfeat/2 + t ] ;
              }
-             sB = rsa_features_rdm( nitem , nhB , Fh , neu_metric ) ;
+             sB = rsa_features_rdm( nitem , nhB , Fh , neu_metric ,"noise-ceiling feature split",rl,kk_,tab->subj) ;
              THD_simmat_to_tri( sB , triB ) ;
              ncA[kk_] = THD_tri_corr( ws->m , triA , triB , cmp_metric ,
                                       ws->sc1 , ws->sc2 ) ;
@@ -8533,7 +8572,7 @@ int main( int argc , char *argv[] )
                                   F + (size_t)jj_*mv2 ) ;
              else
                memcpy( F , mod[mm_].cmean[kk_] , sizeof(float)*(size_t)nsub*mv2 ) ;
-             mv[mm_] = rsa_features_rdm( nitem , mv2 , F , neu_metric ) ;
+             mv[mm_] = rsa_features_rdm( nitem , mv2 , F , neu_metric ,mod[mm_].name,rl,kk_,tab->subj) ;
            } else if( mode == MODE_RDM ){
              mv[mm_] = rsa_second_order_rdm(rl,kk_,nsub,mod[mm_].mvals,nvx,
                                              cond_metric,neu_metric,mod[mm_].dset,NULL,NULL,
@@ -8543,7 +8582,7 @@ int main( int argc , char *argv[] )
              for( jj_=0 ; jj_ < nsub ; jj_++ )
                THD_roi_pattern( mod[mm_].dset[jj_] , rl->vox+kk_ ,
                                 F + (size_t)jj_*nf2 ) ;
-             mv[mm_] = rsa_features_rdm( nitem , nf2 , F , neu_metric ) ;
+             mv[mm_] = rsa_features_rdm( nitem , nf2 , F , neu_metric ,mod[mm_].name,rl,kk_,tab->subj) ;
            }
          }
 
@@ -8556,7 +8595,7 @@ int main( int argc , char *argv[] )
              int nv=series_runs->run_nval[ru],off=series_runs->offset[ru] ;
              for( jj_=0 ; jj_<nsub ; jj_++ )
                memcpy(rF+(size_t)jj_*nv,F+(size_t)jj_*nvals+off,sizeof(float)*nv) ;
-             rneural[ru]=rsa_features_rdm(nitem,nv,rF,neu_metric) ;
+             rneural[ru]=rsa_features_rdm(nitem,nv,rF,neu_metric,series_runs->run_label[ru],rl,kk_,tab->subj) ;
              for( mm_=0 ; mm_<nmod ; mm_++ )
                rsa_require_comparison(rneural[ru],mod[mm_].run_mat ? mod[mm_].run_mat[ru] : mv[mm_],
                                       cmp_metric,mod[mm_].name,rl->val[kk_]) ;
@@ -8777,16 +8816,17 @@ int main( int argc , char *argv[] )
          if( ncomq > 0 ){
            int rq ;
            for( rq=0 ; rq < nreqcom ; rq++ ){
-             int nq=com[rq].nq,qb=com[rq].qbase ;
+             int nq=com[rq].nq,qb=com[rq].qbase,status ;
              float outv[RSA_MAXCOMMON],pvv[RSA_MAXCOMMON],zvv[RSA_MAXCOMMON] ;
              float *pn = do_cafwe ? capnull : NULL ;
              if( com[rq].nmodel==2 )
-               THD_commonality(neural,mv[com[rq].imod[0]],mv[com[rq].imod[1]],
+               status=THD_commonality(neural,mv[com[rq].imod[0]],mv[com[rq].imod[1]],
                                 cmp_metric,pset,ws,outv,pvv,zvv,pn) ;
              else
-               THD_commonality3(neural,mv[com[rq].imod[0]],mv[com[rq].imod[1]],
+               status=THD_commonality3(neural,mv[com[rq].imod[0]],mv[com[rq].imod[1]],
                                  mv[com[rq].imod[2]],cmp_metric,pset,ws,
                                  outv,pvv,zvv,pn) ;
+             if( status ) rsa_commonality_failure(com+rq,mod,rl->val[kk_],"observed") ;
              if( do_cafwe )
                THD_max_accum(nq*npfwe,ca_mx+(size_t)qb*npfwe,pn) ;
              { int comp ; for( comp=0 ; comp<nq ; comp++ ){
@@ -8797,16 +8837,17 @@ int main( int argc , char *argv[] )
              } }
              if( nboot>0 ){
                if( com[rq].nmodel==2 )
-                 THD_rsa_boot_isrsa_commonality(neural,mv[com[rq].imod[0]],
+                 status=THD_rsa_boot_isrsa_commonality(neural,mv[com[rq].imod[0]],
                                               mv[com[rq].imod[1]],cmp_metric,rset,ws,
                                               1.0f-boot_ci/100.0f,bca_y,bca_a,bca_b,
                                               bcadraw,bseen,calo,cahi,qb,kk_) ;
                else
-                 THD_rsa_boot_isrsa_commonality3(neural,mv[com[rq].imod[0]],
+                 status=THD_rsa_boot_isrsa_commonality3(neural,mv[com[rq].imod[0]],
                                                mv[com[rq].imod[1]],mv[com[rq].imod[2]],
                                                cmp_metric,rset,ws,1.0f-boot_ci/100.0f,
                                                bca_y,bca_a,bca_b,bca_c,bcadraw,bseen,
                                                calo,cahi,qb,kk_) ;
+               if( status<0 ) rsa_commonality_failure(com+rq,mod,rl->val[kk_],"bootstrap") ;
              }
            }
          }
@@ -8826,7 +8867,7 @@ int main( int argc , char *argv[] )
                                     pset->perm+(size_t)pk*nsub,fit_condfold,
                                     fitws[fi],mw,
                                     (pk==0 && fitfoldz)?fitfoldz+(size_t)fi*nfitfold:NULL,
-                                    (pk==0 && fitvalid)?fitvalid+(size_t)fi*nfitfold:NULL) ;
+                                    (pk==0 && fitvalid)?fitvalid+(size_t)fi*nfitfold:NULL,rl->val[kk_]) ;
                }
                obs=fn[0] ;
                for( pk=0 ; pk<nfitperm ; pk++ ) if( fabsf(fn[pk])>=fabsf(obs) ) exceed++ ;
@@ -8836,7 +8877,7 @@ int main( int argc , char *argv[] )
                obs=rsa_fit_cv(rdm_over,nsub,nitem,NULL,neural,fit+fi,mv,NULL,
                               fit_condfold,fitws[fi],THD_rsa_fitws_weights(fitws[fi]),
                               fitfoldz?fitfoldz+(size_t)fi*nfitfold:NULL,
-                              fitvalid?fitvalid+(size_t)fi*nfitfold:NULL) ;
+                              fitvalid?fitvalid+(size_t)fi*nfitfold:NULL,rl->val[kk_]) ;
                fpv[fi][kk_]=-1.0f ; fzv[fi][kk_]=MYatanh(obs) ;
              }
              fr[fi][kk_]=obs ;
@@ -9171,17 +9212,18 @@ int main( int argc , char *argv[] )
          if( ncomq > 0 ){
            int rq ;
            for( rq=0 ; rq < nreqcom ; rq++ ){
-             int nq=com[rq].nq,qb=com[rq].qbase,comp ;
+             int nq=com[rq].nq,qb=com[rq].qbase,comp,status ;
              float outv[RSA_MAXCOMMON],pvv[RSA_MAXCOMMON],zvv[RSA_MAXCOMMON] ;
              float *pn=do_cafwe ? capnull : NULL ;
              if( com[rq].nmodel==2 )
-               THD_classic_commonality(nsub,nitem,srdm,mv[com[rq].imod[0]],
+               status=THD_classic_commonality(nsub,nitem,srdm,mv[com[rq].imod[0]],
                                         mv[com[rq].imod[1]],cmp_metric,cpset,ws,
                                         outv,pvv,zvv,pn,casub) ;
              else
-               THD_classic_commonality3(nsub,nitem,srdm,mv[com[rq].imod[0]],
+               status=THD_classic_commonality3(nsub,nitem,srdm,mv[com[rq].imod[0]],
                                          mv[com[rq].imod[1]],mv[com[rq].imod[2]],
                                          cmp_metric,cpset,ws,outv,pvv,zvv,pn,casub) ;
+             if( status ) rsa_commonality_failure(com+rq,mod,rl->val[kk_],"observed") ;
              if( do_cafwe )
                THD_max_accum(nq*ncaperm,ca_mx+(size_t)qb*ncaperm,pn) ;
              for( comp=0 ; comp<nq ; comp++ ){
@@ -9210,7 +9252,7 @@ int main( int argc , char *argv[] )
                                     cpset->perm+(size_t)pk*nitem,fit_condfold,
                                     fitws[fi],mw,
                                     (pk==0 && fitfoldz)?fitfoldz+(size_t)fi*nfitfold:NULL,
-                                    (pk==0 && fitvalid)?fitvalid+(size_t)fi*nfitfold:NULL) ;
+                                    (pk==0 && fitvalid)?fitvalid+(size_t)fi*nfitfold:NULL,rl->val[kk_]) ;
                }
                obs=fn[0] ;
                for( pk=0 ; pk<nfitperm ; pk++ ) if( fabsf(fn[pk])>=fabsf(obs) ) exceed++ ;
@@ -9220,7 +9262,7 @@ int main( int argc , char *argv[] )
                obs=rsa_fit_cv(rdm_over,nsub,nitem,srdm,NULL,fit+fi,mv,NULL,
                               fit_condfold,fitws[fi],THD_rsa_fitws_weights(fitws[fi]),
                               fitfoldz?fitfoldz+(size_t)fi*nfitfold:NULL,
-                              fitvalid?fitvalid+(size_t)fi*nfitfold:NULL) ;
+                              fitvalid?fitvalid+(size_t)fi*nfitfold:NULL,rl->val[kk_]) ;
                fpv[fi][kk_]=-1.0f ; fzv[fi][kk_]=MYatanh(obs) ;
              }
              fr[fi][kk_]=obs ;

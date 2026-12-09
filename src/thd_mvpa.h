@@ -57,7 +57,8 @@ typedef struct THD_logistic_model THD_logistic_model;
    lambda/2 * sum of squared weights; intercepts are unpenalized. Class IDs
    are 0..K-1 and every training class must be present. Deterministic L-BFGS
    starts from zero weights / empirical-prior intercepts. Fits require a
-   verified maximum absolute gradient <= tolerance (1e-12..1e-2).
+   verified max absolute gradient <= tolerance*min(1,lambda)/max_i(1+||x_i||1).
+   tolerance is in 1e-12..1e-2; diagnostics retain the unscaled gradient.
    No allocations during fit/predict; exact argmax ties use lowest class ID.
    Failed fits invalidate the model. Decision outputs are logits, not odds. */
 extern THD_logistic_model *THD_logistic_alloc(int max_sample,int max_feature,
@@ -78,10 +79,13 @@ typedef struct THD_nuisance THD_nuisance;
 /* Native one-vs-rest linear squared-hinge SVM. Each binary problem minimizes
    .5*(||weight||^2+intercept^2) + C*sum(max(0,1-y*decision)^2).
    Intercept is penalized (constant feature = 1); no class weighting.
-   Cyclic dual coordinate descent starts from zero and verifies max absolute
-   projected dual gradient <= tolerance, or fails without a usable model.
-   Tolerance is in [1e-12,1e-2]. Identical-pattern fits use an exact scalar reduction. No allocations during fit/predict. Raw argmax
-   decisions are not probabilities; exact ties select the lowest class ID. */
+   Fits start from zero: primal Newton-CG for n>p+1, cyclic dual coordinate
+   descent otherwise. Both verify max absolute projected dual gradient <=
+   tolerance, or fail without a usable model. max_iterations bounds Newton
+   updates or dual sweeps per class. Tolerance is in [1e-12,1e-2].
+   Identical-pattern fits use an exact scalar reduction. No allocations during
+   fit/predict. Raw argmax decisions are not probabilities; exact ties select
+   the lowest class ID. */
 extern THD_svm_model *THD_svm_alloc(int max_sample,int max_feature,int nclass,
    char *err,int nerr);
 extern int THD_svm_fit(THD_svm_model *m,const float *x,const int *classes,
@@ -364,7 +368,10 @@ extern int THD_mvpa_ridge_enable_patterns(THD_mvpa_ridge_workspace *w,char *err,
    folds fixed and refitting preprocessing, tuning, and models for each slot.
    permuted needs nsample*(shuffle_predictors?p:q) floats. null_score is
    [permutation][aggregate?1:q] in original metric units; undefined scores are
-   NAN. Aggregate is the mean over defined response scores, as in encoding.
+   NAN, except constant predictions against varying tested truth have zero
+   Pearson/Spearman inference scores in ALL slots, including identity.
+   Descriptive scores retain NaN. Aggregate is the mean over defined response
+   scores, including these zeros; constant truth remains excluded in encoding.
    Slot zero must be identity. Observed predictions/tuning are restored. */
 extern int THD_mvpa_run_ridge_permutations(THD_mvpa_ridge_workspace *w,
    const float *x, int p, const float *y, int q, const int *group_id,

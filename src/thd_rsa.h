@@ -249,7 +249,10 @@ extern int THD_rsa_boot_isrsa_regress( THD_simmat *neural, int nmod,
                                    int *seen, float **blo, float **bhi, int loc ) ;
 /*! Percentile CIs for one IS-RSA commonality request.  The neural and both
     model triangles use the same subject draw, with duplicate-copy diagonal
-    dyads omitted, and all raw/partial quantities are recomputed together. */
+    dyads omitted, and all raw/partial quantities are recomputed together.
+    Returns the usable draw count, or -1 with NaN bounds if a draw has an
+    invalid model design or no usable draws remain. This failure contract also
+    applies to the three-model counterpart. */
 extern int THD_rsa_boot_isrsa_commonality( THD_simmat *neural, THD_simmat *model_a,
                                        THD_simmat *model_b, int cmp,
                                        THD_resample_set *rset, THD_rdm_ws *ws,

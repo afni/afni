@@ -375,21 +375,19 @@ float THD_quadrant_corr_nd( int n , float *x , float *y )
 
 float THD_pearson_corr( int n, float *x , float *y )
 {
-   /* 2026.12.8: float inputs need double moments to avoid under/overflow and
-      loss of small variation around a large offset. Keep the legacy zero
-      result for constant inputs; RSA validates observed inputs separately. */
-   double xv=0.0, yv=0.0, xy=0.0, xm=0.0, ym=0.0, r ; int ii ;
+   float xv=0.0f , yv=0.0f , xy=0.0f , vv,ww ;
+   float xm=0.0f , ym=0.0f ;
+   register int ii ;
+
    if( n < 2 ) return 0.0f ;
-   for( ii=0 ; ii<n ; ii++ ){ xm+=x[ii] ; ym+=y[ii] ; }
-   xm/=n ; ym/=n ;
-   for( ii=0 ; ii<n ; ii++ ){
-     double dx=(double)x[ii]-xm, dy=(double)y[ii]-ym ;
-     xv+=dx*dx ; yv+=dy*dy ; xy+=dx*dy ;
+   for( ii=0 ; ii < n ; ii++ ){ xm += x[ii] ; ym += y[ii] ; }
+   xm /= n ; ym /= n ;
+   for( ii=0 ; ii < n ; ii++ ){
+     vv = x[ii]-xm; ww = y[ii]-ym; xv += vv*vv; yv += ww*ww; xy += vv*ww;
    }
-   if( xv<=0.0 || yv<=0.0 ) return 0.0f ;
-   r=xy/(sqrt(xv)*sqrt(yv)) ;
-   if( r>1.0 ) r=1.0 ; else if( r< -1.0 ) r= -1.0 ;
-   return (float)r ;
+
+   if( xv <= 0.0f || yv <= 0.0f ) return 0.0f ;
+   return xy/sqrtf(xv*yv) ;
 }
 
 /*--------------------------------------------------------------------------*/

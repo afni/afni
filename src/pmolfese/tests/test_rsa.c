@@ -868,6 +868,61 @@ static int runcontrast_precision_test(void){
   return nfail!=0;
 }
 
+/* 2026.12.8: every commonality entry point must reject dependent transformed
+   models, including a three-way dependence with independent model pairs. */
+static int commonality_rank_test(void)
+{
+   enum {N=6,M=15,K=THD_NCOMMON3};
+   float a[M],b[M],c[M],y[M],out[K],p[K],z[K],sub[K];
+   THD_simmat *A=THD_simmat_new(N),*B=THD_simmat_new(N);
+   THD_simmat *C=THD_simmat_new(N),*Y=THD_simmat_new(N);
+   THD_rdm_ws *ws=THD_rdm_ws_new(N,3);
+   int metric,kind,i,fail=0,bad2,bad3;
+   if(!A||!B||!C||!Y||!ws)return 1;
+   for(metric=CMP_SPEARMAN;metric<=CMP_PEARSON;metric++)for(kind=0;kind<8;kind++){
+     if(kind==5 && metric==CMP_SPEARMAN)continue;
+     for(i=0;i<M;i++){
+       a[i]=(float)(i-7);b[i]=(float)((i*7)%17-8);c[i]=(float)((i*11)%19-9);
+       y[i]=(float)(sin(i*.73)+.2*a[i]);
+       if(kind==1)b[i]=a[i];
+       if(kind==2)b[i]=-a[i];
+       if(kind==3)b[i]=a[i]+1e-6f*b[i];
+       if(kind==4)c[i]=a[i];
+       if(kind==5)c[i]=a[i]+b[i];
+       if(kind==6)b[i]=0.3f;
+       if(kind==7 && i==0)b[i]=NAN;
+     }
+     THD_tri_to_simmat(N,a,A);THD_tri_to_simmat(N,b,B);
+     THD_tri_to_simmat(N,c,C);THD_tri_to_simmat(N,y,Y);
+     bad2=((kind>=1&&kind<=3)||kind>=6);bad3=(kind!=0);
+     if(!!THD_tri_commonality(M,y,a,b,metric,ws,out)!=bad2)fail=1;
+     if(!!THD_commonality(Y,A,B,metric,NULL,ws,out,p,z,NULL)!=bad2)fail=1;
+     if(bad2 && (!isnan(out[0])||p[0]!=1||z[0]!=0))fail=1;
+     if(!!THD_classic_commonality(1,N,y,A,B,metric,NULL,ws,out,p,z,NULL,sub)!=bad2)fail=1;
+     if(!!THD_tri_commonality3(M,y,a,b,c,metric,ws,out)!=bad3)fail=1;
+     if(!!THD_commonality3(Y,A,B,C,metric,NULL,ws,out,p,z,NULL)!=bad3)fail=1;
+     if(bad3 && (!isnan(out[0])||p[0]!=1||z[0]!=0))fail=1;
+     if(!!THD_classic_commonality3(1,N,y,A,B,C,metric,NULL,ws,out,p,z,NULL,sub)!=bad3)fail=1;
+   }
+   {
+     THD_resample_set *rs=THD_resample_set_build(N,20,31);
+     float yy[M],aa[M],bb[M],cc[M],draw[K*20],lo[K],hi[K],*lp[K],*hp[K];int seen[N];
+     for(i=0;i<K;i++){lp[i]=lo+i;hp[i]=hi+i;}
+     if(!rs)fail=1;
+     else{
+       if(THD_rsa_boot_isrsa_commonality(Y,A,A,CMP_PEARSON,rs,ws,.05f,
+          yy,aa,bb,draw,seen,lp,hp,0,0)!=-1 || !isnan(lo[0]) || !isnan(hi[0]))fail=1;
+       if(THD_rsa_boot_isrsa_commonality3(Y,A,B,A,CMP_PEARSON,rs,ws,.05f,
+          yy,aa,bb,cc,draw,seen,lp,hp,0,0)!=-1 || !isnan(lo[0]) || !isnan(hi[0]))fail=1;
+       THD_resample_set_free(rs);
+     }
+   }
+   THD_simmat_free(A);THD_simmat_free(B);THD_simmat_free(C);THD_simmat_free(Y);
+   THD_rdm_ws_free(ws);
+   if(fail)fprintf(stderr,"FAIL commonality rank validation and bootstrap failures\n");
+   return fail;
+}
+
 int main( void )
 {
    int fail=condition_rdm_test()+second_order_test()+masked_rdm_test()+noise_failure_test()
@@ -875,7 +930,7 @@ int main( void )
            +participant_outcome_test()+fitted_workflow_test()
            +resample_workflow_test()+bootstrap_workflow_test()+runresolved_test()
            +phase_surrogate_test()+temporal_inference_test()
-           +feature_precision_test()+fit_scale_test()+measurement_grid_test()
+           +feature_precision_test()+fit_scale_test()+measurement_grid_test()+commonality_rank_test()
            +numerical_edges_test()+design_identifiability_test()
            +identity_roundoff_test()+fit_collinear_weights_test()+runcontrast_precision_test() ;
    if( fail ) return 1 ;

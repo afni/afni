@@ -17,7 +17,7 @@ make_dset() {
   : > "$value_file"
   local ii=0 value
   for value in "$@"; do
-    printf '%d 0 0 %s\n' "$ii" "$value" >> "$value_file"
+    printf '%d %d 0 %s\n' "$((ii%4))" "$((ii/4))" "$value" >> "$value_file"
     ii=$((ii+1))
   done
   "$undump" -overwrite -dimen 4 2 1 -ijk -datum float \
@@ -29,6 +29,19 @@ make_dset a1   0 0 5 5
 make_dset b1  10 10 5 5
 make_dset a2   1 1 5 5
 make_dset b2   9 9 5 5
+
+# The fixture has eight voxels: four mask voxels, then four background voxels.
+# ROI selection can also exclude the second positive mask label (voxels 2,3).
+check_background() {
+  "$maskdump" -noijk "$1" | awk -v first_background="$2" -v inference="$3" '
+    NR > first_background {
+      for (c=1;c<=NF;c++) {
+        expected=(inference && (c==3 || c==5 || c==6)) ? 1 : 0
+        if ($c != expected) exit 1
+      }
+    }
+    END { if (NR != 8) exit 1 }'
+}
 
 cat > "$work/direct.1D" <<EOF
 Subj Run Sample Condition InputFile
@@ -99,18 +112,61 @@ for pair in 'BACC 0' 'ABOVE_CHANCE 1' 'PVAL 2' 'ZSCR 3' 'QVAL 4' \
   test "$("$dinfo" -label2index "$1" "$work/permutation_result+orig")" = "$2"
 done
 awk -F '\t' '
+  function abs(x) { return x<0 ? -x : x }
   $1 == 1 {
     if ($3 != 1 || $6 != .5 || $7 != .5 || $9 != 1 || $10 != .5 ||
+        abs($8-.67448975)>1e-6 || abs($11-.67448975)>1e-6 ||
         $12 != 2 || $13 != 2) exit 1
     signal=1
   }
   $1 == 2 {
     if ($3 != .5 || $6 != 0 || $7 != 1 || $9 != 1 || $10 != 1 ||
+        $8 != 0 || $11 != 0 ||
         $12 != 2 || $13 != 2) exit 1
     chance=1
   }
   END { if (!signal || !chance) exit 1 }
 ' "$work/permutation_result.roi.1D"
+# Check the actual maps too: p=.5 is Z=.67449; p=1 must be Z=0,
+# including the constant ROI which previously appeared extremely negative.
+"$maskdump" -noijk "$work/permutation_result+orig" | awk '
+  function abs(x) { return x<0 ? -x : x }
+  NR<=2 { if (abs($4-.67448975)>1e-6 || abs($7-.67448975)>1e-6) exit 1 }
+  NR>2 { if ($4!=0 || $7!=0) exit 1 }
+  END { if (NR!=8) exit 1 }'
+check_background "$work/direct_result+orig" 4 0
+check_background "$work/permutation_result+orig" 4 1
+"$mvpa" -mode classify -dataTable "@$work/direct.1D" \
+  -target_column Condition -cv_column Run -mask "$work/dset_mask+orig" \
+  -roi_sel 1 -nperm 99 -permute_within Run -seed 42 \
+  -prefix "$work/selected_roi" -quiet
+check_background "$work/selected_roi+orig" 2 1
+
+# Fractional labels warn once, but keep ties-to-even rounding and exclusion of
+# nonpositive rounded labels. Binary searchlights must keep all nonzero values.
+make_dset fractional_mask .5 1.5 2.5 3.25 -.5
+make_dset rounded_mask 0 2 2 3 0
+for kind in fractional rounded; do
+  "$mvpa" -mode classify -dataTable "@$work/direct.1D" \
+    -target_column Condition -cv_column Run -mask "$work/dset_${kind}_mask+orig" \
+    -prefix "$work/labels_$kind" -quiet > "$work/labels_$kind.log" 2>&1
+  "$maskdump" -noijk "$work/labels_$kind+orig" > "$work/labels_$kind.values"
+done
+test "$(grep -c 'contains 5 fractional values' "$work/labels_fractional.log")" = 1
+grep -q 'example 0.5 rounds to 0' "$work/labels_fractional.log"
+grep -q 'Rounded labels <= 0 are excluded' "$work/labels_fractional.log"
+if grep -q 'fractional values' "$work/labels_rounded.log"; then exit 1; fi
+cmp "$work/labels_fractional.roi.1D" "$work/labels_rounded.roi.1D"
+cmp "$work/labels_fractional.values" "$work/labels_rounded.values"
+awk -F '\t' '!/^#/ {if($1!=2 && $1!=3)exit 1;n++} END{if(n!=2)exit 1}' "$work/labels_fractional.roi.1D"
+"$mvpa" -mode classify -dataTable "@$work/direct.1D" \
+  -target_column Condition -cv_column Run -mask "$work/dset_fractional_mask+orig" \
+  -searchlight 'SPHERE(0.1)' -prefix "$work/fractional_searchlight" -quiet > "$work/fractional_searchlight.log" 2>&1
+if grep -q 'fractional values' "$work/fractional_searchlight.log"; then exit 1; fi
+"$maskdump" -noijk "$work/fractional_searchlight+orig" | awk '
+  NR<=5 {if($2!=1 || $3!=2)exit 1}
+  NR>5 {if($2!=0 || $3!=0)exit 1}
+  END {if(NR!=8)exit 1}'
 
 "$bucket" -prefix "$work/stats" \
   "$work/dset_a1+orig" "$work/dset_a2+orig" \
@@ -218,6 +274,7 @@ grep -q "searchlight neighborhood 'SPHERE(1.1)'" "$work/searchlight.audit.txt"
 grep -q '2 workers' "$work/searchlight.audit.txt"
 test ! -e "$work/searchlight_result.roi.1D"
 test "$("$dinfo" -nv "$work/searchlight_result+orig")" = 9
+check_background "$work/searchlight_result+orig" 4 1
 "$maskave" -quiet -ibox 0 0 0 -dindex 0 \
   "$work/searchlight_result+orig" | awk '{ if ($1 != 1) exit 1 }'
 "$maskave" -quiet -ibox 3 0 0 -dindex 0 \

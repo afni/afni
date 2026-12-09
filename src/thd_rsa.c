@@ -1023,15 +1023,20 @@ int THD_rsa_boot_isrsa_commonality( THD_simmat *neural, THD_simmat *model_a,
        m++ ;
      }
      if( m < 3 ) continue ;
-     THD_tri_commonality(m,y,a,b,cmp,ws,comp) ;
+     /* 2026.12.8: a dependent bootstrap design has no unique-effect CI. */
+     if( THD_tri_commonality(m,y,a,b,cmp,ws,comp) ){
+       for( cc=0 ; cc<THD_NCOMMON ; cc++ )
+         blo[qbase+cc][loc]=bhi[qbase+cc][loc]=NAN ;
+       return -1 ;
+     }
      for( cc=0 ; cc < THD_NCOMMON ; cc++ )
        draw[(size_t)cc*rset->nresample+ndraw]=comp[cc] ;
      ndraw++ ;
    }
    if( ndraw < 1 ){
      for( cc=0 ; cc < THD_NCOMMON ; cc++ )
-       blo[qbase+cc][loc]=bhi[qbase+cc][loc]=0.0f ;
-     return 0 ;
+       blo[qbase+cc][loc]=bhi[qbase+cc][loc]=NAN ;
+     return -1 ;
    }
    for( cc=0 ; cc < THD_NCOMMON ; cc++ ){
      float *v=draw+(size_t)cc*rset->nresample ;
@@ -1063,14 +1068,19 @@ int THD_rsa_boot_isrsa_commonality3( THD_simmat *neural, THD_simmat *model_a,
        b[m]=model_b->mat[ia*n+ib] ; c[m]=model_c->mat[ia*n+ib] ; m++ ;
      }
      if( m<3 ) continue ;
-     THD_tri_commonality3(m,y,a,b,c,cmp,ws,comp) ;
+     /* 2026.12.8: a dependent bootstrap design has no unique-effect CI. */
+     if( THD_tri_commonality3(m,y,a,b,c,cmp,ws,comp) ){
+       for( cc=0 ; cc<THD_NCOMMON3 ; cc++ )
+         blo[qbase+cc][loc]=bhi[qbase+cc][loc]=NAN ;
+       return -1 ;
+     }
      for( cc=0 ; cc<THD_NCOMMON3 ; cc++ )
        draw[(size_t)cc*rset->nresample+ndraw]=comp[cc] ;
      ndraw++ ;
    }
    if( ndraw<1 ){
-     for( cc=0 ; cc<THD_NCOMMON3 ; cc++ ) blo[qbase+cc][loc]=bhi[qbase+cc][loc]=0.0f ;
-     return 0 ;
+     for( cc=0 ; cc<THD_NCOMMON3 ; cc++ ) blo[qbase+cc][loc]=bhi[qbase+cc][loc]=NAN ;
+     return -1 ;
    }
    for( cc=0 ; cc<THD_NCOMMON3 ; cc++ ){
      float *v=draw+(size_t)cc*rset->nresample ;
@@ -1396,7 +1406,7 @@ int THD_rsa_temporal_infer( THD_simmat *neural, int nmod,
 {
    int ss,mm,cc,oo,nsub=tset?tset->nobs:phset->nobs ;
    int nt=tset?tset->ntime:phset->ntime,ndraw=tset?tset->nshift:phset->nphase ;
-   int m=THD_NTRI(nsub), status=1 ;
+   int m=THD_NTRI(nsub), status=0 ;
    int ncol=nmod+nort, *nge=NULL, *cnge=NULL ;
    float *xflat=NULL, **x=NULL, *ytri=NULL, *rmod=NULL, *btmp=NULL ;
    THD_tri_design **design=NULL ;
@@ -1414,7 +1424,7 @@ int THD_rsa_temporal_infer( THD_simmat *neural, int nmod,
        (tset != NULL && THD_simmat_lag_table(nsub,nt,Fmain,neu_metric,
                                              tw->need,tw->lagtab,tw->prep,tw->norm)) ||
        (phset != NULL && THD_rsa_phase_prepare(nsub,nt,Fmain,tw->phspec)) ){
-     goto temporal_cleanup ;
+     status=1 ;
    } else {
 
      for( mm=0 ; mm<nmod ; mm++ ){
@@ -1430,20 +1440,24 @@ int THD_rsa_temporal_infer( THD_simmat *neural, int nmod,
         established label-null regression definitions; only their test null is
         replaced below. */
      if( joint ){
-       if( THD_rdm_regress(neural,nmod,model,nort,orts,cmp,NULL,ws,
-                           stat,effect,NULL,NULL) ) goto temporal_cleanup ;
-       design[0]=THD_tri_design_new(m,ncol,x,cmp,ws) ;
-       if( !design[0] ) goto temporal_cleanup ;
+       status=THD_rdm_regress(neural,nmod,model,nort,orts,cmp,NULL,ws,
+                              stat,effect,NULL,NULL)!=0 ;
+       if( !status ){
+         design[0]=THD_tri_design_new(m,ncol,x,cmp,ws) ;
+         status=(design[0]==NULL) ;
+       }
      } else if( nort > 0 ){
        float *xf[1+nort] ;
        for( oo=0 ; oo<nort ; oo++ ) xf[1+oo]=x[nmod+oo] ;
-       for( mm=0 ; mm<nmod ; mm++ ){
+       for( mm=0 ; mm<nmod && !status ; mm++ ){
          float bt[1],pt[1] ; xf[0]=x[mm] ;
          if( THD_rdm_regress(neural,1,model+mm,nort,orts,cmp,NULL,ws,
-                             bt,pt,NULL,NULL) ) goto temporal_cleanup ;
+                             bt,pt,NULL,NULL) ){
+           status=1 ; break ;
+         }
          stat[mm]=bt[0] ; effect[mm]=pt[0] ;
          design[mm]=THD_tri_design_new(m,1+nort,xf,cmp,ws) ;
-         if( !design[mm] ) goto temporal_cleanup ;
+         status=(design[mm]==NULL) ;
        }
      } else {
        THD_simmat_to_tri(neural,ytri) ;
@@ -1453,6 +1467,11 @@ int THD_rsa_temporal_infer( THD_simmat *neural, int nmod,
        }
      }
 
+   }
+
+   /* 2026.12.8: only valid observed fits enter inference; failures fall
+      through to output invalidation and the shared scratch release below. */
+   if( !status ){
      THD_simmat_to_tri(neural,ytri) ;
      if( ncon > 0 ){
        for( mm=0 ; mm<nmod ; mm++ )
@@ -1471,14 +1490,16 @@ int THD_rsa_temporal_infer( THD_simmat *neural, int nmod,
          } else if( THD_rsa_phase_draw(phset,ss,tw->phspec,tw->phwork,tw->phseries,tw->nullmat,
                                    neu_metric,tw->phsc1,tw->phsc2) ){
            /* 2026.12.8: a failed surrogate is not a zero-valued null draw. */
-           goto temporal_cleanup ;
+           status=1 ; break ;
          }
          sn=tw->nullmat ;
        }
        THD_simmat_to_tri(sn,ytri) ;
 
        if( joint ){
-         if( !THD_tri_design_apply(design[0],ytri,ws,btmp) ) goto temporal_cleanup ;
+         if( !THD_tri_design_apply(design[0],ytri,ws,btmp) ){
+           status=1 ; break ;
+         }
          for( mm=0 ; mm<nmod ; mm++ ){
            float av=fabsf(ss==0 ? stat[mm] : btmp[mm]) ;
            if( nullabs ) nullabs[(size_t)mm*ndraw+ss]=av ;
@@ -1487,13 +1508,16 @@ int THD_rsa_temporal_infer( THD_simmat *neural, int nmod,
        } else if( nort > 0 ){
          for( mm=0 ; mm<nmod ; mm++ ){
            float av ;
-           if( !THD_tri_design_apply(design[mm],ytri,ws,btmp) ) goto temporal_cleanup ;
+           if( !THD_tri_design_apply(design[mm],ytri,ws,btmp) ){
+             status=1 ; break ;
+           }
            av=fabsf(ss==0 ? stat[mm] : btmp[0]) ;
            if( nullabs ) nullabs[(size_t)mm*ndraw+ss]=av ;
            if( av >= fabsf(stat[mm]) ) nge[mm]++ ;
          }
        }
 
+       if( status ) break ;
        if( (!joint && nort==0) || ncon>0 ){
          for( mm=0 ; mm<nmod ; mm++ )
            rmod[mm]=THD_tri_corr(m,ytri,x[mm],cmp,ws->sc1,ws->sc2) ;
@@ -1510,6 +1534,9 @@ int THD_rsa_temporal_infer( THD_simmat *neural, int nmod,
        }
      }
 
+   }
+
+   if( !status ){
      for( mm=0 ; mm<nmod ; mm++ ){
        pval[mm]=(float)nge[mm]/(float)ndraw ;
        zscr[mm]=THD_p_to_z(pval[mm],stat[mm]) ;
@@ -1521,9 +1548,6 @@ int THD_rsa_temporal_infer( THD_simmat *neural, int nmod,
 
    }
 
-   status=0 ;
-
- temporal_cleanup:
    /* 2026.12.8: clear all partial nulls on failure before releasing scratch. */
    if( status ){
      for( mm=0 ; mm<nmod ; mm++ ){

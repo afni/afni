@@ -472,8 +472,10 @@ static void usage_3dMVPA( void )
 "                         ACC and BACC. Exact ties prefer larger lambda.\n"
 "                         Uses -inner_cv_column/-inner_cv_k; composes with\n"
 "                         nuisance adjustment, feature selection and PCA.\n"
-"  -logistic_tol T        Maximum absolute objective gradient [1e-6],\n"
-"                         range [1e-12,1e-2]. Verified on every fit.\n"
+"  -logistic_tol T        Gradient tolerance ceiling [1e-6], range [1e-12,1e-2].\n"
+"                         Effective threshold: T*min(1,lambda)/max(1+row_L1),\n"
+"                         using training features after preprocessing.\n"
+"                         Diagnostics report the raw absolute gradient.\n"
 "  -logistic_max_iter N   L-BFGS iteration limit [1000]; nonconvergence fails.\n"
 "                         Scale features for numerical stability. Solver storage\n"
 "                         is about 152*K*(NFeature+1) bytes per worker, plus data.\n"
@@ -499,10 +501,13 @@ static void usage_3dMVPA( void )
 "                         Scaling, selection and fitting repeat per permutation.\n"
 "                         PREFIX.tuning.1D records all candidate losses.\n"
 "  -svm_tol T            Absolute projected-dual-gradient tolerance [1e-6],\n"
-"                         range [1e-12,1e-2]. Deterministic cyclic coordinate\n"
-"                         descent verifies final KKT residual for every class.\n"
-"  -svm_max_iter N       Maximum sweeps per class [10000]. Nonconvergence is\n"
-"                         an error; increase this limit, rescale, or reduce C.\n"
+"                         range [1e-12,1e-2]. Deterministic primal Newton-CG\n"
+"                         is used when training rows > fitted features + 1;\n"
+"                         otherwise cyclic dual coordinate descent is used.\n"
+"                         Both verify the same dual KKT residual for every class.\n"
+"  -svm_max_iter N       Maximum Newton updates or dual sweeps per class\n"
+"                         [10000]. Nonconvergence is an error; increase this\n"
+"                         limit, rescale, or reduce C.\n"
 "                         Fold audits append C, InnerNFold, InnerLoss, maximum\n"
 "                         class SolverIterations and SolverResidual. SVM is\n"
 "                         classification-only; descriptive coefficient export\n"
@@ -525,6 +530,9 @@ static void usage_3dMVPA( void )
 "                         VarianceFloor (absolute), and CovarianceForm.\n"
 "  -lambda L              Positive ridge penalty [1]. Slopes are penalized;\n"
 "                         the training-fitted intercept is unpenalized.\n"
+"                         Tiny lambda relative to centered design energy uses\n"
+"                         a thin SVD instead of normal equations; singular\n"
+"                         values <= eps*max(NTrain,NFeature)*smax are omitted.\n"
 "                         Use -lambda auto for nested grouped selection.\n"
 "  -lambda_grid L1,L2,... Positive distinct candidates; enables nested tuning\n"
 "                         [auto default: 0.01,0.1,1,10,100]. Cannot accompany\n"
@@ -693,6 +701,21 @@ static void usage_3dMVPA( void )
 "                         pattern summaries weight responses equally. Undefined\n"
 "                         scores are NaN in tables and zero in maps; NVALID\n"
 "                         reports the primary metric's defined response count.\n"
+"                         Appended VALID_SCORE/PEARSON/SPEARMAN/CVR2/MAE/RMSE\n"
+"                         bricks (each with a response suffix) are binary:\n"
+"                         1=finite reported map value, 0=missing or unanalyzed.\n"
+"                         A valid zero error remains zero with validity 1.\n"
+"                         For pattern averages, validity 1 means at least one\n"
+"                         response contributed and the stored mean is finite;\n"
+"                         it does not require every response to be valid.\n"
+"                         The final VALID brick is the AND of all these masks\n"
+"                         across metrics and responses. It describes observed\n"
+"                         scores, not permutation-inference eligibility.\n"
+"                         In AFNI, choose the matching VALID_<metric>_<response>\n"
+"                         as Thr and threshold at 0.5; it is not auto-applied.\n"
+"                         Also apply validity masks to downstream calculations.\n"
+"                         Zero overlay values are normally not colored, even\n"
+"                         when valid; inspect the validity brick or table.\n"
 "\n"
 "Continuous estimator options:                               ~1~\n"
 "\n"
@@ -705,6 +728,8 @@ static void usage_3dMVPA( void )
 "                         A*(1-R)*L2/2; intercept unpenalized. No target scaling.\n"
 "                         Alpha differs from ridge's unnormalized lambda:\n"
 "                         at R=0, equivalent ridge lambda=NTrain*A.\n"
+"                         For R>0, each fit descends a local penalty path to A;\n"
+"                         -reg_max_iter bounds total sweeps across all stages.\n"
 "                         Grids form the Cartesian product in supplied order,\n"
 "                         alpha first, mixing ratio second. No multitask penalty.\n"
 "                         Original-feature sparsity requires no PCA. Nuisance\n"
@@ -756,16 +781,23 @@ static void usage_3dMVPA( void )
 "                         C*sum(max(0,abs(y-prediction)-E)^2). Intercept IS\n"
 "                         penalized (constant feature=1); loss is not divided by N.\n"
 "                         No target centering/scaling; separate response fits.\n"
-"                         Deterministic signed dual coordinate descent verifies\n"
-"                         the maximum absolute dual KKT residual. This differs\n"
+"                         Deterministic primal Newton-CG is used when training\n"
+"                         rows > fitted features + 1; otherwise signed dual\n"
+"                         coordinate descent is used. Both verify the maximum\n"
+"                         absolute dual KKT residual. This differs\n"
 "                         from classification SVM and nonsquared epsilon loss.\n"
 "                         Voxelwise encoding is not exposed pending cost assessment.\n"
 "\n"
 "  -reg_tol T             Solver tolerance [1e-7], range 1e-12 through 1e-2.\n"
 "  -reg_max_iter N        Iteration limit [10000]. Failure to converge is an error.\n"
+"                         SVR counts Newton updates or dual sweeps per response.\n"
 "                         Elastic net checks max absolute KKT; SVR checks dual\n"
 "                         KKT; PLS checks weight-vector change. Banded ridge uses\n"
 "                         a direct solve and reports normal-equation residual.\n"
+"                         EN/SVR tighten T for small response units: multiply\n"
+"                         by min(1,S), where S=||X'Y/NTrain||inf for centered\n"
+"                         EN data, or ||Y||inf for SVR, separately per response.\n"
+"                         S=0 uses T. Reported residuals remain unscaled.\n"
 "                         These residuals have different meanings/units.\n"
 "\n"
 "For these four estimators, parameters are selected jointly inside grouped inner\n"
@@ -818,22 +850,56 @@ static void usage_3dMVPA( void )
 "                         Each decoding target has a separate spatial family;\n"
 "                         encoding tests its voxel or mean-pattern score.\n"
 "                         MAE/RMSE use the lower tail; other metrics the upper.\n"
+"                         Encoding MAE/RMSE use permutation min-p FWE: rank\n"
+"                         each location's errors within its own null, then\n"
+"                         compare synchronized minimum p-values. This avoids\n"
+"                         mixing response units; reported errors stay raw.\n"
+"                         Other continuous tests retain max-statistic FWE.\n"
 "                         PREFIX.inference.1D reports all continuous results.\n"
 "                         Buckets add NULL_MEAN, ABOVE_NULL, PVAL/ZSCR/QVAL,\n"
 "                         PFWE/ZFWE, and NNULL_VALID per target. ABOVE_NULL is\n"
 "                         positive for improvement, including lower errors.\n"
-"                         Undefined observations have neutral p=1 and z=0;\n"
-"                         undefined nulls count conservatively as exceedances.\n"
+"                         NULL_MEAN averages finite scores over all slots,\n"
+"                         including the observed arrangement in slot zero.\n"
+"                         ABOVE_NULL = SCORE-NULL_MEAN for higher-is-better\n"
+"                         metrics, or NULL_MEAN-SCORE for MAE/RMSE. For valid\n"
+"                         locations with N=NPERM>1, this is (N-1)/N times the\n"
+"                         contrast obtained by omitting slot zero from the mean.\n"
+"                         Constant predictions against varying tested truth\n"
+"                         have Pearson/Spearman inference score 0 in ALL slots,\n"
+"                         including identity; descriptive correlations stay NaN.\n"
+"                         Pattern inference means include these zeros and omit\n"
+"                         constant-truth responses (fixed across encode slots).\n"
+"                         Any remaining undefined slot excludes that location\n"
+"                         from FWE/BH families: p=q=pfwe=1, z=0. NNULL_VALID\n"
+"                         counts defined inference slots, including identity;\n"
+"                         retained locations always use the full NPERM.\n"
 "\n"
 "Classification uses the selected metric's upper-tail label-permutation null.\n"
 "The same relabeling slot drives every ROI/searchlight center. Output adds the\n"
 "empirical score above null-chance, PVAL/ZSCR, BH QVAL, and max-statistic\n"
-"PFWE/ZFWE bricks. ZSCR and ZFWE carry AFNI FIZT statistical codes.\n"
+"PFWE/ZFWE bricks.\n"
+"ABOVE_CHANCE subtracts the mean over all permutation slots, including the\n"
+"observed arrangement in slot zero, with the same (N-1)/N factor noted above.\n"
+"With permutations, SCORE and its inference use slot zero directly; a final\n"
+"fit of the original labels restores predictions and model diagnostics.\n"
+"In all modes, ZSCR and ZFWE are nonnegative evidence\n"
+"displays: Z = inverse_normal(1-p/2), with AFNI FIZT statistical codes.\n"
+"Use two-sided (absolute-value) Z thresholding to recover PVAL/PFWE in AFNI;\n"
+"positive-only thresholding would report half the permutation p-value.\n"
+"The permutation test remains one-sided in the selected metric's direction.\n"
+"p=1 maps to Z=0; Z has no effect sign. Use ABOVE_CHANCE/ABOVE_NULL for that.\n"
+"In classification and continuous maps, PVAL/QVAL/PFWE are 1 outside analyzed\n"
+"ROIs or searchlight centers (including excluded mask labels); other bricks\n"
+"retain zero backgrounds. Sparse surface outputs retain their input node IDs.\n"
 "\n"
 "Spatial and output options:                                ~1~\n"
 "\n"
 "  -roi_sel LIST          Restrict positive mask values with an AFNI int-list.\n"
 "                         This option cannot be combined with -searchlight.\n"
+"                         Fractional ROI labels trigger a warning; existing\n"
+"                         nearest-integer rounding is retained, with rounded\n"
+"                         labels <= 0 excluded. Searchlight masks stay binary.\n"
 "  -searchlight NBHD      Classify a moving volumetric neighborhood at every\n"
 "                         nonzero mask voxel. NBHD is a radius in mm or one of\n"
 "                         SPHERE(r), RECT(a,b,c), RHDD(r), or TOHD(r).\n"
@@ -1210,7 +1276,7 @@ static void usage_3dMVPA( void )
 "         -prefix class_search\n"
 "\n"
 "The radius is 5 mm. Within-run shuffling must suit your experiment's null.\n"
-"Maps include BACC, PVAL and PFWE; use ZSCR/ZFWE for positive-only AFNI thresholds.\n"
+"Maps include BACC, PVAL and PFWE; use ZSCR/ZFWE with two-sided AFNI thresholds.\n"
 "Without -nperm, scores describe prediction performance without significance.\n"
 "\n"
 "3. Classification: separate training/test tables and nested ridge tuning. ~2~\n"
@@ -1536,6 +1602,28 @@ static void mvpa_nuisance_header(FILE *fp,const char *columns)
    if(fp && columns)fprintf(fp,"# Nuisance: predictors_only_OLS; columns=%s; intercept=yes; fit=each_training_split; order=nuisance_then_scale; targets=original_units\n# Nuisance permutation contract: covariates fixed within exchangeability blocks; no residual-permutation or causal interpretation.\n",columns);
 }
 
+/* 2026-12-08: Convert one-sided permutation probabilities to nonnegative FIZT
+   evidence displays. AFNI's two-sided normal tail is 2*Q(|z|), so Q^-1(p/2)
+   recovers the original p without making p near 1 look strongly negative.
+   This changes only the display arrays, not the test tail, p-values or effects.
+   Neutral/invalid observations already have p=1 and therefore remain z=0. */
+static void mvpa_inference_z_display(PERM_result *pr)
+{
+   int i;
+   for(i=0;i<pr->nelem;i++){
+      /* qginv(.5) has a small approximation residual: keep p=1 exactly zero. */
+      pr->z_unc[i]=pr->p_unc[i]==1.0f ? 0.0f :
+         THD_perm_signed_z(pr->p_unc[i],1.0f,PERM_TAIL_TWO);
+      pr->z_fwe[i]=pr->p_fwe[i]==1.0f ? 0.0f :
+         THD_perm_signed_z(pr->p_fwe[i],1.0f,PERM_TAIL_TWO);
+   }
+}
+
+static void mvpa_inference_z_header(FILE *fp)
+{
+   fputs("# ZSCR/ZFWE: nonnegative inverse_normal(1-p/2); FIZT two-sided display; permutation test remains one-sided; no effect sign.\n",fp);
+}
+
 static void mvpa_write_roi_table( const char *fname, const THD_roilist *rl,
                                   const float *score, const float *acc,
                                   const float *bacc, const float *nfeat,
@@ -1551,6 +1639,10 @@ static void mvpa_write_roi_table( const char *fname, const THD_roilist *rl,
    fp=fopen(fname,"w") ;
    if( fp==NULL ) ERROR_exit(PROGRAM_NAME ": cannot write ROI table '%s'",fname) ;
    mvpa_nuisance_header(fp,nuisance_columns);
+   if(pr!=NULL)mvpa_inference_z_header(fp);
+   /* 2026-12-08: Record the identity-inclusive reference for effect sizes. */
+   if(pr!=NULL)
+     fputs("# SCORE=observed permutation slot zero; ABOVE_CHANCE=SCORE-mean(all permutation scores, including slot zero).\n",fp);
    fprintf(fp,"# 3dMVPA ROI classification; target=%s; primary_metric=%s\n",target,metric) ;
    fprintf(fp,"# Classes:") ;
    for( cc=0 ; cc<nclass ; cc++ ) fprintf(fp," %d=%s",cc,class_label[cc]) ;
@@ -1572,6 +1664,20 @@ static void mvpa_write_roi_table( const char *fname, const THD_roilist *rl,
    if( fclose(fp)!=0 ) ERROR_exit(PROGRAM_NAME ": error closing ROI table '%s'",fname) ;
 }
 
+/* 2026-12-08: Paint analyzed units with neutral probability backgrounds across
+   all stored voxels/nodes. Sparse surface rows keep their existing node domain;
+   this does not create rows for nodes absent from the input dataset. */
+static void mvpa_paint_map_brick(THD_3dim_dataset *out,int brick,
+   const THD_roilist *rl,const float *values,int probability)
+{
+   float *ar;int i;
+   EDIT_substitute_brick(out,brick,MRI_float,NULL);
+   ar=DSET_ARRAY(out,brick);
+   if(!ar)ERROR_exit(PROGRAM_NAME ": cannot allocate output map brick");
+   if(probability)for(i=0;i<DSET_NVOX(out);i++)ar[i]=1.0f;
+   THD_roilist_paint(ar,rl,values);
+}
+
 static THD_3dim_dataset * mvpa_make_roi_map( THD_3dim_dataset *mset,
                                              const THD_roilist *rl,
                                              const char *prefix,
@@ -1587,15 +1693,16 @@ static THD_3dim_dataset * mvpa_make_roi_map( THD_3dim_dataset *mset,
    const char *label[9] ;
    char domain_err[512] ;
    int is_z[9]={0,0,0,0,0,0,0,0,0},nval=0,bb ;
+   int is_probability[9]={0};
    THD_3dim_dataset *oset=EDIT_empty_copy(mset) ;
    if( oset==NULL ) ERROR_exit(PROGRAM_NAME ": cannot allocate the output dataset") ;
    value[nval]=score ; label[nval++]=score_label ;
    if( pr!=NULL ){
      value[nval]=pr->effect ; label[nval++]="ABOVE_CHANCE" ;
-     value[nval]=pr->p_unc  ; label[nval++]="PVAL" ;
+     value[nval]=pr->p_unc  ; label[nval]="PVAL" ; is_probability[nval++]=1 ;
      value[nval]=pr->z_unc  ; label[nval]="ZSCR" ; is_z[nval++]=1 ;
-     value[nval]=qval       ; label[nval++]="QVAL" ;
-     value[nval]=pr->p_fwe  ; label[nval++]="PFWE" ;
+     value[nval]=qval       ; label[nval]="QVAL" ; is_probability[nval++]=1 ;
+     value[nval]=pr->p_fwe  ; label[nval]="PFWE" ; is_probability[nval++]=1 ;
      value[nval]=pr->z_fwe  ; label[nval]="ZFWE" ; is_z[nval++]=1 ;
    }
    value[nval]=nfeat ; label[nval++]="NFEAT" ;
@@ -1605,8 +1712,7 @@ static THD_3dim_dataset * mvpa_make_roi_map( THD_3dim_dataset *mset,
    if( THD_deathcon() && THD_is_file(DSET_HEADNAME(oset)) )
      ERROR_exit(PROGRAM_NAME ": output dataset %s already exists",DSET_HEADNAME(oset)) ;
    for( bb=0 ; bb<nval ; bb++ ){
-     EDIT_substitute_brick(oset,bb,MRI_float,NULL) ;
-     THD_roilist_paint(DSET_ARRAY(oset,bb),rl,value[bb]) ;
+     mvpa_paint_map_brick(oset,bb,rl,value[bb],is_probability[bb]);
      EDIT_BRICK_LABEL(oset,bb,(char *)label[bb]) ;
      if( is_z[bb] ) EDIT_BRICK_TO_FIZT(oset,bb) ;
      else EDIT_BRICK_TO_NOSTAT(oset,bb) ;
@@ -1790,7 +1896,7 @@ static void mvpa_write_class_audits( FILE *conf, FILE *summary,
 
 static void mvpa_logistic_header(FILE *fp,double tol,int maxiter)
 {
-   fprintf(fp,"# Method: logistic; symmetric_K_class_softmax; objective=mean_log_loss+lambda/2*sum_weights_squared; intercept_unpenalized; tolerance=%.17g; max_iter=%d\n",tol,maxiter);
+   fprintf(fp,"# Method: logistic; symmetric_K_class_softmax; objective=mean_log_loss+lambda/2*sum_weights_squared; intercept_unpenalized; tolerance=%.17g; max_iter=%d; gradient_threshold=T*min(1,lambda)/max(1+training_row_L1); residual=raw_absolute_gradient\n",tol,maxiter);
    fputs("# DecisionClass=logits; ProbabilityClass=softmax; no fitted calibration. Class IDs follow the label dictionary above.\n"
          "# LogLoss=mean natural-log loss, computed from logits without clipping; Brier=mean sum of K squared probability errors, range [0,2] (binary also sums both classes).\n",fp);
 }
@@ -2431,7 +2537,12 @@ static void mvpa_reg_header(FILE *fp,const mvpa_reg_options *a)
    const THD_regression_config *c=&a->config;int i,j;
    fprintf(fp,"# Estimator=%s; shared candidate across responses; ties=smaller feature/PCA counts then first candidate; Candidate is ONE-based.\n",mvpa_reg_name(c->method));
    fprintf(fp,"# Regression tolerance=%.17g; max_iterations=%d; preprocessing and fits repeat inside every inner/outer/permutation training split.\n",c->tolerance,c->max_iterations);
+   if(c->method==THD_REG_ELASTIC_NET || c->method==THD_REG_SVR)
+      fprintf(fp,"# KKT threshold=T*min(1,S), separately per response; S=%s; S=0 uses T; residuals are unscaled.\n",
+              c->method==THD_REG_ELASTIC_NET?"norm_inf(centered_X'centered_Y/NTrain)":"norm_inf(Y)");
    if(c->method==THD_REG_ELASTIC_NET)fputs("# Objective=SSE/(2*NTrain)+alpha*L1Ratio*L1+alpha*(1-L1Ratio)*L2/2; independent response fits; unpenalized intercept; residual=max absolute KKT. Sparsity is predictive selection, not activation or significance.\n",fp);
+   /* 2026-12-08: Iteration totals include fit-local continuation stages. */
+   if(c->method==THD_REG_ELASTIC_NET)fputs("# For L1Ratio>0, warm starts descend a penalty path within each response/fit; iterations sum all stages; objective and KKT describe the requested alpha.\n",fp);
    if(c->method==THD_REG_BANDED_RIDGE)fputs("# Objective=SSE+sum(group_lambda*group_L2); unpenalized intercept; no group-size normalization; residual=max absolute normal-equation residual.\n",fp);
    if(c->method==THD_REG_PLS)fputs("# PLS1/PLS2=NIPALS regression deflation; centered predictors/responses; responses unscaled; fit unit is all responses in one ROI/searchlight (voxel encoding fits one response). Rank/covariance exhaustion clips component count. Residual=last weight-iterate change; objective=response training MSE.\n",fp);
    if(c->method==THD_REG_SVR)fputs("# Objective=(L2+intercept^2)/2+C*sum(max(0,abs(error)-epsilon)^2); independent responses; penalized intercept; epsilon in target units; residual=max absolute dual KKT.\n",fp);
@@ -2505,6 +2616,34 @@ static void mvpa_reg_close(mvpa_reg_options *a)
    if(failed)ERROR_exit(PROGRAM_NAME ": error writing regression audits");
 }
 
+typedef struct { float error; int slot; } mvpa_error_rank;
+
+static int mvpa_error_rank_compare(const void *aa,const void *bb)
+{
+   float a=((const mvpa_error_rank *)aa)->error,b=((const mvpa_error_rank *)bb)->error;
+   return (a>b)-(a<b);
+}
+
+/* 2026-12-08: Min-p FWE for encoding errors. For each finite, complete
+   location null, p(slot)=#{error<=error(slot)}/np, including identity and ties.
+   Accumulate -p so the existing maximum machinery gives the synchronized
+   minimum p across locations. O(np) caller-owned scratch; raw scores stay intact.
+   Called inside the ordered accumulation region, so scratch is shared safely. */
+static void mvpa_error_minp_accumulate(const float *error,int np,int stride,
+                                     mvpa_error_rank *rank,float *max_null)
+{
+   int i,end,j;
+   for(i=0;i<np;i++){rank[i].error=error[(size_t)i*stride];rank[i].slot=i;}
+   qsort(rank,(size_t)np,sizeof(*rank),mvpa_error_rank_compare);
+   for(i=0;i<np;i=end){
+      float neg_p;
+      end=i+1;
+      while(end<np && rank[end].error==rank[i].error)end++;
+      neg_p=-(float)end/(float)np;
+      for(j=i;j<end;j++)if(neg_p>max_null[rank[j].slot])max_null[rank[j].slot]=neg_p;
+   }
+}
+
 static void mvpa_continuous_analysis(THD_sampleset *ss,const THD_foldplan *plan,
  THD_3dim_dataset *mset,THD_roilist *rl,int encoding,const char *columns,
  int preprocess,const int *groups,double lambda,int metric,const char *prefix,
@@ -2520,24 +2659,36 @@ static void mvpa_continuous_analysis(THD_sampleset *ss,const THD_foldplan *plan,
 {
    MVPA_progress progress;
    char **names=NULL,err[1024],label[256],*tablefile,runerr[1024]="";
-   float *attr,**patterns,*values,*paint;int na,maxvox,r,o,k,b,nout,nbrick,i,failed=0;
+   float *attr,**patterns,*values,*paint,*all_valid;int na,maxvox,r,o,k,b,nout,nbrick,i,failed=0;
+   int validity_start;
    THD_mvpa_ridge_workspace **workers;THD_3dim_dataset *out;
    FILE *table,*pred=NULL,*fold=NULL,*tuning=NULL;char *tunefile=NULL;
    PERM_result **inference=NULL;
    float **permuted=NULL,**null_score=NULL,**max_null=NULL,*qval=NULL,*null_mean=NULL,*null_valid=NULL;
    unsigned char *valid=NULL;
    int np=pset?pset->nperm:0;double direction=metric==THD_METRIC_MAE || metric==THD_METRIC_RMSE?-1.0:1.0;
+   int error_minp=encoding && direction<0;
+   mvpa_error_rank *error_rank=NULL;
    const char *mlabel[]={"PEARSON","SPEARMAN","CVR2","MAE","RMSE"};
    const char *ilabel[]={"NULL_MEAN","ABOVE_NULL","PVAL","ZSCR","QVAL","PFWE","ZFWE","NNULL_VALID"};
    attr=mvpa_numeric_columns(ss,columns,&names,&na);maxvox=THD_roilist_maxvox(rl);
    nout=encoding?1:na;
-   if(nout>(32760-2)/(pset?15:7))ERROR_exit(PROGRAM_NAME ": too many output targets");
-   nbrick=nout*(pset?15:7)+2;
+   /* 2026-12-08: Append six binary metric-validity bricks per response after
+      the existing scores, inference, NFEAT and NFOLD. Preserve their indices;
+      derive masks at write time from stored floats, including cast overflow. */
+   if(nout>(32760-3)/(pset?21:13))ERROR_exit(PROGRAM_NAME ": too many output targets");
+   validity_start=nout*(pset?15:7)+2;
+   nbrick=validity_start+6*nout+1;
    workers=calloc((size_t)nworker,sizeof(*workers));patterns=calloc((size_t)nworker,sizeof(*patterns));
    if(!workers || !patterns)ERROR_exit(PROGRAM_NAME ": cannot allocate ridge workers");
    if(pset){
       if((size_t)np>SIZE_MAX/sizeof(float)/(size_t)nout)
          ERROR_exit(PROGRAM_NAME ": continuous null dimensions too large");
+      if(error_minp){
+         if((size_t)np>SIZE_MAX/sizeof(*error_rank))ERROR_exit(PROGRAM_NAME ": error-rank dimensions too large");
+         error_rank=malloc(sizeof(*error_rank)*(size_t)np);
+         if(!error_rank)ERROR_exit(PROGRAM_NAME ": cannot allocate error-rank scratch");
+      }
       inference=calloc((size_t)nout,sizeof(*inference));
       permuted=calloc((size_t)nworker,sizeof(*permuted));
       null_score=calloc((size_t)nworker,sizeof(*null_score));max_null=calloc((size_t)nworker,sizeof(*max_null));
@@ -2582,12 +2733,14 @@ static void mvpa_continuous_analysis(THD_sampleset *ss,const THD_foldplan *plan,
       }
    }
    mvpa_reg_open(reg,prefix,nested!=NULL,tune_objective);
-   if((size_t)rl->nroi>SIZE_MAX/sizeof(float)/(size_t)nbrick)
+   if((size_t)rl->nroi>SIZE_MAX/sizeof(float)/(size_t)validity_start)
       ERROR_exit(PROGRAM_NAME ": continuous output dimensions too large");
-   values=calloc((size_t)nbrick*rl->nroi,sizeof(float));
+   values=calloc((size_t)validity_start*rl->nroi,sizeof(float));
    paint=malloc(sizeof(float)*(size_t)rl->nroi);
+   all_valid=malloc(sizeof(float)*(size_t)rl->nroi);
    tablefile=malloc(strlen(prefix)+20);
-   if(!values || !paint || !tablefile)ERROR_exit(PROGRAM_NAME ": out of memory in continuous analysis");
+   if(!values || !paint || !all_valid || !tablefile)ERROR_exit(PROGRAM_NAME ": out of memory in continuous analysis");
+   for(r=0;r<rl->nroi;r++)all_valid[r]=1.0f;
    sprintf(tablefile,"%s.continuous.1D",prefix);
    if((predfile && !strcmp(predfile,tablefile)) || (foldfile && !strcmp(foldfile,tablefile)))
       ERROR_exit(PROGRAM_NAME ": continuous result and audit filenames must differ");
@@ -2598,6 +2751,11 @@ static void mvpa_continuous_analysis(THD_sampleset *ss,const THD_foldplan *plan,
    if(!nested && !reg->config.method)fprintf(table,"# fixed lambda=%.17g\n",lambda);
    fprintf(table,"# Pattern summaries: arithmetic mean over defined per-response metrics; NaN when none are defined.\n");
    fprintf(table,"# Undefined metrics are NaN here and zero in maps; NVALID counts defined primary-metric responses.\n");
+   /* 2026-12-08: Validity belongs to each metric, not just the primary score. */
+   fputs("# Appended VALID_<metric>_<response> map bricks: 1=finite stored metric, 0=missing or unanalyzed; valid zero errors have validity 1.\n",table);
+   fputs("# Pattern validity describes the reported mean over defined responses, not completeness of all responses.\n",table);
+   fputs("# Final VALID brick=AND of all observed metric validity masks across responses; permutation eligibility is separate (NNULL_VALID).\n",table);
+   fputs("# AFNI: select the matching validity brick as Thr at 0.5; masks are not automatic. Apply them in downstream calculations too.\n",table);
    if(pset)fprintf(table,"# Inference in PREFIX.inference.1D: %d identity-inclusive row permutations within %s; one spatial family per decoding target (one for encoding).\n",np,permute_within);
    fprintf(table,"# Columns: Unit\tResponse\tNResponse\tNValid\tSCORE\tPEARSON\tSPEARMAN\tCVR2\tMAE\tRMSE\n");
    if(predfile){
@@ -2664,15 +2822,25 @@ static void mvpa_continuous_analysis(THD_sampleset *ss,const THD_foldplan *plan,
       if(pset)for(o=0;o<nout;o++){
          PERM_result *pr=inference[o];double mean=0;int ip,count=0;
          float obs=null_score[tid][o];
-         valid[(size_t)o*rl->nroi+r]=isfinite(obs);
-         pr->stat[r]=isfinite(obs)?(float)(direction*obs):0;
+         pr->stat[r]=isfinite(obs)?(float)(direction*obs):NAN;
+         /* 2026-12-08: Slot zero is the observed arrangement and contributes
+            to the finite-slot mean. With N complete slots, subtracting this
+            mean gives (N-1)/N of the contrast against the other N-1 slots. */
          for(ip=0;ip<np;ip++){
             float v=null_score[tid][(size_t)ip*nout+o];
-            float directed=isfinite(v)?(float)(direction*v):isfinite(obs)?FLT_MAX:-FLT_MAX;
             if(isfinite(v)){mean+=v;count++;}
-            if(isfinite(obs) && (!isfinite(v) || directed>=pr->stat[r]))pr->cnt_unc[r]++;
-            if(directed>max_null[tid][(size_t)o*np+ip])max_null[tid][(size_t)o*np+ip]=directed;
          }
+         /* 2026-12-08: Keep complete nulls and one spatial family across slots.
+            Undefined scores neither become infinite maxima nor silently shrink
+            a location's permutation denominator. Exclude the whole location. */
+         valid[(size_t)o*rl->nroi+r]=(count==np);
+         if(count==np)for(ip=0;ip<np;ip++){
+            float directed=(float)(direction*null_score[tid][(size_t)ip*nout+o]);
+            if(directed>=pr->stat[r])pr->cnt_unc[r]++;
+            if(!error_minp && directed>max_null[tid][(size_t)o*np+ip])max_null[tid][(size_t)o*np+ip]=directed;
+         }
+         if(count==np && error_minp)
+            mvpa_error_minp_accumulate(null_score[tid]+o,np,nout,error_rank,max_null[tid]+(size_t)o*np);
          null_mean[(size_t)o*rl->nroi+r]=count?(float)(mean/count):NAN;
          null_valid[(size_t)o*rl->nroi+r]=(float)count;
          pr->effect[r]=isfinite(obs) && count?(float)(direction*(obs-mean/count)):0;
@@ -2710,8 +2878,8 @@ static void mvpa_continuous_analysis(THD_sampleset *ss,const THD_foldplan *plan,
          for(k=0;k<6;k++)fprintf(table,"\t%.9g",values[(size_t)(b+k)*rl->nroi+r]);
          fputc('\n',table);
       }
-      values[(size_t)(nbrick-2)*rl->nroi+r]=(float)rl->vox[r].nar;
-      values[(size_t)(nbrick-1)*rl->nroi+r]=(float)plan->nfold;
+      values[(size_t)(validity_start-2)*rl->nroi+r]=(float)rl->vox[r].nar;
+      values[(size_t)(validity_start-1)*rl->nroi+r]=(float)plan->nfold;
       for(o=0;o<q;o++){
          char response[256];
          if(encoding){
@@ -2776,23 +2944,42 @@ static void mvpa_continuous_analysis(THD_sampleset *ss,const THD_foldplan *plan,
       if((predfile && !strcmp(predfile,fname)) || (foldfile && !strcmp(foldfile,fname)))
          ERROR_exit(PROGRAM_NAME ": inference audit and prediction/fold filenames must differ");
       fp=mvpa_open_audit(fname,"continuous inference audit");mvpa_nuisance_header(fp,nuisance_columns);
+      mvpa_inference_z_header(fp);
       fprintf(fp,"# null=%s_rows_within_%s; nperm=%d; exact=%d; tail=%s; correction_family=spatial_per_response\n",
               encoding?"design":"target",permute_within,np,pset->is_exact,direction>0?"upper":"lower");
-      fprintf(fp,"# All preprocessing/tuning/models refitted per relabeling. Undefined observed metrics have p=q=pfwe=1 and z=0.\n");
-      fprintf(fp,"# Undefined null metrics count as exceedances for defined observations and conservatively enter that slot's family maximum.\n");
+      fprintf(fp,"# FWE_method=%s; scores and NULL_MEAN remain in original metric units.\n",
+              error_minp?"permutation_min_p (inclusive local error ranks; synchronized slots)":"max_statistic");
+      /* 2026-12-08: Keep the null-mean convention visible beside its columns. */
+      fputs("# NULL_MEAN=mean(finite slot scores, including observed slot zero when finite).\n",fp);
+      fprintf(fp,"# ABOVE_NULL=%s; for retained locations with N=NPERM>1, this is (N-1)/N times the contrast omitting slot zero from the mean.\n",
+              direction>0?"SCORE-NULL_MEAN":"NULL_MEAN-SCORE");
+      fprintf(fp,"# All preprocessing/tuning/models refitted per relabeling. SCORE is the identity inference statistic; descriptive metrics are in PREFIX.continuous.1D.\n");
+      fprintf(fp,"# Constant predictions against varying tested truth have Pearson/Spearman inference score 0 in every slot, including identity; pattern means include these zeros.\n");
+      fprintf(fp,"# NNULL_VALID counts defined inference slots. Any undefined slot excludes the location from FWE/BH: p=q=pfwe=1, z=0; retained locations use all NPERM slots.\n");
       fprintf(fp,"# Columns: Unit\tResponse\tSCORE\tNULL_MEAN\tABOVE_NULL\tPVAL\tZSCR\tQVAL\tPFWE\tZFWE\tNNULL_VALID\tNPERM\n");
       for(o=0;o<nout;o++){
          PERM_result *pr=inference[o];
+         int nvalid=0;
          for(ww=0;ww<nworker;ww++)THD_max_accum(np,pr->max_null,max_null[ww]+(size_t)o*np);
          for(ip=0;ip<np;ip++)if(pr->max_null[ip]==-FLT_MAX)pr->max_null[ip]=0;
          THD_perm_result_finish(pr,valid+(size_t)o*rl->nroi);
-         THD_bh_fdr_masked(rl->nroi,pr->p_unc,NULL,qval+(size_t)o*rl->nroi);
+         /* 2026-12-08: The min-p null stores negative local probabilities,
+            so compare it to -PVAL, not the raw directed error statistic. */
+         if(error_minp)for(r=0;r<rl->nroi;r++)if(valid[(size_t)o*rl->nroi+r])
+            pr->p_fwe[r]=THD_perm_emp_pvalue(pr->max_null,np,-pr->p_unc[r]);
+         mvpa_inference_z_display(pr);
+         /* 2026-12-08: BH uses the same valid locations as permutation/FWE
+            inference; excluded p=1 locations must not inflate its family. */
+         THD_bh_fdr_masked(rl->nroi,pr->p_unc,valid+(size_t)o*rl->nroi,qval+(size_t)o*rl->nroi);
+         for(r=0;r<rl->nroi;r++)nvalid+=valid[(size_t)o*rl->nroi+r]!=0;
+         if(nvalid<rl->nroi)WARNING_message(PROGRAM_NAME ": response %s: excluded %d/%d locations with undefined inference slots; see NNULL_VALID",
+                                            encoding?"pattern":names[o],rl->nroi-nvalid,rl->nroi);
          for(r=0;r<rl->nroi;r++){
             float vv[8]={null_mean[(size_t)o*rl->nroi+r],pr->effect[r],pr->p_unc[r],pr->z_unc[r],
                          qval[(size_t)o*rl->nroi+r],pr->p_fwe[r],pr->z_fwe[r],null_valid[(size_t)o*rl->nroi+r]};
             for(k=0;k<8;k++)values[(size_t)(nout*7+o*8+k)*rl->nroi+r]=vv[k];
             fprintf(fp,"%d\t",rl->val[r]);mvpa_1D_text(fp,encoding?"pattern":names[o]);
-            fprintf(fp,"\t%.9g",values[(size_t)(o*7)*rl->nroi+r]);
+            fprintf(fp,"\t%.9g",direction*pr->stat[r]);
             for(k=0;k<8;k++)fprintf(fp,"\t%.9g",vv[k]);
             fprintf(fp,"\t%d\n",np);
          }
@@ -2807,8 +2994,15 @@ static void mvpa_continuous_analysis(THD_sampleset *ss,const THD_foldplan *plan,
    EDIT_dset_items(out,ADN_prefix,prefix,ADN_nvals,nbrick,ADN_ntt,0,
                   ADN_type,HEAD_FUNC_TYPE,ADN_func_type,FUNC_BUCK_TYPE,ADN_none);
    if(THD_deathcon() && THD_is_file(DSET_HEADNAME(out)))ERROR_exit(PROGRAM_NAME ": output dataset already exists");
-   for(b=0;b<nbrick;b++){
-      if(b>=nbrick-2)snprintf(label,sizeof(label),"%s",b==nbrick-2?"NFEAT":"NFOLD");
+   for(b=0;b<nbrick-1;b++){
+      int probability=0,source_brick=b,missing=0;
+      int is_validity=(b>=validity_start);
+      if(is_validity){
+         o=(b-validity_start)/6;k=(b-validity_start)%6;
+         source_brick=o*7+k;
+         snprintf(label,sizeof(label),"VALID_%s_%s",k==0?"SCORE":mlabel[k-1],encoding?"neural":names[o]);
+      }
+      else if(b>=validity_start-2)snprintf(label,sizeof(label),"%s",b==validity_start-2?"NFEAT":"NFOLD");
       else if(b<nout*7){
          o=b/7;k=b%7;
          snprintf(label,sizeof(label),"%s_%s",k==0?"SCORE":k==6?"NVALID":mlabel[k-1],encoding?"neural":names[o]);
@@ -2816,13 +3010,35 @@ static void mvpa_continuous_analysis(THD_sampleset *ss,const THD_foldplan *plan,
       else{
          o=(b-nout*7)/8;k=(b-nout*7)%8;
          snprintf(label,sizeof(label),"%s_%s",ilabel[k],encoding?"neural":names[o]);
+         probability=(k==2 || k==4 || k==5); /* PVAL, QVAL, PFWE */
       }
-      EDIT_substitute_brick(out,b,MRI_float,NULL);
-      for(r=0;r<rl->nroi;r++)paint[r]=isfinite(values[(size_t)b*rl->nroi+r])?values[(size_t)b*rl->nroi+r]:0.0f;
-      THD_roilist_paint(DSET_ARRAY(out,b),rl,paint);
+      /* 2026-12-08: Test finiteness before replacing unavailable values by
+         zero. This distinguishes true zero errors from missing data without
+         relying on NaNs or negative sentinels surviving AFNI I/O. */
+      for(r=0;r<rl->nroi;r++){
+         float value=values[(size_t)source_brick*rl->nroi+r];
+         if(is_validity){
+            paint[r]=isfinite(value)?1.0f:0.0f;
+            if(!isfinite(value)){
+               missing++;
+               all_valid[r]=0.0f;
+            }
+         }else
+            paint[r]=isfinite(value)?value:0.0f;
+      }
+      if(is_validity && missing)
+         WARNING_message(PROGRAM_NAME ": response %s: %d/%d analyzed locations have no finite %s map value; stored as zero with %s=0",
+                         encoding?"neural":names[o],missing,rl->nroi,k==0?"SCORE":mlabel[k-1],label);
+      mvpa_paint_map_brick(out,b,rl,paint,probability);
       EDIT_BRICK_LABEL(out,b,label);EDIT_BRICK_TO_NOSTAT(out,b);EDIT_BRICK_FACTOR(out,b,0.0f);
-      if(pset && b>=nout*7 && b<nbrick-2 && ((b-nout*7)%8==3 || (b-nout*7)%8==6))EDIT_BRICK_TO_FIZT(out,b);
+      if(pset && b>=nout*7 && b<validity_start-2 && ((b-nout*7)%8==3 || (b-nout*7)%8==6))EDIT_BRICK_TO_FIZT(out,b);
    }
+   /* 2026-12-08: The strict global mask accumulates the AND of every observed
+      metric/response mask. Individual masks still permit valid error scores
+      where correlations are undefined. Painting leaves unanalyzed rows zero. */
+   b=nbrick-1;
+   mvpa_paint_map_brick(out,b,rl,all_valid,0);
+   EDIT_BRICK_LABEL(out,b,"VALID");EDIT_BRICK_TO_NOSTAT(out,b);EDIT_BRICK_FACTOR(out,b,0.0f);
    THD_copy_labeltable_atr(out->dblk,mset->dblk);
    if(!THD_copy_surface_node_domain(out,mset,err,sizeof(err)))ERROR_exit(PROGRAM_NAME ": %s",err);
    tross_Copy_History(mset,out);tross_Make_History(PROGRAM_NAME,argc,argv,out);
@@ -2834,11 +3050,11 @@ static void mvpa_continuous_analysis(THD_sampleset *ss,const THD_foldplan *plan,
       for(i=0;i<nworker;i++){free(permuted[i]);free(null_score[i]);free(max_null[i]);}
       for(o=0;o<nout;o++)THD_perm_result_free(inference[o]);
       free(inference);free(permuted);free(null_score);free(max_null);
-      free(valid);free(qval);free(null_mean);free(null_valid);
+      free(valid);free(qval);free(null_mean);free(null_valid);free(error_rank);
    }
    free(workers);free(patterns);
    free(tunefile);
-   THD_sampleset_free_levels(names,na);free(attr);free(values);free(paint);free(tablefile);
+   THD_sampleset_free_levels(names,na);free(attr);free(values);free(paint);free(all_valid);free(tablefile);
 }
 
 /* Descriptive refits are an independent final pass. They cannot replace CV
@@ -5222,14 +5438,21 @@ int main( int argc, char **argv )
        score[rr]=(metric==THD_METRIC_ACCURACY)?acc[rr]:bacc[rr] ;
        nfeat[rr]=(float)rl->vox[rr].nar ; nfold[rr]=(float)plan->nfold ;
        if( perm_result!=NULL ){
+         float observed=perm_score[tid][0] ;
          double mean=0.0 ; int ip ;
-         perm_result->stat[rr]=score[rr] ;
+         /* 2026-12-08: Use the identity slot for the displayed SCORE and all
+            inference comparisons, guaranteeing its own exceedance. The final
+            refit's workspace still supplies predictions and diagnostics. */
+         score[rr]=observed ;
+         perm_result->stat[rr]=observed ;
+         /* 2026-12-08: ABOVE_CHANCE uses the complete permutation mean,
+            including observed slot zero, just as continuous ABOVE_NULL does. */
          for( ip=0 ; ip<perm_set->nperm ; ip++ ){
            float vv=perm_score[tid][ip] ; mean+=vv ;
-           if( vv>=score[rr] ) perm_result->cnt_unc[rr]++ ;
+           if( vv>=observed ) perm_result->cnt_unc[rr]++ ;
            if( vv>perm_max[tid][ip] ) perm_max[tid][ip]=vv ;
          }
-         perm_result->effect[rr]=score[rr]-(float)(mean/(double)perm_set->nperm) ;
+         perm_result->effect[rr]=observed-(float)(mean/(double)perm_set->nperm) ;
        }
      }
 #ifdef USE_OMP
@@ -5286,7 +5509,14 @@ int main( int argc, char **argv )
    }
    AFNI_OMP_END ;
    mvpa_progress_finish(&progress);
-   if(failed)ERROR_exit(PROGRAM_NAME ": time index %d: %s",it,runerr);
+   /* 2026-12-08: Only temporal analyses have a meaningful latency index.
+      Spatial errors already identify the affected ROI or searchlight. */
+   if(failed){
+     if(time_resolved)
+       ERROR_exit(PROGRAM_NAME ": time index %d: %s",it,runerr);
+     else
+       ERROR_exit(PROGRAM_NAME ": %s",runerr);
+   }
    if(time_resolved){
      char label[80];
      EDIT_substitute_brick(time_map,it,MRI_float,NULL);
@@ -5336,6 +5566,7 @@ int main( int argc, char **argv )
      for( ip=0 ; ip<perm_set->nperm ; ip++ )
        if( perm_result->max_null[ip]==-FLT_MAX ) perm_result->max_null[ip]=0.0f ;
      THD_perm_result_finish(perm_result,NULL) ;
+     mvpa_inference_z_display(perm_result) ;
      THD_bh_fdr_masked(rl->nroi,perm_result->p_unc,NULL,qval) ;
    }
 

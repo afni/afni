@@ -133,6 +133,24 @@ with tempfile.TemporaryDirectory(prefix='mvpa-logistic-') as td:
                 text+=f's{subjects[i]} r{runs[i]} t{i} c{c} {((i*7)%13)/13:.8f} '+('test' if runs[i]%4==3 else 'train')+f' item{i} '+('post target' if runs[i]%4==3 else 'pre source')+f' {data}[{i}]\n'
             Path(name).write_text(text)
         table('samples.1D')
+        # Default tolerance must remain accurate with weak regularization and
+        # large unscaled predictors. Compare log-odds, not just class labels,
+        # against an independent dense-Hessian Newton fit.
+        train=[i for i in range(len(x)) if runs[i]%4!=3]
+        test=[i for i in range(len(x)) if runs[i]%4==3]
+        for feature_scale,penalty in ((1,1),(1,.01),(1,.0001),(1000,1)):
+            xx=[[struct.unpack('f',struct.pack('f',v*feature_scale))[0] for v in row] for row in x]
+            nifti(Path('units.nii'),xx);table('units.1D',data='units.nii')
+            prefix=f'units_{feature_scale}_{penalty}'
+            run(['-mode','classify','-method','logistic','-dataTable','@units.1D','-target_column','Class',
+                 '-mask','mask.nii','-partition_column','Split','-scale','none','-logistic_lambda',penalty,
+                 '-prefix',prefix,'-save_predictions',prefix+'.pred'])
+            oracle=fit([xx[i] for i in train],[y[i] for i in train],k,penalty)([xx[i] for i in test])
+            rows=read(Path(prefix+'.pred'));rows=[r for r in rows if int(r['Sample'][1:]) in test]
+            for row,expected in zip(rows,oracle):
+                for c in range(1,k):
+                    close(float(row[f'DecisionClass{c}'])-float(row['DecisionClass0']),math.log(expected[c]/expected[0]),2e-6)
+            print('PASS default logistic log-odds vs Newton:',k,feature_scale,penalty)
         base=['-mode','classify','-method','logistic','-dataTable','@samples.1D','-target_column','Class','-mask','mask.nii','-cv_column','Run','-within_column','Subj','-logistic_tol','1e-9']
         grid=[.05,.5,5.]
         for objective in ('log_loss','brier','ACC','BACC'):

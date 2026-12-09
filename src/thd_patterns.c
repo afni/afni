@@ -28,6 +28,7 @@ THD_roilist * THD_roilist_from_dset( THD_3dim_dataset *mset , char *roi_sel )
 {
    THD_roilist *rl ; MRI_IMAGE *mim ; float *mar , fac ;
    int nvox , ii , kk , vv , vmax=0 , nroi=0 ;
+   int nfractional=0 ; float example=0 ;
    int *seen , *sel=NULL , *v2i ; void *dtbl ;
 
    if( mset == NULL ) return NULL ;
@@ -39,8 +40,16 @@ THD_roilist * THD_roilist_from_dset( THD_3dim_dataset *mset , char *roi_sel )
    if( fac != 1.0f ) for( ii=0 ; ii < nvox ; ii++ ) mar[ii] *= fac ;
 
    for( ii=0 ; ii < nvox ; ii++ ){
+     /* 2026-12-08: Warn about fractional ROI labels after applying brick
+        scaling, while retaining the established rintf grouping and exclusions. */
+     if( isfinite(mar[ii]) && mar[ii]!=rintf(mar[ii]) ){
+       if( !nfractional ) example=mar[ii] ;
+       nfractional++ ;
+     }
      vv = (int)rintf(mar[ii]) ; if( vv > vmax ) vmax = vv ;
    }
+   if( nfractional ) WARNING_message("ROI label mask '%s' contains %d fractional values (example %.9g rounds to %.9g); retaining nearest-integer rounding. Rounded labels <= 0 are excluded.",
+                                     DSET_PREFIX(mset),nfractional,example,rintf(example)) ;
    if( vmax <= 0 ){ mri_free(mim) ; return NULL ; }
 
    seen = (int *)calloc(vmax+1,sizeof(int)) ;

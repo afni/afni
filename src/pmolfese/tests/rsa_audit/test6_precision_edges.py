@@ -211,7 +211,8 @@ def main(work):
         proc = subprocess.run([BIN] + list(map(str, args)), cwd=work,
                               capture_output=True, text=True,
                               env=dict(os.environ, OMP_NUM_THREADS='2'))
-        check(name, proc.returncode != 0 and message in proc.stderr,
+        messages = [message] if isinstance(message, str) else message
+        check(name, proc.returncode != 0 and all(m in proc.stderr for m in messages),
               error=proc.stderr[-500:])
 
     (work / 'table.txt').write_text('Subj Score InputFile\n' + ''.join(
@@ -226,11 +227,25 @@ def main(work):
         reject_with('collinear_nuisance_'+metric, base + [
             '-neural_metric', 'corr', '-metric', metric, '-ortvec', 'Score',
             '-nperm', 19, '-prefix', 'bad_ort_'+metric], 'Score_diff')
+    # 2026.12.8: reject redundant commonality models before any null or CI.
+    for metric in ['pearson', 'spearman']:
+        for nmodel in [2, 3]:
+            extra = ['-model', 'n', 'Score:nn'] if nmodel == 3 else []
+            reject_with(f'collinear_commonality{nmodel}_{metric}', base + [
+                '-neural_metric', 'corr', '-metric', metric, '-model', 'e', 'Score:euclid',
+                '-model_commonality', 'm,e,n' if nmodel == 3 else 'm,e',
+                '-nperm', 19, '-prefix', f'bad_commonality{nmodel}_{metric}'] + extra,
+                ['commonality model: m', 'commonality model: e', 'numerically dependent',
+                 'ROI/searchlight 1'])
     for constant in [0., .3]:
         write_timeseries(work / 's0.nii', np.full((series.shape[1], 2), constant, np.float32))
         reject_with('constant_subject_'+str(constant), base + [
             '-neural_metric', 'corr', '-nperm', 19, '-prefix', 'bad_subject_'+str(constant)],
-            'undefined feature similarity')
+            ['undefined feature similarity', "subject 1 ('s0')", 'ROI 1'])
+    reject_with('searchlight_subject_diagnostic', base + [
+        '-neural_metric', 'corr', '-searchlight', 2, '-nperm', 19,
+        '-prefix', 'bad_searchlight'],
+        ["subject 1 ('s0')", 'searchlight center voxel/node'])
     reject_with('censored_constant_subject', base + [
         '-neural_metric', 'corr', '-zcensor', '-nperm', 19, '-prefix', 'bad_censored'],
         'constant series')

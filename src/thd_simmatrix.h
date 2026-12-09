@@ -454,7 +454,10 @@ extern int THD_tri_commonality( int m, float *y, float *a, float *b, int cmp,
     |perm component| laid out permnull[c*pset->nperm + pk] (length
     THD_NCOMMON*nperm) for per-quantity max-statistic FWE across locations.
     With pset = NULL only out[] is filled (the
-    point estimate, e.g. per subject in classic RSA).  Returns 0 on success. */
+    point estimate, e.g. per subject in classic RSA). Returns 0 on success;
+    nonzero for invalid input, allocation failure, or a constant/nonfinite/
+    dependent model design after ranking and standardization (smin/smax <= 1e-4).
+    The same rank contract applies to all two/three-model commonality APIs. */
 extern int THD_commonality( THD_simmat *neural , THD_simmat *A , THD_simmat *B ,
                             int cmp , PERM_set *pset , THD_rdm_ws *ws ,
                             float *out , float *pval , float *zscr ,
