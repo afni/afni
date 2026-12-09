@@ -144,6 +144,8 @@ typedef struct {
 extern THD_rsa_fitws * THD_rsa_fitws_new( int rdm_over, int nsub, int nitem, int ncomp ) ;
 /* ncomp caller scratch entries, owned by ws until it is freed. */
 extern float *THD_rsa_fitws_weights(THD_rsa_fitws *ws);
+/* Unconverged folds in the most recent CV call; these have valid=0. */
+extern int THD_rsa_fitws_nonconverged( const THD_rsa_fitws *fw ) ;
 extern void THD_rsa_fitws_free( THD_rsa_fitws *fw ) ;
 /* perm, when supplied, maps destination model labels to source labels.
    SUBJECTS uses neural[nsub x nsub]; CONDITIONS uses srdm[nsub][NTRI(nitem)].
@@ -236,6 +238,8 @@ extern THD_permstat THD_rsa_isrsa_superiority_test(
     diagonal dyads are removed, then the standardized regression is refit via
     THD_tri_regress.  joint!=0 fits all reported models together; otherwise
     each reported model is fit separately with all nuisance columns. */
+/* 2026.12.8: returns -1 and NaN bounds if any resampled regression is
+   undefined; callers must not report a CI assembled from artificial zeros. */
 extern int THD_rsa_boot_isrsa_regress( THD_simmat *neural, int nmod,
                                    THD_simmat **model, int nort,
                                    THD_simmat **orts, int cmp, int joint,
@@ -245,7 +249,10 @@ extern int THD_rsa_boot_isrsa_regress( THD_simmat *neural, int nmod,
                                    int *seen, float **blo, float **bhi, int loc ) ;
 /*! Percentile CIs for one IS-RSA commonality request.  The neural and both
     model triangles use the same subject draw, with duplicate-copy diagonal
-    dyads omitted, and all raw/partial quantities are recomputed together. */
+    dyads omitted, and all raw/partial quantities are recomputed together.
+    Returns the usable draw count, or -1 with NaN bounds if a draw has an
+    invalid model design or no usable draws remain. This failure contract also
+    applies to the three-model counterpart. */
 extern int THD_rsa_boot_isrsa_commonality( THD_simmat *neural, THD_simmat *model_a,
                                        THD_simmat *model_b, int cmp,
                                        THD_resample_set *rset, THD_rdm_ws *ws,
@@ -307,7 +314,7 @@ extern void THD_rsa_runresolved_mantel(
    float *meanstat, float *meanp, float *meanz,
    float *rnull, float *mnull, int *nge,
    int ncon, float *cweight, float *cstat, float *cpval, float *czscr,
-   float *cnull, int *cnge, float *csum );
+   float *cnull, int *cnge, double *csum ); /* csum: ncon double scratch entries */
 
 /*! Joint, run-resolved standardized dyadic regression.  Every run is fit with
     the fixed and run-varying model RDMs together.  THD_rdm_regress_signed uses
@@ -381,7 +388,9 @@ extern int THD_rsa_phase_draw( THD_phase_set *pset, int iphase, THD_rsa_complex 
     Identity slot 0 and all temporal surrogates feed the same primary and paired
     contrast families.  Regression designs retain their pseudoinverse across
     draws, so neither temporal null reintroduces one SVD per draw. */
-extern void THD_rsa_temporal_infer( THD_simmat *neural, int nmod,
+/* 2026.12.8: returns nonzero on failed preparation/design/surrogate; all
+   effects then are NaN, p=1, z=0, and null buffers are cleared. */
+extern int THD_rsa_temporal_infer( THD_simmat *neural, int nmod,
                                  THD_simmat **model, int nort,
                                  THD_simmat **orts, int joint,
                                  int ncon, const THD_rsa_contrast *con, float *Fmain,

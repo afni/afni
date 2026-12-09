@@ -1,7 +1,7 @@
 /* Shared regression mathematics for MVPA and Picard.
 
    Reading map:
-     1. Cholesky primitive and legacy multiresponse ridge.
+     1. Primal margin solver, Cholesky and legacy multiresponse ridge.
      2. Continuous estimators: elastic net, banded ridge, SVR and PLS.
      3. Prepared double-precision elastic-net and banded-ridge plans.
      4. Thin SVD and fractional-ridge paths (the former SVD source file).
@@ -44,6 +44,249 @@ static int reg_error(char *err, int nerr, const char *fmt, ...)
       va_end(ap);
    }
    return 0;
+}
+
+/* 2026-12-08: Shared Newton-CG solver for tall SVM/SVR fits.
+   With z=[x,1], the active-set generalized Hessian of either squared loss is
+   I + 2*C*Z_active'Z_active. Matrix-free Newton-CG avoids a p*p allocation per
+   searchlight worker. The identity also makes rank-deficient designs SPD.
+   A boundary row has zero curvature (either choice is a generalized Hessian).
+   All fits start at zero; no fit/order-dependent warm state is retained. */
+struct THD_margin_workspace {
+   int maxn, maxp;
+   double *weight, *dual_weight, *gradient, *diagonal, *step;
+   double *cg_r, *cg_d, *cg_hd, *error, *alpha, *change;
+   unsigned char *active;
+};
+
+void THD_margin_free(THD_margin_workspace *w)
+{
+   if (!w) return;
+   free(w->weight); free(w->dual_weight); free(w->gradient);
+   free(w->diagonal); free(w->step); free(w->cg_r); free(w->cg_d);
+   free(w->cg_hd); free(w->error); free(w->alpha); free(w->change);
+   free(w->active); free(w);
+}
+
+THD_margin_workspace *THD_margin_alloc(int n, int p)
+{
+   THD_margin_workspace *w;
+   if (n < 2 || p < 1 || p == INT_MAX ||
+       (size_t)(p + 1) > SIZE_MAX / sizeof(double) ||
+       (size_t)n > SIZE_MAX / sizeof(double)) return NULL;
+   w = calloc(1, sizeof(*w));
+   if (!w) return NULL;
+   w->maxn = n; w->maxp = p;
+#define MARGIN_ALLOC(field, count) \
+   w->field = malloc(sizeof(*w->field) * (size_t)(count))
+   MARGIN_ALLOC(weight, p + 1); MARGIN_ALLOC(dual_weight, p + 1);
+   MARGIN_ALLOC(gradient, p + 1); MARGIN_ALLOC(diagonal, p + 1);
+   MARGIN_ALLOC(step, p + 1); MARGIN_ALLOC(cg_r, p + 1);
+   MARGIN_ALLOC(cg_d, p + 1); MARGIN_ALLOC(cg_hd, p + 1);
+   MARGIN_ALLOC(error, n); MARGIN_ALLOC(alpha, n);
+   MARGIN_ALLOC(change, n); MARGIN_ALLOC(active, n);
+#undef MARGIN_ALLOC
+   if (!w->weight || !w->dual_weight || !w->gradient || !w->diagonal ||
+       !w->step || !w->cg_r || !w->cg_d || !w->cg_hd || !w->error ||
+       !w->alpha || !w->change || !w->active) {
+      THD_margin_free(w); return NULL;
+   }
+   return w;
+}
+
+static double margin_x(const THD_margin_problem *a, int i, int j)
+{
+   size_t index = (size_t)i * a->p + j;
+   return a->xf ? a->xf[index] : a->xd[index];
+}
+
+static double margin_dot(const THD_margin_problem *a, int i, const double *v)
+{
+   double dot = v[a->p];
+   int j;
+   for (j = 0; j < a->p; j++) dot += margin_x(a, i, j) * v[j];
+   return dot;
+}
+
+/* Build the gradient/diagonal and feasible signed dual variables from loss
+   derivatives. Reconstruct Z'alpha explicitly, then evaluate the original
+   dual KKT conditions there. On success we publish THESE weights, so reported
+   residuals keep exactly the dual solver's meaning and absolute units. */
+static int margin_evaluate(THD_margin_workspace *w, const THD_margin_problem *a,
+                           double *residual)
+{
+   int i, j, p = a->p;
+   double twice_cost = 2 * a->cost;
+   for (j = 0; j <= p; j++) {
+      w->dual_weight[j] = 0;
+      w->diagonal[j] = 1;
+   }
+   for (i = 0; i < a->n; i++) {
+      double prediction = margin_dot(a, i, w->weight), r, alpha;
+      if (a->classes) {
+         double y = a->classes[i] == a->positive_class ? 1 : -1;
+         r = 1 - y * prediction;
+         alpha = twice_cost * y * fmax(0, r);
+         w->active[i] = r > 0;
+      } else {
+         r = a->y[(size_t)i * a->y_stride] - prediction;
+         alpha = twice_cost * copysign(fmax(0, fabs(r) - a->epsilon), r);
+         w->active[i] = fabs(r) > a->epsilon;
+      }
+      if (!isfinite(r) || !isfinite(alpha)) return 0;
+      w->error[i] = r; w->alpha[i] = alpha;
+      for (j = 0; j <= p; j++) {
+         double z = j == p ? 1 : margin_x(a, i, j);
+         w->dual_weight[j] += alpha * z;
+         if (w->active[i]) w->diagonal[j] += twice_cost * z * z;
+      }
+   }
+   for (j = 0; j <= p; j++) {
+      w->gradient[j] = w->weight[j] - w->dual_weight[j];
+      if (!isfinite(w->gradient[j]) || !isfinite(w->diagonal[j])) return 0;
+   }
+   *residual = 0;
+   for (i = 0; i < a->n; i++) {
+      double g = margin_dot(a, i, w->dual_weight), pg;
+      if (a->classes) {
+         double y = a->classes[i] == a->positive_class ? 1 : -1;
+         g = y * g - 1 + y * w->alpha[i] / twice_cost;
+         pg = w->alpha[i] != 0 ? fabs(g) : fmax(0, -g);
+      } else {
+         g += -a->y[(size_t)i * a->y_stride] + w->alpha[i] / twice_cost;
+         pg = w->alpha[i] > 0 ? fabs(g + a->epsilon) :
+              w->alpha[i] < 0 ? fabs(g - a->epsilon) :
+                               fmax(0, fabs(g) - a->epsilon);
+      }
+      if (!isfinite(g) || !isfinite(pg)) return 0;
+      *residual = fmax(*residual, pg);
+   }
+   return 1;
+}
+
+/* Approximately solve H*step=-gradient by diagonally preconditioned CG.
+   A 0.1 relative preconditioned residual is sufficient for an inexact Newton
+   direction; the OUTER dual check alone determines fit convergence. Bound CG
+   work by the coefficient dimension, including the penalized intercept. */
+static int margin_direction(THD_margin_workspace *w, const THD_margin_problem *a)
+{
+   int i, j, it, d = a->p + 1;
+   const double cg_relative_tolerance = .1;
+   double rz = 0, initial;
+   for (j = 0; j < d; j++) {
+      w->step[j] = 0;
+      w->cg_r[j] = -w->gradient[j];
+      w->cg_d[j] = w->cg_r[j] / w->diagonal[j];
+      rz += w->cg_r[j] * w->cg_d[j];
+   }
+   initial = rz;
+   if (!isfinite(rz) || rz <= 0) return 0;
+   for (it = 0; it < d; it++) {
+      double curvature = 0, next = 0, step;
+      memcpy(w->cg_hd, w->cg_d, sizeof(double) * (size_t)d);
+      for (i = 0; i < a->n; i++) if (w->active[i]) {
+         double v = 2 * a->cost * margin_dot(a, i, w->cg_d);
+         for (j = 0; j < a->p; j++) w->cg_hd[j] += v * margin_x(a, i, j);
+         w->cg_hd[a->p] += v;
+      }
+      for (j = 0; j < d; j++) curvature += w->cg_d[j] * w->cg_hd[j];
+      if (!isfinite(curvature) || curvature <= 0) return 0;
+      step = rz / curvature;
+      for (j = 0; j < d; j++) {
+         w->step[j] += step * w->cg_d[j];
+         w->cg_r[j] -= step * w->cg_hd[j];
+         next += w->cg_r[j] * w->cg_r[j] / w->diagonal[j];
+      }
+      if (!isfinite(next)) return 0;
+      if (next <= cg_relative_tolerance * cg_relative_tolerance * initial) return 1;
+      for (j = 0; j < d; j++)
+         w->cg_d[j] = w->cg_r[j] / w->diagonal[j] + (next / rz) * w->cg_d[j];
+      rz = next;
+   }
+   return 1;
+}
+
+/* Evaluate objective CHANGE without subtracting nearly equal objectives.
+   For each squared loss, subtract its linearization and add the nonnegative
+   curvature remainder. Within one quadratic region that remainder is just
+   delta^2; the other cases account exactly for crossing a hinge/tube edge.
+   This keeps Armijo useful near convergence, including large loss baselines. */
+static double margin_change(const THD_margin_workspace *w,
+                             const THD_margin_problem *a, double step,
+                             double slope, double norm)
+{
+   double change = step * slope + .5 * step * step * norm;
+   int i;
+   for (i = 0; i < a->n; i++) {
+      double delta = step * w->change[i], r = w->error[i], next = r + delta;
+      double excess, new_excess, remainder;
+      if (a->classes) {
+         excess = fmax(0, r); new_excess = fmax(0, next);
+      } else {
+         excess = copysign(fmax(0, fabs(r) - a->epsilon), r);
+         new_excess = copysign(fmax(0, fabs(next) - a->epsilon), next);
+      }
+      if ((excess > 0 && new_excess > 0) || (excess < 0 && new_excess < 0))
+         remainder = delta * delta;
+      else
+         remainder = new_excess * new_excess - excess * excess - 2 * excess * delta;
+      change += a->cost * remainder;
+   }
+   return change;
+}
+
+int THD_margin_fit(THD_margin_workspace *w, const THD_margin_problem *a,
+   double tol, int maxiter, THD_margin_result *out, char *err, int nerr)
+{
+   int i, j, it;
+   /* Sufficient decrease and a bounded number of step halvings. These are
+      line-search safeguards, separate from the caller's dual KKT tolerance. */
+   const double armijo_fraction = 1e-4;
+   const int max_backtracks = 50;
+   if (out) memset(out, 0, sizeof(*out));
+   if (!w || !a || !out || a->n < 2 || a->n > w->maxn ||
+       a->p < 1 || a->p > w->maxp || ((a->xf == NULL) == (a->xd == NULL)) ||
+       (!a->classes && (!a->y || a->y_stride < 1)) ||
+       !isfinite(a->cost) || a->cost <= 0 || !isfinite(2 * a->cost) ||
+       !isfinite(a->epsilon) || a->epsilon < 0 ||
+       !isfinite(tol) || tol <= 0 || maxiter < 1)
+      return reg_error(err, nerr, "invalid primal margin solver inputs");
+   memset(w->weight, 0, sizeof(double) * (size_t)(a->p + 1));
+   for (it = 0; ; it++) {
+      double slope = 0, norm = 0, step = 1;
+      int backtrack;
+      if (!margin_evaluate(w, a, &out->residual))
+         return reg_error(err, nerr, "primal margin solver is nonfinite; rescale inputs or reduce C");
+      out->iterations = it;
+      if (out->residual <= tol) {
+         out->weight = w->dual_weight;
+         return 1;
+      }
+      if (it == maxiter)
+         return reg_error(err, nerr,
+            "primal margin solver did not converge after %d Newton steps (dual KKT %.9g > %.9g)",
+            maxiter, out->residual, tol);
+      if (!margin_direction(w, a))
+         return reg_error(err, nerr, "primal margin Newton direction failed; rescale inputs or reduce C");
+      for (j = 0; j <= a->p; j++) {
+         slope += w->gradient[j] * w->step[j];
+         norm += w->step[j] * w->step[j];
+      }
+      if (!isfinite(slope) || slope >= 0 || !isfinite(norm))
+         return reg_error(err, nerr, "primal margin solver has no finite descent direction");
+      for (i = 0; i < a->n; i++) {
+         w->change[i] = -margin_dot(a, i, w->step);
+         if (a->classes)
+            w->change[i] *= a->classes[i] == a->positive_class ? 1 : -1;
+      }
+      for (backtrack = 0; backtrack < max_backtracks; backtrack++, step *= .5) {
+         double change = margin_change(w, a, step, slope, norm);
+         if (isfinite(change) && change <= armijo_fraction * step * slope) break;
+      }
+      if (backtrack == max_backtracks)
+         return reg_error(err, nerr, "primal margin line search failed; rescale inputs or reduce C");
+      for (j = 0; j <= a->p; j++) w->weight[j] += step * w->step[j];
+   }
 }
 
 /* Factor the lower triangle of a symmetric positive-definite matrix as L L^T.
@@ -140,6 +383,54 @@ THD_ridge_workspace *THD_ridge_alloc(int n, int p, int q, char *err, int nerr)
    return w;
 }
 
+/* 2026-12-08: Tiny penalties can leave a positive Cholesky factor with inaccurate
+   coefficients because forming a Gram matrix squares the design condition.
+   Solve in the thin singular basis instead, sharing factors across responses.
+   Directions below eps*max(n,p)*smax are numerically unresolved and omitted;
+   retained directions use the requested lambda, without a penalty floor.
+   Own and release temporary centered data/factors within this exceptional fit. */
+static int ridge_svd_fit(THD_ridge_workspace *w, const float *x, const float *y,
+                          int n, int p, int q, double lambda,
+                          const double *penalties, char *err, int nerr)
+{
+   THD_numeric_svd *s;
+   double *centered;
+   int i, j, k, o, finite = 1;
+   if ((size_t)n > SIZE_MAX / sizeof(double) / (size_t)p)
+      return reg_error(err, nerr, "ridge SVD dimensions are too large");
+   centered = malloc(sizeof(double) * (size_t)n * p);
+   if (!centered)
+      return reg_error(err, nerr, "out of memory allocating ridge SVD");
+   for (i = 0; i < n; i++)
+      for (j = 0; j < p; j++)
+         centered[(size_t)i*p+j] = x[(size_t)i*p+j] - w->xm[j];
+   s = THD_numeric_svd_prepare(centered, n, p,
+                               DBL_EPSILON * (n > p ? n : p), err, nerr);
+   free(centered);
+   if (!s)
+      return 0;
+   memset(w->coef, 0, sizeof(double) * (size_t)p * q);
+   for (k = 0; k < s->r; k++) {
+      double singular = s->s[k];
+      if (singular <= s->cutoff)
+         continue;
+      for (o = 0; o < q; o++) {
+         double projection = 0, penalty = penalties ? penalties[o] : lambda;
+         for (i = 0; i < n; i++)
+            projection += s->u[(size_t)i*s->r+k] *
+                          (y[(size_t)i*q+o] - w->ym[o]);
+         projection *= singular / (singular * singular + penalty);
+         for (j = 0; j < p; j++)
+            w->coef[(size_t)j*q+o] += s->v[(size_t)j*s->r+k] * projection;
+      }
+   }
+   THD_numeric_svd_free(s);
+   for (j = 0; j < p; j++)
+      for (o = 0; o < q; o++)
+         finite = finite && isfinite(w->coef[(size_t)j*q+o]);
+   return finite || reg_error(err, nerr, "ridge SVD coefficient is not finite");
+}
+
 /* Legacy ridge centers X and Y to recover an unpenalized intercept later.
    The primal solve uses X^T X + lambda I; the dual solve uses X X^T + lambda I
    and maps the solution back through X^T. Response-specific penalties require
@@ -152,6 +443,7 @@ static int ridge_fit_penalties(THD_ridge_workspace *w, const float *x,
                                char *err, int nerr)
 {
    int i, j, k, t, o, d, dual, g;
+   double design_norm = 0, min_lambda = lambda;
    double *a, *b;
    if (w)
       w->fitted = 0;
@@ -193,7 +485,23 @@ static int ridge_fit_penalties(THD_ridge_workspace *w, const float *x,
       }
       w->ym[o] = s / n;
    }
-   for (g = 0; g < (penalties ? q : 1); g++) {
+   for (i = 0; i < n; i++)
+      for (j = 0; j < p; j++) {
+         double v = x[(size_t)i*p+j] - w->xm[j];
+         design_norm += v * v;
+      }
+   if (penalties) {
+      min_lambda = penalties[0];
+      for (o = 1; o < q; o++)
+         min_lambda = fmin(min_lambda, penalties[o]);
+   }
+   /* 2026-12-08: ||X||F^2 bounds the largest Gram eigenvalue. Switch before
+      its ratio to lambda exceeds 1/sqrt(eps), even if all pivots are positive.
+      The criterion follows predictor units and applies to primal/dual forms. */
+   if (min_lambda <= sqrt(DBL_EPSILON) * design_norm) {
+      if (!ridge_svd_fit(w, x, y, n, p, q, lambda, penalties, err, nerr))
+         return 0;
+   } else for (g = 0; g < (penalties ? q : 1); g++) {
       if (penalties) {
          for (o = 0; o < g; o++)
             if (penalties[o] == penalties[g])
@@ -356,6 +664,7 @@ struct THD_regression {
    int *group;
    double *coef, *intercept, *xm, *ym, *xx, *yy, *residual, *norm, *dual;
    double *weight, *old, *score, *loading, *response, *rotation, *loadings;
+   THD_margin_workspace *primal;
    THD_ridge_workspace *linear;
    THD_regression_diagnostic *diagnostic;
 };
@@ -383,6 +692,7 @@ void THD_regression_free(THD_regression *m)
    free(m->rotation);
    free(m->loadings);
    free(m->diagnostic);
+   THD_margin_free(m->primal);
    THD_ridge_free(m->linear);
    free(m);
 }
@@ -430,6 +740,10 @@ static int regression_alloc_fields(THD_regression *m, int n, int p, int q,
    REG_ALLOC(residual, n);
    REG_ALLOC(norm, p > n ? p : n);
    REG_ALLOC(dual, n);
+   if (cfg->method == THD_REG_SVR && n > 2) {
+      m->primal = THD_margin_alloc(n, p < n - 1 ? p : n - 2);
+      if (!m->primal) return 0;
+   }
    if (cfg->method == THD_REG_PLS) {
       REG_ALLOC(weight, p);
       REG_ALLOC(old, p);
@@ -611,12 +925,52 @@ static int reg_elastic(THD_regression *m, int candidate, char *err, int nerr)
          sum += m->xx[(size_t)i * p + j] * m->xx[(size_t)i * p + j];
       m->norm[j] = sum / n;
    }
-   for (o = 0; o < q; o++)
-      if (!elastic_solve(m->xx, m->yy, n, p, q, o, m->norm, m->coef,
-                         m->residual, a, rho, m->config.tolerance,
-                         m->config.max_iterations, m->diagnostic + o, err,
-                         nerr))
-         return 0;
+   for (o = 0; o < q; o++) {
+      double scale = 0, tol;
+      /* 2026-12-08: Small response units need a relative KKT check. Use the
+         zero-coefficient gradient scale, without loosening the user's absolute
+         ceiling. Keep the prepared/Picard API's documented absolute contract. */
+      for (j = 0; j < p; j++) {
+         double covariance = 0;
+         for (i = 0; i < n; i++)
+            covariance += m->xx[(size_t)i*p+j] * m->yy[(size_t)i*q+o] / n;
+         scale = fmax(scale, fabs(covariance));
+      }
+      tol = m->config.tolerance * (scale > 0 ? fmin(1.0, scale) : 1.0);
+      {
+         double stage = rho > 0 ? scale / rho : a;
+         int used = 0;
+         /* 2026-12-08: Descend from the zero-solution penalty to stabilize
+            small-alpha fits. Warm starts belong only to this response/fit;
+            candidate order, folds and permutations cannot supply state.
+            Intermediate KKT tolerance is 1% of the L1 threshold (or tol).
+            All stages share the user's sweep budget; only the final stage
+            can publish a fit, after checking the requested alpha and tol. */
+         if (isfinite(stage))
+            while (stage > a && used < m->config.max_iterations) {
+               stage = fmax(a, stage * .5);
+               if (stage == a)
+                  break;
+               if (!elastic_solve(m->xx, m->yy, n, p, q, o, m->norm,
+                                  m->coef, m->residual, stage, rho,
+                                  fmax(tol, .01 * stage * rho),
+                                  m->config.max_iterations - used,
+                                  m->diagnostic + o, err, nerr))
+                  return 0;
+               used += m->diagnostic[o].iterations;
+            }
+         if (used == m->config.max_iterations)
+            return reg_error(err, nerr,
+                             "elastic-net did not converge: warm path exhausted "
+                             "%d sweeps before the requested alpha", used);
+         if (!elastic_solve(m->xx, m->yy, n, p, q, o, m->norm, m->coef,
+                            m->residual, a, rho, tol,
+                            m->config.max_iterations - used,
+                            m->diagnostic + o, err, nerr))
+            return 0;
+         m->diagnostic[o].iterations += used;
+      }
+   }
    return 1;
 }
 /* Shared primal/dual banded kernel, used by legacy and prepared APIs.
@@ -687,7 +1041,8 @@ static int banded_solve(const double *x, const double *y, int n, int p, int q,
    }
    return 1;
 }
-/* Preserve legacy centering, unnormalized penalties and failure text. */
+/* 2026-12-08: Preserve centering and unnormalized group penalties. Report a
+   failed factorization in terms of banded ridge's own settings, not LDA's. */
 static int reg_banded(THD_regression *m, int candidate, char *err, int nerr)
 {
    const double *pen = m->penalty + (size_t)candidate * m->config.ngroup;
@@ -696,11 +1051,12 @@ static int reg_banded(THD_regression *m, int candidate, char *err, int nerr)
                      m->diagnostic))
       return reg_error(
           err, nerr,
-          "LDA factorization failed; increase shrinkage or variance floor");
+          "banded-ridge factorization failed; increase group penalties or "
+          "rescale predictors");
    return 1;
 }
-/* Squared epsilon-insensitive linear SVR, solved one response at a time in
-   dual coordinates. Each update adjusts the primal weights and bias cheaply.
+/* 2026-12-08: Solve squared epsilon-insensitive SVR one response at a time by
+   primal Newton-CG when n>p+1, or dual coordinates otherwise.
    The extra 1 in the coordinate norm represents the constant bias feature;
    this bias is penalized, unlike the centered legacy ridge intercept.
    Reconstruct primal values each sweep, then test all dual KKT conditions. */
@@ -717,51 +1073,72 @@ static int reg_svr(THD_regression *m, int candidate, char *err, int nerr)
    }
    for (o = 0; o < q; o++) {
       THD_regression_diagnostic *dg = m->diagnostic + o;
-      memset(m->dual, 0, sizeof(double) * (size_t)n);
-      m->intercept[o] = 0;
-      for (it = 1; it <= m->config.max_iterations; it++) {
-         for (i = 0; i < n; i++) {
-            double pred = m->intercept[o], g, old = m->dual[i], v, delta;
-            for (j = 0; j < p; j++)
-               pred += m->xx[(size_t)i * p + j] * m->coef[(size_t)j * q + o];
-            g = pred - m->yy[(size_t)i * q + o] + diag * old;
-            v = reg_soft(old - g / m->norm[i], eps / m->norm[i]);
-            delta = v - old;
-            m->dual[i] = v;
-            m->intercept[o] += delta;
-            for (j = 0; j < p; j++)
-               m->coef[(size_t)j * q + o] += delta * m->xx[(size_t)i * p + j];
-         }
-         /* Reconstruct primal variables to prevent coordinate-update drift. */
+      double scale = 0, tol;
+      /* 2026-12-08: Apply the same target-relative dual KKT threshold in both
+         SVR solvers. Zero targets have the exact zero solution; retain a positive
+         tolerance for that case. Diagnostics still report the raw residual. */
+      for (i = 0; i < n; i++)scale=fmax(scale,fabs(m->yy[(size_t)i*q+o]));
+      tol=m->config.tolerance*(scale>0?fmin(1.0,scale):1.0);
+      if (p < n - 1) {
+         THD_margin_problem problem = {0};
+         THD_margin_result result;
+         char why[512];
+         problem.xd = m->xx; problem.y = m->yy + o; problem.y_stride = q;
+         problem.n = n; problem.p = p; problem.cost = c; problem.epsilon = eps;
+         if (!THD_margin_fit(m->primal, &problem, tol,
+                             m->config.max_iterations, &result, why, sizeof(why)))
+            return reg_error(err, nerr, "SVR response %d: %s", o + 1, why);
+         for (j = 0; j < p; j++) m->coef[(size_t)j * q + o] = result.weight[j];
+         m->intercept[o] = result.weight[p];
+         dg->iterations = result.iterations;
+         dg->residual = result.residual;
+      } else {
+         memset(m->dual, 0, sizeof(double) * (size_t)n);
          m->intercept[o] = 0;
-         for (j = 0; j < p; j++)
-            m->coef[(size_t)j * q + o] = 0;
-         for (i = 0; i < n; i++) {
-            m->intercept[o] += m->dual[i];
+         for (it = 1; it <= m->config.max_iterations; it++) {
+            for (i = 0; i < n; i++) {
+               double pred = m->intercept[o], g, old = m->dual[i], v, delta;
+               for (j = 0; j < p; j++)
+                  pred += m->xx[(size_t)i * p + j] * m->coef[(size_t)j * q + o];
+               g = pred - m->yy[(size_t)i * q + o] + diag * old;
+               v = reg_soft(old - g / m->norm[i], eps / m->norm[i]);
+               delta = v - old;
+               m->dual[i] = v;
+               m->intercept[o] += delta;
+               for (j = 0; j < p; j++)
+                  m->coef[(size_t)j * q + o] += delta * m->xx[(size_t)i * p + j];
+            }
+            /* Reconstruct primal variables to prevent coordinate-update drift. */
+            m->intercept[o] = 0;
             for (j = 0; j < p; j++)
-               m->coef[(size_t)j * q + o] +=
-                   m->dual[i] * m->xx[(size_t)i * p + j];
+               m->coef[(size_t)j * q + o] = 0;
+            for (i = 0; i < n; i++) {
+               m->intercept[o] += m->dual[i];
+               for (j = 0; j < p; j++)
+                  m->coef[(size_t)j * q + o] +=
+                      m->dual[i] * m->xx[(size_t)i * p + j];
+            }
+            dg->residual = 0;
+            for (i = 0; i < n; i++) {
+               double g =
+                   m->intercept[o] - m->yy[(size_t)i * q + o] + diag * m->dual[i];
+               for (j = 0; j < p; j++)
+                  g += m->xx[(size_t)i * p + j] * m->coef[(size_t)j * q + o];
+               dg->residual = fmax(dg->residual, reg_kkt(g, m->dual[i], eps));
+            }
+            if (!isfinite(dg->residual))
+               return reg_error(err, nerr, "SVR nonfinite dual KKT residual");
+            if (dg->residual <= tol)
+               break;
          }
-         dg->residual = 0;
-         for (i = 0; i < n; i++) {
-            double g =
-                m->intercept[o] - m->yy[(size_t)i * q + o] + diag * m->dual[i];
-            for (j = 0; j < p; j++)
-               g += m->xx[(size_t)i * p + j] * m->coef[(size_t)j * q + o];
-            dg->residual = fmax(dg->residual, reg_kkt(g, m->dual[i], eps));
-         }
-         if (!isfinite(dg->residual))
-            return reg_error(err, nerr, "SVR nonfinite dual KKT residual");
-         if (dg->residual <= m->config.tolerance)
-            break;
+         if (it > m->config.max_iterations)
+            return reg_error(err, nerr,
+                             "SVR did not converge: response %d dual KKT %.9g "
+                             "exceeds %.9g after %d sweeps",
+                             o + 1, dg->residual, tol,
+                             m->config.max_iterations);
+         dg->iterations = it;
       }
-      if (it > m->config.max_iterations)
-         return reg_error(err, nerr,
-                          "SVR did not converge: response %d dual KKT %.9g "
-                          "exceeds %.9g after %d sweeps",
-                          o + 1, dg->residual, m->config.tolerance,
-                          m->config.max_iterations);
-      dg->iterations = it;
       dg->objective = m->intercept[o] * m->intercept[o] / 2;
       for (j = 0; j < p; j++) {
          double b = m->coef[(size_t)j * q + o];

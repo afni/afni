@@ -983,8 +983,16 @@ def exercise(binary, root, nroi):
                        classic_expected, "invariant_voxel_order", mask="atlas_voxel_reordered.1D'")
     run_classic_custom(binary, work, nroi, "classic_tied.tbl", "model_conditions_tied.1D",
                        "spearman", tied_expected, "invariant_spearman_ties")
-    run_classic_custom(binary, work, nroi, "classic_constant.tbl", "model_conditions.1D",
-                       "pearson", [0.0] * nroi, "edge_constant_patterns")
+    # 2026.12.8: undefined RDM correlations must fail, rather than equal zero.
+    invalid = subprocess.run([
+        binary, "-mask", "atlas.1D'", "-mode", "RSA", "-dataTableFile",
+        "classic_constant.tbl", "-model_mat", "oracle", "model_conditions.1D",
+        "-neural_metric", "euclid", "-metric", "pearson", "-nperm", "0",
+        "-no_dset", "-quiet", "-prefix", "edge_constant_patterns_%02d" % nroi,
+    ], cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+       env=dict(os.environ, OMP_NUM_THREADS="1"))
+    if invalid.returncode == 0 or "undefined" not in invalid.stdout:
+        raise AssertionError("constant patterns were not rejected: " + invalid.stdout)
     i1 = run_isrsa(binary, work, nroi, 1, "mean.tbl", "mean", isrsa_expected,
                     isrsa_rdms, "isrsa_mean")
     i2 = run_isrsa(binary, work, nroi, 2, "mean.tbl", "mean", isrsa_expected,

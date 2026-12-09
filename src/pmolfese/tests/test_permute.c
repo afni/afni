@@ -108,6 +108,37 @@ done:
    return fail;
 }
 
+/* 2026.12.8: distinguish invalid observations from a null that fails only
+   after earlier finite draws; neither may contribute to spatial max-null. */
+static float validity_stat(float *y,int n,float *effect,void *unused)
+{
+   int i,large=0; float sum=0;
+   (void)unused;
+   for(i=0;i<n;i++){if(y[i]<0)return NAN;if(y[i]>=20)large=1;sum+=y[i];}
+   if(effect)*effect=sum;
+   if(large){if(!effect && y[0]==20)return NAN;return 1000;}
+   return sum;
+}
+static int check_invalid_statistics(void)
+{
+   float rows[4][3]={{1,-1,21},{2,-1,22},{3,-1,23},{4,-1,20}};
+   float *data[4]={rows[0],rows[1],rows[2],rows[3]};
+   PERM_scheme *sc=THD_perm_scheme_new(4);PERM_set *ps;PERM_result *pr;
+   int i,fail=0;sc->exact=1;ps=THD_perm_set_build(sc);
+   pr=THD_permute_generic(data,4,3,NULL,ps,validity_stat,NULL,PERM_TAIL_TWO,NULL,NULL);
+   if(!pr)fail=1;
+   else{
+     for(i=1;i<3;i++)if(!isnan(pr->stat[i]) || pr->p_unc[i]!=1 || pr->p_fwe[i]!=1 || pr->z_unc[i]!=0 || pr->z_fwe[i]!=0)fail=1;
+     for(i=0;i<ps->nperm;i++)if(pr->max_null[i]!=10)fail=1;
+     if(pr->stat[0]!=10 || pr->p_unc[0]!=1)fail=1;
+   }
+   if(THD_perm_signed_z(0,1,PERM_TAIL_TWO)!=13 ||
+      THD_perm_signed_z(0,-1,PERM_TAIL_TWO)!=-13 ||
+      THD_perm_signed_z(0,NAN,PERM_TAIL_TWO)!=0)fail=1;
+   THD_perm_result_free(pr);THD_perm_set_free(ps);THD_perm_scheme_free(sc);
+   if(fail)fprintf(stderr,"FAIL invalid statistics/max-null/tail saturation\n");return fail;
+}
+
 int main(void)
 {
    int fail=0;
@@ -121,6 +152,7 @@ int main(void)
    fail+=check_set(PERM_EE,PERM_WITHIN_BLOCK,1,0,2);
    fail+=check_freedman_lane_identity();
    fail+=check_glm_fit();
+   fail+=check_invalid_statistics();
    if(fail) return 1;
    puts("PASS permutation identity, bijections, and exact distinct-label coverage");
    return 0;

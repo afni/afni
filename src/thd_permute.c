@@ -1328,7 +1328,7 @@ static int perm_cmp_float( const void *a, const void *b )
 float THD_perm_emp_pvalue( float *sorted, int nperm, float obs )
 {
    int lo = 0, hi = nperm ;
-   if( sorted == NULL || nperm < 1 ) return 1.0f ;
+   if( sorted == NULL || nperm < 1 || !isfinite(obs) ) return 1.0f ;
    while( lo < hi ){
       int mid = (lo + hi) / 2 ;
       if( sorted[mid] >= obs ) hi = mid ;
@@ -1343,15 +1343,17 @@ float THD_perm_emp_pvalue( float *sorted, int nperm, float obs )
     AFNI's GUI can show a correct p-value on the threshold slider when it is
     handed a FIZT-coded brick, which a raw permutation p-value is not.  The
     sign of the observed statistic is carried over so that overlay direction
-    still means something.  p is nudged away from 0 and 1 to keep z finite. */
+    still means something. qginv saturates at +/-13 to keep z finite. */
 
 float THD_perm_signed_z( float pval, float observed_stat, int tail )
 {
-   double p, z, pmin = 1.0e-15 ;
+   double p, z ;
 
-   p = (double)pval ;
-   if( p < pmin )       p = pmin ;
-   if( p > 1.0 - pmin ) p = 1.0 - pmin ;
+   /* 2026.12.8: qginv saturates monotonically at 13 sigma, including p=0.
+      Invalid statistics/probabilities must never become significant maps. */
+   if( !isfinite(pval) || !isfinite(observed_stat) || pval<0.0f || pval>1.0f )
+     return 0.0f ;
+   p=(double)pval ;
 
    if( tail == PERM_TAIL_TWO ){
       z = qginv(p/2.0) ;
@@ -1373,7 +1375,7 @@ void THD_perm_result_finish( PERM_result *pr, unsigned char *mask )
 
    for( ii=0 ; ii < pr->nelem ; ii++ ){
       float cmpval ;
-      if( mask != NULL && !mask[ii] ){
+      if( (mask != NULL && !mask[ii]) || !isfinite(pr->stat[ii]) ){
          pr->p_unc[ii] = pr->p_fwe[ii] = 1.0f ;
          pr->z_unc[ii] = pr->z_fwe[ii] = 0.0f ;
          continue ;
@@ -1626,7 +1628,7 @@ PERM_result * THD_permute_generic( float **data, int nobs, int nelem,
                                    PERM_progfunc pfunc, void *pdata )
 {
    PERM_result *pr ;
-   int ip, nperm ;
+   int ip, nperm, alloc_failed=0 ;
 
 ENTRY("THD_permute_generic") ;
 
@@ -1653,31 +1655,50 @@ ENTRY("THD_permute_generic") ;
  AFNI_OMP_START ;
 #pragma omp parallel
  {
-   float *y , *yp , *my_max ; int e, p, i ;
+   float *y , *yp , *my_max , *nullstat ; int e, p, i ;
 
    y      = (float *)calloc((size_t)nobs,sizeof(float)) ;
    yp     = (float *)calloc((size_t)nobs,sizeof(float)) ;
    my_max = (float *)malloc(sizeof(float)*(size_t)nperm) ;
 
-   if( y != NULL && yp != NULL && my_max != NULL ){
+   nullstat=(float *)malloc(sizeof(float)*(size_t)nperm) ;
+
+   if( !y || !yp || !my_max || !nullstat ){
+#pragma omp atomic write
+     alloc_failed=1 ;
+   }
+#pragma omp barrier
+   if( !alloc_failed ){
      for( p=0 ; p < nperm ; p++ ) my_max[p] = -FLT_MAX ;
 
 #pragma omp for
      for( e=0 ; e < nelem ; e++ ){
-       float obs ;
+       float obs ; int valid=1 ;
        if( mask != NULL && !mask[e] ){ if(pfunc) pfunc(e,nelem,pdata) ; continue ; }
 
        for( i=0 ; i < nobs ; i++ ) y[i] = data[i][e] ;
        pr->stat[e] = sfunc(y,nobs,&pr->effect[e],sdata) ;
+       /* 2026.12.8: exclude invalid elements from every max-null slot. */
+       if( !isfinite(pr->stat[e]) ){
+         pr->stat[e]=pr->effect[e]=NAN ;
+         if( pfunc ) pfunc(e,nelem,pdata) ;
+         continue ;
+       }
        obs = (tail == PERM_TAIL_TWO) ? fabsf(pr->stat[e]) : pr->stat[e] ;
 
        for( p=0 ; p < nperm ; p++ ){
          float st, cmp ;
          THD_perm_set_apply(pset,p,y,yp) ;
          st  = sfunc(yp,nobs,NULL,sdata) ;
+         if( !isfinite(st) ){ valid=0 ; break ; }
          cmp = (tail == PERM_TAIL_TWO) ? fabsf(st) : st ;
-         if( cmp > my_max[p] ) my_max[p] = cmp ;
-         if( cmp >= obs ) pr->cnt_unc[e]++ ;
+         nullstat[p]=(p==0) ? obs : cmp ;
+       }
+       if( valid ) for( p=0 ; p<nperm ; p++ ){
+         if( nullstat[p]>my_max[p] ) my_max[p]=nullstat[p] ;
+         if( nullstat[p]>=obs ) pr->cnt_unc[e]++ ;
+       } else {
+         pr->stat[e]=pr->effect[e]=NAN ;
        }
        if( pfunc != NULL ) pfunc(e,nelem,pdata) ;
      }
@@ -1689,8 +1710,11 @@ ENTRY("THD_permute_generic") ;
    if( y != NULL ) free(y) ;
    if( yp != NULL ) free(yp) ;
    if( my_max != NULL ) free(my_max) ;
+   free(nullstat) ;
  }
  AFNI_OMP_END ;
+
+   if( alloc_failed ){ THD_perm_result_free(pr) ; RETURN(NULL) ; }
 
    for( ip=0 ; ip < nperm ; ip++ )
       if( pr->max_null[ip] == -FLT_MAX ) pr->max_null[ip] = 0.0f ;

@@ -3,7 +3,7 @@
 
 EN enumerates active sets; SVR uses primal Newton; PLS uses Jacobi SVD and
 an explicit loading inverse; banded ridge uses a dense normal-equation solve.
-Production uses coordinate descent, NIPALS, and Cholesky/Woodbury respectively.
+Production uses coordinate descent/Newton-CG, NIPALS, and Cholesky/Woodbury.
 """
 import csv
 import itertools
@@ -51,6 +51,13 @@ def run(args, ok=True, workers=1):
 
 def close(a,b,tol=2e-5):
     assert math.isclose(float(a),float(b),abs_tol=tol,rel_tol=tol),(a,b)
+
+def check_z_display(p,z):
+    """FIZT's two-sided normal tail must recover the one-sided permutation p."""
+    p,z=float(p),float(z)
+    assert math.isfinite(z) and z>=0,(p,z)
+    if p==1:assert z==0,(p,z)
+    assert math.isclose(math.erfc(z/math.sqrt(2)),p,rel_tol=3e-6,abs_tol=1e-8),(p,z)
 
 def dot(a,b):return sum(v*w for v,w in zip(a,b))
 def transpose(a):return list(map(list,zip(*a)))

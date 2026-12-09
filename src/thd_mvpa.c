@@ -573,8 +573,9 @@ static double nuisance_value(const THD_nuisance *a,const float *x,int p,int row,
       double term=((double)a->z[(size_t)row*a->k+j]-a->mean[j])/a->scale[j]*a->beta[(size_t)j*p+col];
       fit+=term;magnitude+=fabs(term);
    }
-   /* Suppress roundoff remnants of exactly explained signals before zscoring. */
-   return fabs(raw-fit)<=64*DBL_EPSILON*fmax(1.0,magnitude)?0.0:raw-fit;
+   /* 2026-12-08: Suppress only relative roundoff from explained signals.
+      An absolute unit floor would erase real small-unit (e.g., MEG) residuals. */
+   return fabs(raw-fit)<=64*DBL_EPSILON*magnitude?0.0:raw-fit;
 }
 
 static int nuisance_refit(THD_nuisance *a,const float *x,int n,int p,
@@ -592,7 +593,8 @@ static int nuisance_refit(THD_nuisance *a,const float *x,int n,int p,
       for(i=0;i<nt;i++)mean+=a->z[(size_t)rows[i]*k+j];mean/=nt;a->mean[j]=mean;
       for(i=0;i<nt;i++){double v=(double)a->z[(size_t)rows[i]*k+j]-mean;ss+=v*v;}
       a->scale[j]=sqrt(ss/nt);
-      if(!isfinite(a->scale[j]) || a->scale[j]<=DBL_EPSILON*fmax(1.0,fabs(mean)))
+      /* 2026-12-08: Covariate rank must not depend on its measurement units. */
+      if(!isfinite(a->scale[j]) || a->scale[j]<=DBL_EPSILON*fabs(mean))
          return pp_error(err,nerr,"nuisance design is rank deficient: column %d is constant in training",j+1);
       for(i=0;i<nt;i++)a->q[(size_t)i*k+j]=((double)a->z[(size_t)rows[i]*k+j]-mean)/a->scale[j];
       for(pass=0;pass<2;pass++)for(l=0;l<j;l++){
@@ -759,7 +761,8 @@ static int pp_refit( THD_preprocessor *p, int method, const float *x,
          ss+=dd*dd ;
        }
        p->scale[jj]=sqrt(ss/(double)nfit) ;
-       tol=DBL_EPSILON*fmax(1.0,fabs(p->center[jj])) ;
+       /* 2026-12-08: Relative constancy test; zero mean needs no absolute floor. */
+       tol=DBL_EPSILON*fabs(p->center[jj]) ;
        if( p->scale[jj]<=tol ){
          p->constant[jj]=1 ; p->nconstant++ ; p->scale[jj]=1.0 ;
        }
@@ -2139,7 +2142,8 @@ static int frozen_predict_rows(const THD_mvpa_frozen_ridge *m,const float *x,int
          if(!isfinite(raw)){pp_error(err,nerr,"nonfinite saved-model neural input");return 0;}
          if(k){
             for(c=0;c<k;c++){double term=((double)z[(size_t)i*k+c]-m->zmean[c])/m->zsd[c]*m->zbeta[(size_t)c*p+j];fit+=term;mag+=fabs(term);}
-            value=fabs(raw-fit)<=64*DBL_EPSILON*fmax(1,mag)?0:raw-fit;
+            /* 2026-12-08: Match the live nuisance fit's unit-relative cleanup. */
+            value=fabs(raw-fit)<=64*DBL_EPSILON*mag?0:raw-fit;
          }
          if(!isfinite(value) || fabs(value)>FLT_MAX){pp_error(err,nerr,"saved-model nuisance residual exceeds float range");return 0;}
          row[j]=(float)value;mean+=row[j];
@@ -2370,6 +2374,28 @@ THD_mvpa_model *THD_mvpa_model_read(const char *path,char *err,int nerr)
    return m;
 }
 
+/* 2026-12-08: Extend correlation to zero information for constant predictions
+   against varying held-out truth, in EVERY relabeling including identity.
+   Descriptive correlations remain NaN; constant truth is still undefined.
+   Inspect only tested rows, with the active response stride q. */
+static double mvpa_constant_prediction_correlation(
+ const THD_mvpa_ridge_workspace *w,const float *truth,int q,int response)
+{
+   int i,first=-1,varying_truth=0;
+   float initial_truth=0,initial_prediction=0;
+   for(i=0;i<w->plan->nsample;i++)if(w->plan->sample_test_fold[i]>=0){
+      float y=truth[(size_t)i*q+response];
+      float pred=w->prediction[(size_t)i*q+response];
+      if(!isfinite(y) || !isfinite(pred))return NAN;
+      if(first<0){first=i;initial_truth=y;initial_prediction=pred;}
+      else{
+         if(pred!=initial_prediction)return NAN;
+         if(y!=initial_truth)varying_truth=1;
+      }
+   }
+   return varying_truth?0.0:NAN;
+}
+
 int THD_mvpa_run_ridge_permutations(THD_mvpa_ridge_workspace *w,
  const float *x,int p,const float *y,int q,const int *group,double lambda,
  const PERM_set *pset,int shuffle_predictors,int metric,int aggregate,
@@ -2407,6 +2433,8 @@ int THD_mvpa_run_ridge_permutations(THD_mvpa_ridge_workspace *w,
                case THD_METRIC_MAE:v=s->mae;break;
                default:v=s->rmse;break;
             }
+            if(!isfinite(v) && (metric==THD_METRIC_PEARSON || metric==THD_METRIC_SPEARMAN))
+               v=mvpa_constant_prediction_correlation(w,shuffle_predictors?y:permuted,q,j);
             if(isfinite(v)){sum+=v;nvalid++;}
          }
          if(nvalid && (!isfinite(sum/nvalid) || fabs(sum/nvalid)>FLT_MAX))
@@ -2419,22 +2447,25 @@ int THD_mvpa_run_ridge_permutations(THD_mvpa_ridge_workspace *w,
    return 1;
 }
 
-/* Native L2-regularized, squared-hinge linear SVM. Each one-vs-rest problem
+/* 2026-12-08: Add primal Newton-CG for tall SVM fits. Each one-vs-rest problem
    minimizes .5*(||w||^2+b^2) + C*sum(max(0,1-y*(Xw+b))^2).
    Appending a constant 1 gives a penalized intercept. The nonnegative dual
    has Hessian y_i*y_j*(x_i.x_j+1) + I/(2*C). Exact cyclic coordinate updates
-   maintain w,b; an independent final-sweep KKT check certifies convergence.
+   maintain w,b. When n>p+1, shared primal Newton-CG avoids slow cancellation
+   in the dual. Both routes explicitly certify the same dual KKT tolerance.
    No kernel matrix, random state, warm starts or per-fit allocations. */
 struct THD_svm_model {
    int maxn,maxp,nclass,p,fitted,max_iterations;
    double residual;
    double *weight,*alpha,*diagonal;
    int *count;
+   THD_margin_workspace *primal;
 };
 
 void THD_svm_free(THD_svm_model *m)
 {
    if(!m)return;
+   THD_margin_free(m->primal);
    free(m->weight);free(m->alpha);free(m->diagonal);free(m->count);free(m);
 }
 
@@ -2451,7 +2482,10 @@ THD_svm_model *THD_svm_alloc(int n,int p,int nc,char *err,int nerr)
    m->weight=malloc(sizeof(double)*(size_t)(p+1)*nc);
    m->alpha=malloc(sizeof(double)*(size_t)n);m->diagonal=malloc(sizeof(double)*(size_t)n);
    m->count=malloc(sizeof(int)*(size_t)nc);
-   if(!m->weight || !m->alpha || !m->diagonal || !m->count){
+   /* Feature selection/PCA can make an initially wide workspace tall. Reserve
+      only the largest primal dimension that can satisfy n>p+1. */
+   if(n>2)m->primal=THD_margin_alloc(n,p<n-1?p:n-2);
+   if(!m->weight || !m->alpha || !m->diagonal || !m->count || (n>2 && !m->primal)){
       THD_svm_free(m);pp_error(err,nerr,"cannot allocate SVM buffers");return NULL;
    }
    return m;
@@ -2507,6 +2541,17 @@ int THD_svm_fit(THD_svm_model *m,const float *x,const int *classes,int n,int p,
    }
    for(c=0;c<m->nclass;c++){
       double *weight=m->weight+(size_t)c*(p+1),residual=HUGE_VAL;
+      if(p<n-1){
+         THD_margin_problem problem={0};THD_margin_result result;char why[512];
+         problem.xf=x;problem.classes=classes;problem.positive_class=c;
+         problem.n=n;problem.p=p;problem.cost=cost;
+         if(!THD_margin_fit(m->primal,&problem,tol,maxiter,&result,why,sizeof(why)))
+            return pp_error(err,nerr,"SVM class %d: %s",c+1,why);
+         memcpy(weight,result.weight,sizeof(double)*(size_t)(p+1));
+         if(result.iterations>m->max_iterations)m->max_iterations=result.iterations;
+         if(result.residual>m->residual)m->residual=result.residual;
+         continue;
+      }
       memset(m->alpha,0,sizeof(double)*(size_t)n);
       for(iteration=0;iteration<maxiter;iteration++){
          for(i=0;i<n;i++){
@@ -2633,16 +2678,27 @@ int THD_logistic_fit(THD_logistic_model *m,const float *x,const int *cls,
  int n,int p,double lambda,double tol,int maxiter,char *err,int nerr)
 {
    size_t a,d;int i,j,c,iter,nh=0,next=0;double value,rho[LOGISTIC_HISTORY],alpha[LOGISTIC_HISTORY];
+   double max_row=1,gradient_tol;
    if(m){m->fitted=0;m->iterations=0;m->residual=INFINITY;}
    if(!m || !x || !cls || n<2 || n>m->max_sample || p<1 || p>m->max_feature ||
       !isfinite(lambda) || lambda<=0 || !isfinite(tol) || tol<1e-12 || tol>1e-2 || maxiter<1)
       return pp_error(err,nerr,"invalid logistic inputs, positive lambda or solver options");
    d=(size_t)(p+1)*m->nclass;memset(m->count,0,(size_t)m->nclass*sizeof(int));
    for(i=0;i<n;i++){
+      double row_norm=1;
       if(cls[i]<0 || cls[i]>=m->nclass)return pp_error(err,nerr,"invalid logistic class ID");
       m->count[cls[i]]++;
-      for(j=0;j<p;j++)if(!isfinite(x[(size_t)i*p+j]))return pp_error(err,nerr,"nonfinite logistic training feature");
+      for(j=0;j<p;j++){
+         if(!isfinite(x[(size_t)i*p+j]))return pp_error(err,nerr,"nonfinite logistic training feature");
+         row_norm+=fabs(x[(size_t)i*p+j]);
+      }
+      max_row=fmax(max_row,row_norm);
    }
+   /* 2026-12-08: Weak penalties amplify coefficient-gradient errors, and large
+      features amplify coefficient errors in logits. Tighten the gradient ceiling
+      by both scales; normalizing by the initial gradient could instead loosen it.
+      This is a stopping safeguard, not a bound on all prediction errors. */
+   gradient_tol=tol*fmin(1.0,lambda)/max_row;
    memset(m->theta,0,d*sizeof(double));
    {double mean=0;for(c=0;c<m->nclass;c++){
       if(!m->count[c])return pp_error(err,nerr,"logistic training has no class %d",c+1);
@@ -2655,7 +2711,7 @@ int THD_logistic_fit(THD_logistic_model *m,const float *x,const int *cls,
       double slope,step=1,newvalue=INFINITY;int ls;
       m->residual=0;for(a=0;a<d;a++)if(fabs(m->gradient[a])>m->residual)m->residual=fabs(m->gradient[a]);
       m->iterations=iter;
-      if(m->residual<=tol){m->nfeature=p;m->fitted=1;return 1;}
+      if(m->residual<=gradient_tol){m->nfeature=p;m->fitted=1;return 1;}
       if(iter==maxiter)break;
       memcpy(m->direction,m->gradient,d*sizeof(double));
       for(i=0;i<nh;i++){
@@ -2707,7 +2763,7 @@ int THD_logistic_fit(THD_logistic_model *m,const float *x,const int *cls,
       }
       memcpy(m->theta,m->trial,d*sizeof(double));memcpy(m->gradient,m->trial_gradient,d*sizeof(double));value=newvalue;
    }
-   return pp_error(err,nerr,"logistic did not converge in %d iterations (gradient %.9g > tolerance %.9g)",maxiter,m->residual,tol);
+   return pp_error(err,nerr,"logistic did not converge in %d iterations (gradient %.9g > effective tolerance %.9g)",maxiter,m->residual,gradient_tol);
 }
 int THD_logistic_predict(const THD_logistic_model *m,const float *x,int n,int p,
  int *pred,double *decision,double *prob,char *err,int nerr)
@@ -3233,6 +3289,9 @@ int THD_mvpa_run_classification_permutations(
        return pp_error(err,nerr,"label relabeling %d produced a non-finite score",ip+1) ;
    }
 
+   /* 2026-12-08: Restore predictions, tuning results and diagnostics for the
+      original labels. Observed inference uses the saved null_score[0], so this
+      refit must leave the permutation scores intact. */
    if( !THD_mvpa_run_classification_cv(plan,distance,x,nfeature,class_id,group_id,
                                   w,why,sizeof(why)) )
      return pp_error(err,nerr,"restoring observed labels after permutation: %s",why) ;

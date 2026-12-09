@@ -16,7 +16,10 @@ typedef struct THD_ridge_workspace THD_ridge_workspace;
 /* Compact row-major matrices; positive lambda penalizes slopes only. Fit
    learns predictor/response means from training rows. AUTO factors the smaller
    of X'X and XX'. Factor capacity is min(max_sample,max_feature); a forced
-   form must fit that capacity. Repeated fits/predictions allocate no buffers.
+   form must fit that capacity. For lambda <= sqrt(eps)*||centered X||F^2,
+   both forms use a thin SVD instead, dropping singular values <=
+   eps*max(n,p)*smax. This fallback allocates temporary O(n*p) storage;
+   ordinary Cholesky fits and all predictions reuse allocated buffers.
  */
 extern THD_ridge_workspace *THD_ridge_alloc(int max_sample, int max_feature,
                                             int max_output, char *err,
@@ -25,7 +28,8 @@ extern int THD_ridge_fit(THD_ridge_workspace *w, const float *x, const float *y,
                          int n, int p, int q, double lambda, int form,
                          char *err, int nerr);
 /* One positive penalty per response. Means are shared; responses with equal
-   penalties share a factorization. Up to q factors, no extra fit allocations.
+   penalties share a factorization. Up to q Cholesky factors, or one shared SVD
+   when the smallest penalty triggers the fallback described above.
    Coefficient/prediction layout and intercept convention match THD_ridge_fit.
  */
 extern int THD_ridge_fit_response_lambda(THD_ridge_workspace *w, const float *x,
@@ -59,15 +63,22 @@ typedef struct {
    double residual, objective;
 } THD_regression_diagnostic;
 /* EN: SSE/(2n)+alpha*rho*|b|_1+alpha*(1-rho)*||b||^2/2,
-   training-centered X/Y, unpenalized intercept, absolute max KKT tolerance.
+   training-centered X/Y, unpenalized intercept. Max KKT threshold is tolerance
+   times min(1,||X'Y/n||inf), per centered response; zero scale uses tolerance.
+   For rho>0, a descending penalty path warms each response within that fit;
+   max_iterations bounds total sweeps across intermediate and final stages.
+   Diagnostics report total sweeps and the final requested-alpha objective/KKT.
    Banded: SSE+sum_g lambda_g*||b_g||^2, unpenalized intercept; no group-size
    normalization; exact primal/linear-kernel solve, positive group penalties.
    PLS: centered, response-unscaled NIPALS regression deflation (PLS1/PLS2),
    unit predictor weights; power-iteration change <= tolerance; clips to
    min(n-1,p) and exhausted covariance. Response domain = one supplied fit.
    SVR: .5*(||b||^2+intercept^2)+C*sum(max(0,abs(y-Xb-intercept)-epsilon)^2),
-   uncentered supplied X/Y, penalized intercept; signed dual coordinate descent,
-   absolute max dual KKT tolerance. epsilon is in original response units.
+   uncentered supplied X/Y, penalized intercept; primal Newton-CG for n>p+1,
+   signed dual coordinate descent otherwise. Both verify max dual KKT <=
+   tolerance*min(1,||Y||inf), per response; zero targets use tolerance.
+   Diagnostics retain raw residuals. Iterations count Newton updates or dual sweeps.
+   epsilon is in original response units.
    Failed fits invalidate predictions; all repeated fits reuse allocated
    scratch. */
 extern THD_regression *THD_regression_alloc(int n, int p, int q,

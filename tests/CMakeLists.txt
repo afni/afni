@@ -164,6 +164,22 @@ endif()
 
 if(TARGET 3dRSA)
   add_test(
+    NAME 3dRSA:measurement-grid
+    COMMAND ${CMAKE_COMMAND} -E env "RSA_BIN=$<TARGET_FILE:3dRSA>"
+      ${Python_EXECUTABLE}
+      ${CMAKE_SOURCE_DIR}/src/pmolfese/tests/rsa_audit/test7_measurement_grid.py
+  )
+  set_tests_properties(3dRSA:measurement-grid PROPERTIES LABELS "3dRSA;numeric;unit")
+
+  add_test(
+    NAME 3dRSA:precision-edges
+    COMMAND ${CMAKE_COMMAND} -E env "RSA_BIN=$<TARGET_FILE:3dRSA>"
+      ${Python_EXECUTABLE}
+      ${CMAKE_SOURCE_DIR}/src/pmolfese/tests/rsa_audit/test6_precision_edges.py
+  )
+  set_tests_properties(3dRSA:precision-edges PROPERTIES LABELS "3dRSA;numeric;unit")
+
+  add_test(
     NAME 3dRSA:1d-oracle
     COMMAND
       ${Python_EXECUTABLE}

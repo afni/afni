@@ -300,7 +300,8 @@ done
 cmp "$work/perm_1.niml.dset.inference.1D" "$work/perm_2.niml.dset.inference.1D"
 cmp "$work/perm_1.niml.dset.tuning.1D" "$work/tuned_1.niml.dset.tuning.1D"
 cmp "$work/perm_1.folds.1D" "$work/tuned_1.folds.1D"
-test "$("$dinfo" -nv "$work/perm_1.niml.dset")" = 17
+# 2026-12-08: Continuous maps append six metric masks and global VALID.
+test "$("$dinfo" -nv "$work/perm_1.niml.dset")" = 24
 surface_values -input "$work/perm_1.niml.dset" \
   -prepend_node_index_1D > "$work/perm.1D"
 awk 'BEGIN{id[1]=0;id[2]=2;id[3]=5;id[4]=9} NF{n++;if($1!=id[n])exit 1} END{if(n!=4)exit 1}' "$work/perm.1D"

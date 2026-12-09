@@ -95,10 +95,10 @@ extern int THD_simmat_fill_from_features( THD_simmat *sm, int nfeat, float *F,
     standard strict-upper-triangle pair order.  Optional need[] has the same
     layout and skips lags absent from the shared draw set. prep [nit*nfeat] and
     norm[nit] are caller-owned scratch, allowing one allocation per worker.
-    Pearson reuses double means and sums of squares for each pair's lags,
-    rounding only final correlations to float; its prep/norm scratch is unused.
-    Spearman ranks and centers each series once;
-    cosine retains its level; Euclidean stores direct squared-difference sums.
+    Pearson and cosine reuse double means/norms for each pair's lags, rounding
+    only final correlations to float; Euclidean accumulates squared differences
+    in double and stores their square root. These metrics do not use prep/norm.
+    Spearman ranks and centers each series once in prep/norm.
     Returns 0 on success. */
 extern int THD_simmat_lag_table( int nit, int nfeat, float *F, int metric,
                                  unsigned char *need, float *table,
@@ -112,6 +112,21 @@ extern int THD_simmat_from_lag_table( THD_simmat *sm, int nfeat,
 
 /*! From one column of n numbers, using one of the RUL_* rules. */
 extern THD_simmat * THD_simmat_from_column( int n, float *x, int rule ) ;
+
+/*! Opt-in exact decimal grid for scalar RUL_EUCLID/RUL_ABSDIFF models. Parse
+    original score tokens as exact multiples of the positive decimal step,
+    anchored at zero, into signed 64-bit indices; reject off-grid or overflowing
+    indices without rounding. Decimal/scientific notation is accepted (exponent
+    magnitude <= INT_MAX); step must be positive and finite as a double.
+    Differences are unsigned 64-bit integers before float matrix conversion.
+    absdiff retains step's physical units; euclid is 1-distance/max(distance).
+    Equal differences retain ties, but distinct differences can still round to
+    the same float. Reject nonzero absdiff distances that underflow/overflow
+    float storage. Inputs are unmodified. Caller frees the returned matrix;
+    failure returns NULL with an optional diagnostic (item indices are 1-based). */
+extern THD_simmat * THD_simmat_from_grid_column(
+                            int n, const char * const *text,
+                            const char *step, int rule, char *err, int nerr ) ;
 
 /*! From a multivariate behavioral profile: p columns, each of length n (cols[k]
     is the k-th measure over the n subjects).  Each column is standardized
@@ -209,8 +224,9 @@ extern int THD_noise_whalf( int nvox, int nresid, float *R, float *Whalf,
     of off-diagonal entries to mark that dyad as outside the model's estimand. */
 extern THD_simmat * THD_simmat_read_1D( char *fname, int nexpect ) ;
 
-/*! Write as a 1D file.  Complete matrices use mri_write_1D; masked entries are
-    written as '.', so that THD_simmat_read_1D can read them back unchanged. */
+/*! Write as a 1D file, honoring AFNI overwrite settings. Masked entries are
+    written as '.' for THD_simmat_read_1D. Return 1 on success, 0 on I/O error.
+    Complete .tsv output retains mri_write_1D's extension-specific writer. */
 extern int THD_simmat_write_1D( char *fname, THD_simmat *sm ) ;
 
 /*! Number of finite strict-upper-triangle dyads, and whether any are masked.
@@ -296,9 +312,10 @@ typedef struct {
 } THD_rdm_ws ;
 
 /*! Immutable model-side cache for repeated fixed-model Mantel tests.  It holds
-    every model triangle under every relabeling in pset, centered for Pearson
-    or ranked-and-centered for Spearman/rho-a, so searchlight workers only
-    prepare the changing neural triangle and take dot products.  The cache does
+    every model triangle under every relabeling in pset.
+    2026.12.09: Pearson retains the
+    original float entries for the observed double-precision correlation
+    kernel. Spearman and rho-a cache centered ranks. The cache does
     not own models or pset, is safe to share read-only across threads, and is
     available only for CMP_PEARSON/CMP_SPEARMAN/CMP_RHOA; unsupported metrics
     return NULL so callers can retain the ordinary exact path. */
@@ -359,7 +376,9 @@ extern THD_permstat THD_mantel_corr_cached( THD_simmat *neural,
                                             THD_rdm_ws *ws, float *permnull ) ;
 
 /*! Observed paired Mantel contrast effect, independent of any null generator.
-    Returns r_A-r_B and optionally stores the two component correlations. */
+    Returns r_A-r_B and optionally stores the two component correlations.
+    2026.12.09: Spearman and rho-a subtract rank products at a common scale
+    before rounding. Subtracting the returned float components can differ. */
 extern float THD_mantel_contrast_effect( THD_simmat *neural, THD_simmat *A,
                                          THD_simmat *B, int cmp, THD_rdm_ws *ws,
                                          float *rA, float *rB ) ;
@@ -438,7 +457,10 @@ extern int THD_tri_commonality( int m, float *y, float *a, float *b, int cmp,
     |perm component| laid out permnull[c*pset->nperm + pk] (length
     THD_NCOMMON*nperm) for per-quantity max-statistic FWE across locations.
     With pset = NULL only out[] is filled (the
-    point estimate, e.g. per subject in classic RSA).  Returns 0 on success. */
+    point estimate, e.g. per subject in classic RSA). Returns 0 on success;
+    nonzero for invalid input, allocation failure, or a constant/nonfinite/
+    dependent model design after ranking and standardization (smin/smax <= 1e-4).
+    The same rank contract applies to all two/three-model commonality APIs. */
 extern int THD_commonality( THD_simmat *neural , THD_simmat *A , THD_simmat *B ,
                             int cmp , PERM_set *pset , THD_rdm_ws *ws ,
                             float *out , float *pval , float *zscr ,
@@ -490,7 +512,9 @@ extern int THD_classic_commonality3( int nsub, int ncond, float *srdm,
     To test model j, y is fit by every OTHER column and only that reduced
     residual is relabeled (via pset) before refitting.  Fills beta[nmod],
     partial_r[nmod], pval[nmod]; pval = NULL or pset = NULL skips permutation.
-    Pass nort = 0, orts = NULL for no nuisances.  Returns 0 on success.
+    Pass nort = 0, orts = NULL for no nuisances. Returns 0 on success.
+    Numerically dependent designs (normalized smin/smax <= 1e-4) fail with
+    NaN beta/partial_r, p=1 and zero null scratch; nuisance columns are included.
     permnull != NULL receives the |permuted beta| of every model at every
     relabeling, laid out permnull[mm*pset->nperm + pk] (length nmod*nperm), for
     a pooled max-statistic FWE null; pass NULL when no FWE null is wanted. */

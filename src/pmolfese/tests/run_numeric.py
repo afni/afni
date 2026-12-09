@@ -478,13 +478,19 @@ def run_checks(BIN, work, threads, verbose):
     if os.path.exists(bsrc): raw = open(bsrc, "rb").read()
     else: raw = gzip.open(bsrc + ".gz", "rb").read()
 
-    def native_clone(tag, bad_vox=None, bad_brick=0):
+    def native_clone(tag, bad_vox=None, bad_brick=0, subject=None):
         stem = os.path.join(vdir, tag + "+orig")
         # AFNI caches datasets by IDCODE, so clones must not alias one another.
         code = hashlib.sha256(tag.encode("utf-8")).hexdigest()[:22]
         hout = re.sub(r"'AFN_[^~']+~", "'AFN_" + code + "~", htxt, count=1)
         with open(stem + ".HEAD", "w") as hf: hf.write(hout)
-        blob = bytearray(raw)
+        # 2026.12.09: Vary subject patterns so their pairwise correlations
+        # define an RDM. Reuse each subject's pattern across NaN locations.
+        if subject is None:
+            blob = bytearray(raw)
+        else:
+            rng = np.random.default_rng(SEED + subject)
+            blob = bytearray(rng.standard_normal(len(raw) // 4).astype(endian + "f4").tobytes())
         if bad_vox is not None:
             struct.pack_into(endian + "f", blob, 4 * (bad_brick * NVOX + bad_vox), float("nan"))
         with open(stem + ".BRIK", "wb") as bf: bf.write(blob)
@@ -500,7 +506,7 @@ def run_checks(BIN, work, threads, verbose):
         with open(tf, "w") as fo:
             fo.write("Subj behav InputFile\n")
             for sj in range(vs):
-                fn = native_clone("%s_s%d" % (tag, sj), bad_flat if sj == 0 else None)
+                fn = native_clone("%s_s%d" % (tag, sj), bad_flat if sj == 0 else None, subject=sj)
                 fo.write("s%02d %g %s\n" % (sj, sj, fn))
         return tf
 
@@ -513,14 +519,22 @@ def run_checks(BIN, work, threads, verbose):
                      ["-prefix", os.path.join(vdir, "inside_out")], env=fin_env)
     rvout, ovout = rsa(["-dataTableFile", finite_table("outside", 7)] + vbase +
                        ["-prefix", os.path.join(vdir, "outside_out")], env=fin_env)
+    cleantab = finite_table("clean", None)
+    rvclean, ovclean = rsa(["-dataTableFile", cleantab] + vbase +
+                           ["-prefix", os.path.join(vdir, "clean_out")], env=fin_env)
+
+    def finite_effect(tag):
+        _, rows = read_table(os.path.join(vdir, tag + "_out.rsa.1D"), "behav_nn")
+        return rows[0]["behav_nn_r"]
+
     check("S7 non-finite analyzed data fail with owner/brick/voxel context",
           rvin != 0 and "non-finite neural data" in ovin and "s00" in ovin and
           "brick 0" in ovin and "voxel/node 0" in ovin, ovin.strip()[-240:])
     check("S7 non-finite data outside the requested analysis domain are ignored",
-          rvout == 0 and os.path.exists(os.path.join(vdir, "outside_out.rsa.1D")),
-          ovout.strip()[-180:])
+          rvout == rvclean == 0 and finite_effect("outside") == finite_effect("clean"),
+          (ovout if rvout else ovclean).strip()[-180:])
 
-    ntab = finite_table("nan_column_data", 100)
+    ntab = finite_table("nan_column_data", None)
     lines = open(ntab).read().splitlines(); tok = lines[1].split(); tok[1] = "nan"
     lines[1] = " ".join(tok)
     with open(ntab, "w") as fo: fo.write("\n".join(lines) + "\n")
@@ -534,7 +548,6 @@ def run_checks(BIN, work, threads, verbose):
     nanmaskfn = native_clone("nanmask", 0)
     fracmaskfn = os.path.join(vdir, "fracmask.nii.gz")
     nib.save(nib.Nifti1Image(fracmask, np.diag([3.0, 3.0, 3.0, 1.0])), fracmaskfn)
-    cleantab = finite_table("clean", 100)
     rvm, ovm = rsa(["-dataTableFile", cleantab, "-mask", nanmaskfn, "-mode", "IS-RSA",
                     "-featuretype", "pattern", "-searchlight", "SPHERE(2)",
                     "-model", "behav_nn", "behav:nn", "-nperm", "0", "-prefix", os.path.join(vdir, "nanmask_out")],
@@ -1091,7 +1104,10 @@ def run_checks(BIN, work, threads, verbose):
           rc23 == 0 and len(r23) == 3 and np.allclose(got23, ref23, atol=2e-6),
           "rc=%d 3dRSA=%s ref=%s %s" % (rc23, got23, ref23, o23.strip()[-100:]))
 
-    rc23s, o23s = rsa([x if x != "rhoa" else "spearman" for x in f23base[:-2]] +
+    # Keep the two runs' saved matrices separate under the overwrite policy.
+    f23spearman = [x if x != "rhoa" else "spearman" for x in f23base[:-2]]
+    f23spearman[f23spearman.index("-save_rdm") + 1] = f23save + "_spearman"
+    rc23s, o23s = rsa(f23spearman +
                       ["-prefix", os.path.join(work, "f23_spearman")], env=env1)
     r23s = read_table(os.path.join(work, "f23_spearman.rsa.1D"), "NN")[1] \
         if rc23s == 0 else []
@@ -2852,37 +2868,36 @@ def run_checks(BIN, work, threads, verbose):
           rc_o != 0 and "finite" in o_o.lower(), "rc=%d out=%s" % (rc_o, o_o[-120:]))
 
     # =====================================================================
-    # AUDIT FIX 1: degenerate ROIs must not corrupt the shared max-null.
-    #   Run a joint regression (forces THD_rdm_regress) with ROI 3 constant.
-    #   The degenerate ROI must (a) not crash, (b) yield in-range monotone
-    #   p_fwe for the OTHER ROIs, and (c) be thread-reproducible -- the stale
-    #   scratch bug was order/thread dependent and broke exactly these.
-    # =====================================================================
-    make_planted(work, degenerate=True, second_behav=True)
-    outs = {}
+    # 2026.12.09: Isolate the constant ROI from subsequent contrast fixtures.
+    # Selecting only the two valid ROIs still exercises their shared max-null.
+    degdir = os.path.join(work, "degenerate_joint")
+    os.makedirs(degdir, exist_ok=True)
+    deg_atlas, deg_table = make_planted(degdir, degenerate=True, second_behav=True)
+    degargs = ["-dataTableFile", deg_table, "-mask", deg_atlas, "-mode", "IS-RSA",
+               "-model_joint", "-model", "behav_nn", "behav:nn", "-model", "behav2_nn", "behav2:nn",
+               "-metric", "spearman", "-nperm", "2000", "-seed", "3", "-no_dset"]
+    prefix = os.path.join(degdir, "all")
+    rc, out = rsa(degargs + ["-prefix", prefix], env=env1)
+    check("FIX1 constant neural RDM rejected at ROI 3",
+          rc == 1 and "undefined RDM comparison for neural data at ROI/searchlight 3" in out
+          and "constant RDM" in out and not os.path.exists(prefix + ".rsa.1D"), out.strip()[-240:])
+    deg_rows = {}
     for tag, env in (("1", env1), ("N", envN)):
-        rc, out = rsa(["-dataTableFile", table, "-mask", atlas, "-mode", "IS-RSA",
-                       "-model_joint", "-model", "behav_nn", "behav:nn", "-model", "behav2_nn", "behav2:nn",
-                       "-metric", "spearman", "-nperm", "2000", "-seed", "3",
-                       "-no_dset", "-prefix", os.path.join(work, "deg%s" % tag)],
-                      env=env)
-        outs[tag] = (rc, out)
-    rc1 = outs["1"][0]
-    check("FIX1 degenerate joint run does not crash", rc1 == 0,
-          outs["1"][1].strip()[-200:])
-    if rc1 == 0:
-        _, d1 = read_table(os.path.join(work, "deg1.rsa.1D"), "behav_nn")
-        _, dN = read_table(os.path.join(work, "degN.rsa.1D"), "behav_nn")
-        pf1 = np.array([x["behav_nn_pfwe"] for x in d1])
-        pp1 = np.array([x["behav_nn_p"] for x in d1])
-        pfN = np.array([x["behav_nn_pfwe"] for x in dN])
-        check("FIX1 degenerate: p_fwe finite in [0,1]",
+        prefix = os.path.join(degdir, "valid" + tag)
+        rc, out = rsa(degargs + ["-roi_sel", "1,2", "-prefix", prefix], env=env)
+        rows = read_table(prefix + ".rsa.1D", "behav_nn")[1] if rc == 0 else []
+        check("FIX1 joint regression runs on selected ROIs (threads %s)" % env["OMP_NUM_THREADS"],
+              [row["ROI"] for row in rows] == [1, 2], out.strip()[-240:])
+        deg_rows[tag] = rows
+    if deg_rows["1"] and deg_rows["N"]:
+        pf1 = np.array([x["behav_nn_pfwe"] for x in deg_rows["1"]])
+        pp1 = np.array([x["behav_nn_p"] for x in deg_rows["1"]])
+        pfN = np.array([x["behav_nn_pfwe"] for x in deg_rows["N"]])
+        check("FIX1 selected ROIs: p_fwe finite in [0,1]",
               np.all(np.isfinite(pf1)) and np.all((pf1 >= 0) & (pf1 <= 1)))
-        check("FIX1 degenerate: p_fwe >= p_unc (max-null not corrupted)",
-              np.all(pf1 >= pp1 - 1e-9),
-              "%d violations" % int(np.sum(pf1 < pp1 - 1e-9)))
-        check("FIX1 degenerate: p_fwe thread-reproducible (no stale scratch)",
-              np.allclose(pf1, pfN, atol=1e-12))
+        check("FIX1 selected ROIs: p_fwe >= p_unc (max-null not corrupted)",
+              np.all(pf1 >= pp1 - 1e-9))
+        check("FIX1 selected ROIs: p_fwe thread-reproducible", np.array_equal(pf1, pfN))
 
     # =====================================================================
     # 3b. Model contrasts (paired A-B).  IS-RSA: the difference must equal the
@@ -2898,6 +2913,7 @@ def run_checks(BIN, work, threads, verbose):
                 "-no_dset", "-prefix", os.path.join(work, prefix)]
         return rsa(base + args, env=env)
 
+    cr = []
     rc, out = con_run("con", ["-model_contrast", "nn-ak",
                               "-contrast_hypothesis", "alignment"])
     if rc != 0:
@@ -2994,22 +3010,26 @@ def run_checks(BIN, work, threads, verbose):
           rs1 == rsn == 0 and len(sr1) == len(srn) and
           all(a[k] == b[k] for a, b in zip(sr1, srn) for k in sk))
 
-    # sign reversal on label swap
-    con_run("conr", ["-model_contrast", "ak-nn"])
-    _, cr2 = read_table(os.path.join(work, "conr.rsa.1D"), "nn")
-    check("3b contrast sign reverses on swap",
-          abs(cr2[0]["ak-nn_diff"] + cr[0]["nn-ak_diff"]) < 1e-5)
+    # 2026.12.09: Record the failing command's diagnostic before looking for
+    # its output, so a failed contrast does not abort independent later checks.
+    def contrast_rows(tag, contrast, env=None):
+        rc, out = con_run(tag, ["-model_contrast", contrast], env=env)
+        if rc != 0:
+            check("3b contrast run " + tag, False, out.strip()[-300:])
+            return []
+        return read_table(os.path.join(work, tag + ".rsa.1D"), "nn")[1]
 
-    # thread reproducibility of the contrast columns
-    con_run("con1", ["-model_contrast", "nn-ak"], env=env1)
-    con_run("conN", ["-model_contrast", "nn-ak"], env=envN)
-    _, a1 = read_table(os.path.join(work, "con1.rsa.1D"), "nn")
-    _, aN = read_table(os.path.join(work, "conN.rsa.1D"), "nn")
+    cr2 = contrast_rows("conr", "ak-nn")
+    check("3b contrast sign reverses on swap",
+          len(cr) == len(cr2) == 3 and
+          all(abs(y["ak-nn_diff"] + x["nn-ak_diff"]) < 1e-5 for x, y in zip(cr, cr2)))
+
+    a1 = contrast_rows("con1", "nn-ak", env1)
+    aN = contrast_rows("conN", "nn-ak", envN)
     check("3b contrast diff/p/pfwe identical at 1 vs %d threads" % threads,
-          all(abs(x["nn-ak_diff"] - y["nn-ak_diff"]) < 1e-12 and
-              abs(x["nn-ak_p"]    - y["nn-ak_p"])    < 1e-12 and
-              abs(x["nn-ak_pfwe"] - y["nn-ak_pfwe"]) < 1e-12
-              for x, y in zip(a1, aN)))
+          len(a1) == len(aN) == 3 and
+          all(abs(x[k] - y[k]) < 1e-12 for x, y in zip(a1, aN)
+              for k in ("nn-ak_diff", "nn-ak_p", "nn-ak_pfwe")))
 
     # identical models -> exactly zero difference, p == 1
     rc, out = rsa(["-dataTableFile", table, "-mask", atlas, "-mode", "IS-RSA",
@@ -3018,9 +3038,10 @@ def run_checks(BIN, work, threads, verbose):
                    "-model_contrast", "x-y", "-metric", "spearman",
                    "-nperm", "1000", "-seed", "1", "-no_dset",
                    "-prefix", os.path.join(work, "coni")])
-    _, ci = read_table(os.path.join(work, "coni.rsa.1D"), "x")
+    ci = read_table(os.path.join(work, "coni.rsa.1D"), "x")[1] if rc == 0 else []
     check("3b identical models: diff==0 and p==1",
-          all(abs(x["x-y_diff"]) < 1e-6 and x["x-y_p"] >= 1.0 - 1e-9 for x in ci))
+          len(ci) == 3 and all(abs(x["x-y_diff"]) < 1e-6 and x["x-y_p"] >= 1.0 - 1e-9 for x in ci),
+          out.strip()[-240:])
 
     # classic RSA contrast, both group tests, over NT condition models
     vis = (np.arange(NT) // 20)[:, None]
@@ -3063,7 +3084,7 @@ def run_checks(BIN, work, threads, verbose):
     # CA. Commonality analysis (variance partitioning).  IS-RSA over two
     #     behavioral models; check the decomposition matches an independent
     #     numpy computation from the tool's own saved RDMs, the identities
-    #     (uniq+uniq+common == R2_AB; identical models -> uniq=0, common=R2),
+    #     (uniq+uniq+common == R2_AB), rejection of duplicate predictors,
     #     that it runs ALONGSIDE -model_contrast, and thread-reproducibility.
     # =====================================================================
     def zt(v):
@@ -3358,35 +3379,30 @@ def run_checks(BIN, work, threads, verbose):
         except Exception as e:
             check("CA decomposition matches numpy (ROI 1)", False, repr(e))
 
-    # identical models (same model under two labels) -> unique == 0, common == R2
+    # 2026.12.09: Duplicate predictors make unique contributions unidentifiable.
     rc, out = rsa(["-dataTableFile", table, "-mask", atlas, "-mode", "IS-RSA",
                    "-model", "p", "behav:nn",
                    "-model", "q", "behav:nn",
                    "-model_commonality", "p,q", "-metric", "spearman",
                    "-nperm", "200", "-seed", "1", "-no_dset",
                    "-prefix", os.path.join(work, "cai")])
-    _, ii2 = read_table(os.path.join(work, "cai.rsa.1D"), "p")
-    r1 = ii2[0]
-    check("CA identical models: unique ~ 0",
-          abs(r1["uniq_p"]) < 1e-4 and abs(r1["uniq_q"]) < 1e-4,
-          "uniq_p=%.6f uniq_q=%.6f" % (r1["uniq_p"], r1["uniq_q"]))
-    check("CA identical models: common == R2 of the model",
-          abs(r1["common_p_q"] - r1["p_r"] ** 2) < 1e-4,
-          "common=%.6f R2=%.6f" % (r1["common_p_q"], r1["p_r"] ** 2))
-    check("A1 identical models: partial R2 ~ 0",
-          abs(r1["partialR2_p"]) < 1e-4 and abs(r1["partialR2_q"]) < 1e-4,
-          "partialR2_p=%.6f partialR2_q=%.6f" %
-          (r1["partialR2_p"], r1["partialR2_q"]))
+    check("CA identical models rejected before publishing a decomposition",
+          rc == 1 and "commonality model: p" in out and "commonality model: q" in out and
+          "observed commonality failed at ROI/searchlight" in out and "numerically dependent" in out and
+          not os.path.exists(os.path.join(work, "cai.rsa.1D")), out.strip()[-350:])
 
-    # thread reproducibility
-    ca_run("ca1", ["-model_commonality", "nn,ak", "-bootstrap", "101",
-                         "-boot_ci", "90"], env=env1)
-    ca_run("caN", ["-model_commonality", "nn,ak", "-bootstrap", "101",
-                         "-boot_ci", "90"], env=envN)
-    _, t1 = read_table(os.path.join(work, "ca1.rsa.1D"), "nn")
-    _, tN = read_table(os.path.join(work, "caN.rsa.1D"), "nn")
+    # 2026.12.09: Compare commonality tables only after both fits succeed.
+    ca_rows = []
+    for tag, env in (("ca1", env1), ("caN", envN)):
+        rc, out = ca_run(tag, ["-model_commonality", "nn,ak", "-bootstrap", "101",
+                               "-boot_ci", "90"], env=env)
+        rows = read_table(os.path.join(work, tag + ".rsa.1D"), "nn")[1] if rc == 0 else []
+        if rc != 0:
+            check("CA commonality run " + tag, False, out.strip()[-300:])
+        ca_rows.append(rows)
+    t1, tN = ca_rows
     check("CA commonality thread-reproducible (1 vs %d)" % threads,
-          all(abs(x[k] - y[k]) < 1e-12
+          len(t1) == len(tN) == 3 and all(abs(x[k] - y[k]) < 1e-12
               for x, y in zip(t1, tN)
               for k in ("uniq_nn", "common_nn_ak", "partialR2_nn",
                         "uniq_nn_p", "common_nn_ak_p", "partialR2_nn_p",
@@ -4700,49 +4716,64 @@ def run_checks(BIN, work, threads, verbose):
 
     # Joint model: each condition draw refits the standardized/ranked compact
     # dyadic regression within every subject, then averages beta over subjects.
-    jargs = ["-runwiseTable", os.path.join(cnd, "rw.txt"), "-mask",
-             os.path.join(cnd, "mask.nii.gz"), "-mode", "RSA",
-             "-model_mat", "true", os.path.join(cnd, "block.1D"),
-             "-model_mat", "alt", altfn, "-model_joint",
+    # 2026.12.09: The original block models lose rank on draw 4. Preserve
+    # that failure and use identifiable models for the positive CI references.
+    jbase = ["-runwiseTable", os.path.join(cnd, "rw.txt"), "-mask",
+             os.path.join(cnd, "mask.nii.gz"), "-mode", "RSA", "-model_joint",
              "-metric", "spearman", "-nperm", "100", "-seed", "1",
-             "-cond_bootstrap", "401", "-boot_ci", "90", "-no_dset",
-             "-prefix", os.path.join(cnd, "cboot_joint")]
+             "-cond_bootstrap", "401", "-boot_ci", "90", "-no_dset"]
+    bad_prefix = os.path.join(cnd, "cboot_rank_deficient")
+    rc, out = rsa(jbase + ["-model_mat", "true", os.path.join(cnd, "block.1D"),
+                           "-model_mat", "alt", altfn, "-prefix", bad_prefix])
+    check("F2 rank-deficient condition-bootstrap draw rejected",
+          rc == 1 and "undefined condition-bootstrap regression at ROI/searchlight 1, subject 1, draw 4" in out
+          and not os.path.exists(bad_prefix + ".rsa.1D"), out.strip()[-300:])
+
+    # 2026.12.09: For any three distinct conditions a<b<c, the lower endpoint ties ab
+    # with ac, and the upper endpoint ties ac with bc. Ranking repeated dyads
+    # preserves these distinct ties, so every eligible draw has two predictors.
+    conditions = np.arange(1, NCc + 1)
+    lower = np.minimum.outer(conditions, conditions)
+    upper = np.maximum.outer(conditions, conditions)
+    jargs = list(jbase)
+    for label, matrix in (("true", lower), ("alt", upper)):
+        np.fill_diagonal(matrix, 0)
+        model_path = os.path.join(cnd, "joint_" + label + ".1D")
+        np.savetxt(model_path, matrix, fmt="%d")
+        jargs += ["-model_mat", label, model_path]
+    jargs += ["-prefix", os.path.join(cnd, "cboot_joint")]
     rcj, oj = rsa(jargs)
     if rcj == 0:
         _, jro = read_table(os.path.join(cnd, "cboot_joint.rsa.1D"), "true")
-        jd = []
-        jbval = np.full((NSc, 401), np.nan)
-        for iboot, ix in enumerate(bootstrap_indices(NCc, 401, 1)):
-            if len(set(map(int, ix))) < 3:
-                continue
-            bs = []
-            for D in Ds:
-                y, xa, xb = [], [], []
-                for aa in range(NCc):
-                    for bb in range(aa + 1, NCc):
-                        ia, ib = int(ix[aa]), int(ix[bb])
-                        if ia != ib:
-                            y.append(D[ia, ib]); xa.append(Mblk[ia, ib]); xb.append(Malt[ia, ib])
-                def rz(v):
-                    v = rankdata(np.asarray(v, float)); v -= v.mean()
-                    sd = np.sqrt(np.mean(v * v))
-                    return v / sd if sd > 0 else np.zeros_like(v)
-                X = np.column_stack((rz(xa), rz(xb)))
-                bs.append(np.linalg.pinv(X) @ rz(y))
-            jbval[:, iboot] = np.asarray(bs)[:, 0]
-            jd.append(np.mean(bs, axis=0))
-        jref = np.vstack(jd)
-        jlo = percentile_linear(jref[:, 0], (0.05,))[0]
-        jhi = percentile_linear(jref[:, 0], (0.95,))[0]
-        jgot = np.array([jro[0]["true_cbootLo"], jro[0]["true_cbootHi"]])
-        check("F2 joint condition-bootstrap refits compact regression per draw",
-              np.allclose(jgot, [jlo, jhi], atol=5e-4),
-              "3dRSA=%s numpy=%s" % (jgot, [jlo, jhi]))
+        def joint_betas(ix):
+            """2026.12.09: Fit both ranked dyad predictors for each subject."""
+            left, right = np.triu_indices(len(ix), 1)
+            a, b = ix[left], ix[right]
+            distinct = a != b
+            dyads = (a[distinct], b[distinct])
+            X = np.column_stack((zt(lower[dyads]), zt(upper[dyads])))
+            Y = np.column_stack([zt(D[dyads]) for D in Ds])
+            beta, _, rank, _ = np.linalg.lstsq(X, Y, rcond=None)
+            assert rank == 2, "joint fixture lost rank for conditions %s" % ix
+            return beta
 
-        jvals = []
-        for D in Ds:
-            X = np.column_stack((rz(tri(Mblk)), rz(tri(Malt))))
-            jvals.append((np.linalg.pinv(X) @ rz(tri(D)))[0])
+        jbval = np.full((NSc, 401), np.nan)
+        group_betas = []
+        for iboot, ix in enumerate(bootstrap_indices(NCc, 401, 1)):
+            if len(np.unique(ix)) < 3:
+                continue
+            draw_betas = joint_betas(ix)
+            jbval[:, iboot] = draw_betas[0]
+            group_betas.append(draw_betas.mean(axis=1))
+        jref = np.asarray([percentile_linear(col, (0.05, 0.95))
+                           for col in np.asarray(group_betas).T])
+        jgot = np.asarray([[jro[0][label + "_cbootLo"], jro[0][label + "_cbootHi"]]
+                           for label in ("true", "alt")])
+        check("F2 joint condition-bootstrap refits compact regression per draw",
+              np.allclose(jgot, jref, atol=5e-4),
+              "3dRSA=%s numpy=%s" % (jgot, jref))
+
+        jvals = joint_betas(np.arange(NCc))[0]
         djargs = list(jargs)
         djargs[djargs.index(os.path.join(cnd, "cboot_joint"))] = os.path.join(cnd, "dual_joint")
         djargs += ["-bootstrap", "401"]
@@ -6073,13 +6104,18 @@ def run_precision_checks(binary, work, threads):
     os.makedirs(folder, exist_ok=True)
     rng = np.random.default_rng(725)
     ns, nr, nc, nv = 6, 3, 15, 63
-    amps = np.array([[rng.permutation(np.arange(-7, 8)) for _ in range(nr)]
+    # 2026.12.09: Keep every single-voxel condition nonzero after centering.
+    # Each spatial Pearson correlation is then exactly the product of two signs.
+    levels = np.arange(-7, 8, dtype=np.float32)
+    levels[7] = 0.5
+    amps = np.array([[rng.permutation(levels) for _ in range(nr)]
                      for _ in range(ns)], dtype=np.float32) * np.float32(.137)
     upper = np.triu_indices(nc, 1)
     model = (np.arange(nc)[:, None]//5 == np.arange(nc)[None, :]//5).astype(float)
     np.savetxt(os.path.join(folder, 'model.1D'), model)
     mr = rankdata(model[upper])-53
-    signs = np.sign(amps)
+    signs = np.sign(amps - amps.mean(axis=2, keepdims=True, dtype=np.float64))
+    assert np.all(signs != 0)
     tri = signs[:, :, upper[0]]*signs[:, :, upper[1]]
     subject_r = (12*((rankdata(tri, axis=2)-53) @ mr)/(105*(105**2-1))).astype(np.float32)
     z = np.arctanh(subject_r).astype(np.float64)
@@ -6116,16 +6152,20 @@ def run_precision_checks(binary, work, threads):
                    '-nperm','64','-seed','725','-prefix',prefix]
             p = subprocess.run(cmd,cwd=folder,env=dict(os.environ,OMP_NUM_THREADS=str(nt),
                                AFNI_VERSION_CHECK='NO'),stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+            # 2026.12.09: Keep other orders, thread counts, and the subsequent
+            # temporal precision test reachable if this invocation fails.
+            name = 'sparse Pearson exact effects/p/BH/FWE order=%d threads=%d' % (reverse, nt)
             if p.returncode:
-                raise RuntimeError('sparse precision CLI failed: '+p.stdout)
+                check(name, False, p.stdout.strip()[-300:])
+                continue
             _,rows = read_table(os.path.join(folder,prefix+'.rsa.1D'),'same')
             got = np.array([[row['same_'+c] for c in ['r','p','q','pfwe']] for row in rows])
             want = np.column_stack([effect,pv,qv,pfwe])
-            check('sparse Pearson exact effects/p/BH/FWE order=%d threads=%d' % (reverse,nt),
-                  np.allclose(got,want,atol=1e-6,rtol=0),repr(got-want))
+            check(name, got.shape == want.shape and np.allclose(got, want, atol=1e-6, rtol=0),
+                  'got=%s expected=%s' % (got, want))
             arrays.append(got)
     check('sparse Pearson feature-order and thread invariance',
-          all(np.array_equal(x,arrays[0]) for x in arrays[1:]))
+          len(arrays) == 4 and all(np.array_equal(x, arrays[0]) for x in arrays[1:]))
 
 
 def run_temporal_precision_checks(binary, work, threads):

@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 work = sys.argv[1] if len(sys.argv) > 1 else '/tmp/rsa_audit'
 ok = True
-for mod in ['test1_first_order', 'test2_crossnobis', 'test3_group', 'test4_inference', 'test5_group_crossnobis']:
+for mod in ['test1_first_order', 'test2_crossnobis', 'test3_group', 'test4_inference', 'test5_group_crossnobis', 'test6_precision_edges', 'test7_measurement_grid']:
     print('=' * 78); print(mod); print('=' * 78)
     m = importlib.import_module(mod)
     ok &= bool(m.main(os.path.join(work, mod)))

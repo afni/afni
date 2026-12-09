@@ -1,4 +1,5 @@
 #include "thd_mvpa.h"
+#include "thd_regression_internal.h"
 
 #include <float.h>
 #include <math.h>
@@ -249,6 +250,50 @@ done:
    THD_mvpa_workspace_free(w);THD_mvpa_ridge_workspace_free(rw);THD_nested_foldplan_free(nested);return fail;
 }
 
+/* Power-of-two unit changes preserve the exact float inputs, letting us test
+   preprocessing rather than input quantization. Scale data and covariates
+   independently; retain a genuine residual, an explained feature and zeros. */
+static int small_unit_preprocessing_test(void)
+{
+   int tr[]={0,1,2,3,4,5},te[]={6,7},sf[]={-1,-1,-1,-1,-1,-1,0,0};
+   int classes[]={0,0,0,1,1,1,0,1},exponents[]={0,-50,-80,50};
+   float z[]={-1,0,1,-1,0,1,2,-2},x[24],xs[24],zs[8],y[8],plain[18],pred[8],reference[8];
+   THD_foldplan plan;THD_mvpa_workspace *cw=NULL;THD_mvpa_ridge_workspace *rw=NULL;
+   THD_mvpa_frozen_ridge *frozen=NULL;int a,b,i,j,fail=0;char err[512];
+   fixed_plan(&plan,8,tr,6,te,2,sf);
+   for(i=0;i<8;i++){
+      y[i]=classes[i]?1:-1;
+      x[3*i]=3+2*z[i]+y[i];x[3*i+1]=5+4*z[i];x[3*i+2]=0;
+   }
+   cw=THD_mvpa_workspace_alloc(&plan,3,2,THD_PREP_FEATURE_ZSCORE,NULL,err,sizeof(err));CHECK(cw,err);
+   rw=THD_mvpa_ridge_workspace_alloc(&plan,3,1,THD_PREP_FEATURE_ZSCORE,err,sizeof(err));CHECK(rw,err);
+   for(a=0;a<4;a++)for(b=0;b<4;b++){
+      for(i=0;i<24;i++)xs[i]=ldexpf(x[i],exponents[a]);
+      for(i=0;i<8;i++)zs[i]=ldexpf(z[i],exponents[b]);
+      CHECK(THD_preprocess_set_nuisance(cw->prep,NULL,0,0,err,sizeof(err)),err);
+      CHECK(THD_mvpa_run_classification_cv(&plan,0,xs,3,classes,NULL,cw,err,sizeof(err)),err);
+      if(a==0 && b==0)memcpy(plain,cw->train_x,sizeof(plain));
+      CHECK(!memcmp(plain,cw->train_x,sizeof(plain)),"feature zscoring is invariant to small/large units without nuisance");
+      CHECK(THD_mvpa_check_nuisance(&plan,NULL,zs,1,err,sizeof(err)),err);
+      CHECK(THD_preprocess_set_nuisance(cw->prep,zs,8,1,err,sizeof(err)),err);
+      CHECK(THD_mvpa_run_classification_cv(&plan,0,xs,3,classes,NULL,cw,err,sizeof(err)),err);
+      CHECK(cw->prediction[6]==0 && cw->prediction[7]==1,"small-unit residual retains held-out classification signal");
+      for(i=0;i<6;i++)for(j=0;j<3;j++)
+         CHECK(CLOSE(cw->train_x[3*i+j],j==0?y[i]:0),"relative cleanup preserves signal and removes explained/zero features");
+      CHECK(cw->prep->nconstant==2,"explained and zero features remain constant at every unit scale");
+      CHECK(THD_preprocess_set_nuisance(rw->prep,zs,8,1,err,sizeof(err)),err);
+      CHECK(THD_mvpa_run_ridge_cv(rw,xs,3,y,1,NULL,1,err,sizeof(err)),err);
+      if(a==0 && b==0)memcpy(reference,rw->prediction,sizeof(reference));
+      for(i=6;i<8;i++)CHECK(reference[i]==rw->prediction[i],"ridge predictions are invariant to data/covariate units");
+      frozen=THD_mvpa_ridge_freeze(rw,err,sizeof(err));CHECK(frozen,err);
+      CHECK(THD_mvpa_frozen_predict(frozen,xs,8,3,zs,1,pred,err,sizeof(err)),err);
+      for(i=6;i<8;i++)CHECK(pred[i]==rw->prediction[i],"saved-model nuisance cleanup matches live small-unit predictions");
+      THD_mvpa_frozen_free(frozen);frozen=NULL;
+   }
+done:
+   THD_mvpa_frozen_free(frozen);THD_mvpa_workspace_free(cw);THD_mvpa_ridge_workspace_free(rw);return fail;
+}
+
 static int nuisance_test(void)
 {
    THD_foldplan plan;THD_mvpa_workspace *w=NULL;THD_nested_foldplan *nested=NULL;
@@ -293,6 +338,74 @@ static int nuisance_test(void)
    CHECK(!THD_preprocess_apply(w->prep,x,10,2,te,2,NULL,saved,err,sizeof(err)),"configuration change invalidates previous fit");
 done:
    THD_nested_foldplan_free(nested);THD_mvpa_workspace_free(w);return fail;
+}
+
+/* Correlated, conflicting patterns formerly exhausted dual sweeps. In these
+   null-like fixtures all margins remain inside the hinge, so an independent
+   dense linear solve is the exact optimum. Also exercise four one-vs-rest
+   classes and reuse a workspace sized for a much wider initial feature set. */
+static int svm_primal_test(void)
+{
+   enum { N=200, P=33, D=P+1 };
+   float x[N*P],base[P];double a[D*D],b[D],decision[N*4],saved[N*4];
+   double costs[]={.001,1,100};int labels[N],pred[N],i,j,k,c,nc,ci,fail=0;
+   unsigned int state=17;char err[512];THD_svm_model *m=NULL;
+   for(i=0;i<N;i++){
+      if(i%4==0){
+         double common;state=1664525u*state+1013904223u;
+         common=(state>>8)/16777216.0-.5;
+         for(j=0;j<P;j++){
+            state=1664525u*state+1013904223u;
+            base[j]=(float)(common+(state>>8)/16777216.0-.5);
+         }
+      }
+      for(j=0;j<P;j++){
+         state=1664525u*state+1013904223u;
+         x[i*P+j]=base[j]+.1f*(float)((state>>8)/16777216.0-.5);
+      }
+   }
+   for(nc=2;nc<=4;nc+=2){
+      for(i=0;i<N;i++)labels[i]=i%nc;
+      m=THD_svm_alloc(N,N+10,nc,err,sizeof(err));CHECK(m,err);
+      for(ci=0;ci<3;ci++){
+         double cost=costs[ci];
+         CHECK(THD_svm_fit(m,x,labels,N,P,cost,1e-8,10000,err,sizeof(err)),err);
+         CHECK(THD_svm_predict(m,x,N,P,pred,decision,err,sizeof(err)),err);
+         for(c=0;c<nc;c++){
+            memset(a,0,sizeof(a));memset(b,0,sizeof(b));
+            for(j=0;j<D;j++)a[j*D+j]=1;
+            for(i=0;i<N;i++)for(j=0;j<D;j++){
+               double z=j==P?1:x[i*P+j];
+               b[j]+=2*cost*z*(labels[i]==c?1:-1);
+               for(k=0;k<=j;k++)a[j*D+k]+=2*cost*z*(k==P?1:x[i*P+k]);
+            }
+            CHECK(THD_regression_spd_solve(a,b,D,1),"SVM reference system is SPD");
+            for(i=0;i<N;i++){
+               double value=b[P];for(j=0;j<P;j++)value+=x[i*P+j]*b[j];
+               CHECK((labels[i]==c?1:-1)*value<1,"reference has no inactive hinge rows");
+               CHECK(fabs(decision[i*nc+c]-value)<5e-7,"tall SVM matches exact dense quadratic optimum");
+            }
+         }
+      }
+      memcpy(saved,decision,sizeof(double)*(size_t)N*nc);
+      CHECK(THD_svm_fit(m,x,labels,N,P,100,1e-8,10000,err,sizeof(err)),err);
+      CHECK(THD_svm_predict(m,x,N,P,pred,decision,err,sizeof(err)),err);
+      CHECK(!memcmp(saved,decision,sizeof(double)*(size_t)N*nc),"primal SVM cold refits are deterministic");
+      CHECK(!THD_svm_fit(m,x,labels,N,P,1,1e-12,1,err,sizeof(err)) && strstr(err,"did not converge"),
+            "one Newton update cannot certify the correlated fixture");
+      CHECK(!THD_svm_predict(m,x,N,P,pred,decision,err,sizeof(err)),"failed primal SVM invalidates predictions");
+      THD_svm_free(m);m=NULL;
+   }
+   /* At C=1 only the +/-1 rows support the optimum; +/-2 rows leave the
+      active set. With ten copies per location, w=40/41 and b=0. */
+   for(i=0;i<40;i++){x[i]=(float)(i%4<2?i%4-2:i%4-1);labels[i]=i%4<2?0:1;}
+   m=THD_svm_alloc(40,1,2,err,sizeof(err));CHECK(m,err);
+   CHECK(THD_svm_fit(m,x,labels,40,1,1,1e-10,1000,err,sizeof(err)),err);
+   CHECK(THD_svm_predict(m,x,40,1,pred,decision,err,sizeof(err)),err);
+   for(i=0;i<40;i++)CHECK(fabs(decision[2*i+1]-x[i]*40.0/41)<1e-9,
+                         "Newton SVM crosses hinges to the analytic active-set optimum");
+done:
+   THD_svm_free(m);return fail;
 }
 
 static int svm_test(void)
@@ -493,6 +606,35 @@ static int nested_ridge_test(void)
 done:
    THD_mvpa_ridge_workspace_free(w);THD_nested_foldplan_free(nested);
    THD_nested_foldplan_free(balanced);return fail;
+}
+
+static int constant_prediction_null_test(void)
+{
+   int fail=0,metric;char err[512];THD_foldplan plan;
+   int tr[]={0,1,2,3},te[]={4,5},sf[]={-1,-1,-1,-1,0,0};
+   int perm[]={0,1,2,3,4,5, 0,1,2,3,5,4};signed char sign[12];PERM_set ps;
+   float x[]={0,0,0,0,0,0},y[]={-1,7,1,7,-1,7,1,7,2,7,4,7};
+   float shuffled[12],nulls[4];THD_mvpa_ridge_workspace *w=NULL;
+   fixed_plan(&plan,6,tr,4,te,2,sf);memset(&ps,0,sizeof(ps));memset(sign,1,sizeof(sign));
+   ps.nobs=6;ps.nperm=2;ps.perm=perm;ps.sign=sign;
+   w=THD_mvpa_ridge_workspace_alloc(&plan,1,2,THD_PREP_NONE,err,sizeof(err));CHECK(w,err);
+   for(metric=THD_METRIC_PEARSON;metric<=THD_METRIC_SPEARMAN;metric++){
+      CHECK(THD_mvpa_run_ridge_permutations(w,x,1,y,2,NULL,1,&ps,0,
+            metric,0,shuffled,nulls,err,sizeof(err)),err);
+      CHECK(nulls[0]==0 && nulls[2]==0 && isnan(nulls[1]) && isnan(nulls[3]),
+            "constant prediction scores zero in identity and nulls; constant truth stays undefined");
+      CHECK(isnan(w->score[0].pearson) && isnan(w->score[0].spearman),
+            "inference extension preserves descriptive undefined correlations");
+      CHECK(THD_mvpa_run_ridge_permutations(w,x,1,y,2,NULL,1,&ps,1,
+            metric,1,shuffled,nulls,err,sizeof(err)),err);
+      CHECK(nulls[0]==0 && nulls[1]==0,"pattern inference includes zero-information responses");
+   }
+   CHECK(THD_mvpa_run_ridge_permutations(w,x,1,y,2,NULL,1,&ps,0,
+         THD_METRIC_CROSS_VALIDATED_R2,0,shuffled,nulls,err,sizeof(err)),err);
+   CHECK(nulls[0]==0 && nulls[2]==0 && isnan(nulls[1]) && isnan(nulls[3]),
+         "CVR2 retains the training-mean baseline definition");
+done:
+   THD_mvpa_ridge_workspace_free(w);return fail;
 }
 
 static int ridge_permutation_test(void)
@@ -1145,6 +1287,6 @@ done:
    THD_mvpa_workspace_free(ws) ;
    THD_centroid_free(cm) ;
    THD_preprocess_free(p) ;
-   if( fail || descriptive_refit_test() || contract_test() || regression_test() || logistic_test() || response_ridge_test() || comparison_test() || pattern_test() || pca_test() || selection_test() || nuisance_test() || svm_test() || ridge_test() || nested_ridge_test() || ridge_permutation_test() || ridge_classification_test() || lda_test() ) return 1 ;
+   if( fail || descriptive_refit_test() || contract_test() || regression_test() || logistic_test() || response_ridge_test() || comparison_test() || pattern_test() || pca_test() || selection_test() || nuisance_test() || small_unit_preprocessing_test() || svm_primal_test() || svm_test() || ridge_test() || nested_ridge_test() || ridge_permutation_test() || constant_prediction_null_test() || ridge_classification_test() || lda_test() ) return 1 ;
    puts("PASS thd_mvpa preprocessing, metrics, classifiers, CV, and permutation runner") ; return 0 ;
 }
