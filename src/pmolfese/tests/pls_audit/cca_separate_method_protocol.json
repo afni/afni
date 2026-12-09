@@ -1,0 +1,16 @@
+{
+  "protocol": "c1_separate_native_loop_validation_v1",
+  "date": "2026-12-08",
+  "seed": 2026120801,
+  "reference_protocol_sha256": "709658177052f9d70ca977b297b97d8152bcef2bf01e2610548c75a563092a82",
+  "external_commit": "f08f686c3cf47742320a0707e03effca8b896ebf",
+  "external_sha256": "61902bc80dcc0e30a28301db251a721f2a4475ff0c8c8ae917aa55501a77ad60",
+  "rtol": 1e-9,
+  "atol": 1e-10,
+  "scope": "Numerical/operator validation only. No production inference implementation, Type I/FWER calibration, or permission to enable CLI inference.",
+  "fixtures": "The ten frozen reference fixtures; wider X and wider Y with unequal nuisance ranks; rank-one and rank-two Gaussian signal examples; fixed-Y basis rotation and permuted-X basis rotation of the bipartial PCA example. Run with SciPy reference bases and the actual bases from both C builds.",
+  "maps": "All permutations if dx<=5; otherwise identity plus 79 seeded random permutations. Fixed X residual side, Y fixed. All complete coefficient spaces and sequential tails retained.",
+  "native_loop_bridge": "Call unmodified permcca(X_reduced,Y_fixed,nP,Z_left,[],Qx,false,Pset). Independently residualize and reduce fixed Y in MATLAB; independently select retained PCA supports on both sides. Z_left is the supplied X nuisance, or a nonempty constant placeholder when absent. The upstream center() removes constants; its public matrix Sel=Qx yields Rz*Qx*(Qx'*Rz*Qx)^(-1/2)=Qx, since Qx is orthonormal and annihilates centered Zx. The fixed side uses Qw=I after preprocessing. Its full loop performs its own initial CCA, coefficient completion, sequential refits, counts and closure. No supplied-tail-only comparison is substituted for this full-loop call.",
+  "additional_checks": "Use upstream initial coefficients for independently reconstructed tail statistics; first-mode native permutation tests of those tails expose raw counts otherwise hidden by cummax. Compare all statistics with existing numerical tolerances, continuous-fixture raw counts and p-values exactly, and full native-loop closed p-values exactly. Demonstrate lifted group law/orthogonality and covariance preservation; fixed-Y basis rotation leaves all statistics unchanged; wrong pairing and wrong subject-row permutation produce different statistics.",
+  "boundaries": "The bridge validates the exact C1 one-sided operator via native part-CCA arguments, not simultaneous injection of two Q matrices through the single Sel parameter. Upstream default Huh-Jhun bases/implicit centering and two-sided random permutations are different streams. Native >= counting has no C1 tie tolerance; zero/tied/unit-root policies remain the existing separately tested C1 guards. Estimated sequential tails still require fresh partial-null calibration. Existing protocols, source and tolerances remain unchanged."
+}

@@ -381,6 +381,8 @@ extern PERM_result * THD_permute_freedman_lane(
 /*! Permutation test around a caller-supplied statistic.  Same data layout as
     THD_permute_freedman_lane(); sfunc sees each relabeled data vector. */
 
+/* 2026.12.8: an element with nonfinite observed or null statistics gets
+   stat/effect=NaN, p=1, z=0 and contributes to no max-null slots. */
 extern PERM_result * THD_permute_generic(
                         float **data, int nobs, int nelem, unsigned char *mask,
                         PERM_set *pset, PERM_statfunc sfunc, void *sdata,

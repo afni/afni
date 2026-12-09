@@ -179,8 +179,7 @@ def main(work):
             check(prefix + '_cv_scale', np.allclose(vals, fit_reference, atol=2e-6))
     for s in range(ns):
         write_patterns(work / f'c{s}.nii', np.zeros_like(pats[s]))
-    log = run(classic + ['-prefix', 'constant'])
-    check('degenerate_fit_warns', '0/6 training folds usable' in log)
+    check('constant_neural_rdm_rejected', failed(classic + ['-prefix', 'constant']))
 
     # Perfect identical subjects hit the documented Fisher clipping convention.
     for s in range(ns):
@@ -206,6 +205,36 @@ def main(work):
     check('masked_matrix_refused', failed(partial_args[:-1] + ['partial_second']))
     run(['-overwrite'] + partial_args)
     check('masked_matrix_overwrite_preserves_dots', '.' in (work / 'partial_saved_model_partial.1D').read_text().split())
+    # 2026.12.8: reject undefined observed data and unidentifiable coefficients,
+    # with diagnostics that distinguish these cases from incidental failures.
+    def reject_with(name, args, message):
+        proc = subprocess.run([BIN] + list(map(str, args)), cwd=work,
+                              capture_output=True, text=True,
+                              env=dict(os.environ, OMP_NUM_THREADS='2'))
+        check(name, proc.returncode != 0 and message in proc.stderr,
+              error=proc.stderr[-500:])
+
+    (work / 'table.txt').write_text('Subj Score InputFile\n' + ''.join(
+        f's{s} {scores[s]} s{s}.nii\n' for s in range(len(scores))))
+    for s, ts in enumerate(series):
+        write_timeseries(work / f's{s}.nii', np.repeat(ts[:, None], 2, axis=1))
+    for metric in ['pearson', 'spearman']:
+        reject_with('collinear_joint_'+metric, base + [
+            '-neural_metric', 'corr', '-metric', metric, '-model', 'e', 'Score:euclid',
+            '-model_joint', '-nperm', 19, '-prefix', 'bad_joint_'+metric],
+            'numerically dependent design')
+        reject_with('collinear_nuisance_'+metric, base + [
+            '-neural_metric', 'corr', '-metric', metric, '-ortvec', 'Score',
+            '-nperm', 19, '-prefix', 'bad_ort_'+metric], 'Score_diff')
+    for constant in [0., .3]:
+        write_timeseries(work / 's0.nii', np.full((series.shape[1], 2), constant, np.float32))
+        reject_with('constant_subject_'+str(constant), base + [
+            '-neural_metric', 'corr', '-nperm', 19, '-prefix', 'bad_subject_'+str(constant)],
+            'undefined feature similarity')
+    reject_with('censored_constant_subject', base + [
+        '-neural_metric', 'corr', '-zcensor', '-nperm', 19, '-prefix', 'bad_censored'],
+        'constant series')
+
     (work / 'results.json').write_text(json.dumps(results, indent=2) + '\n')
     passed = sum(r['passed'] for r in results)
     print(f'test6 precision/outputs: {passed}/{len(results)} checks pass')

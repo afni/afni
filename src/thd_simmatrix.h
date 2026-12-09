@@ -506,7 +506,9 @@ extern int THD_classic_commonality3( int nsub, int ncond, float *srdm,
     To test model j, y is fit by every OTHER column and only that reduced
     residual is relabeled (via pset) before refitting.  Fills beta[nmod],
     partial_r[nmod], pval[nmod]; pval = NULL or pset = NULL skips permutation.
-    Pass nort = 0, orts = NULL for no nuisances.  Returns 0 on success.
+    Pass nort = 0, orts = NULL for no nuisances. Returns 0 on success.
+    Numerically dependent designs (normalized smin/smax <= 1e-4) fail with
+    NaN beta/partial_r, p=1 and zero null scratch; nuisance columns are included.
     permnull != NULL receives the |permuted beta| of every model at every
     relabeling, laid out permnull[mm*pset->nperm + pk] (length nmod*nperm), for
     a pooled max-statistic FWE null; pass NULL when no FWE null is wanted. */

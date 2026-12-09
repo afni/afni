@@ -200,6 +200,13 @@ static int simmat_fill_zcensor( THD_simmat *sm, int nit, int nfeat, float *F,
          sc1[nuse]=a[kk] ; sc2[nuse]=b[kk] ; nuse++ ;
        }
        if( nuse<3 ) return 0 ;
+       /* 2026.12.8: pairwise censoring can leave a constant retained series. */
+       { int va=0,vb=0 ;
+         for( kk=1 ; kk<nuse ; kk++ ){
+           va|=(sc1[kk]!=sc1[0]) ; vb|=(sc2[kk]!=sc2[0]) ;
+         }
+         if( !va || !vb ) return 0 ;
+       }
        if( nuse<minuse ) minuse=nuse ;
        if( metric==SIM_SPEARMAN ){
          THD_rank_avg(nuse,sc1,sc1) ; THD_rank_avg(nuse,sc2,sc2) ;
@@ -1097,27 +1104,25 @@ THD_simmat * THD_simmat_read_1D( char *fname , int nexpect )
    beside a stale or incomplete matrix. */
 int THD_simmat_write_1D( char *fname , THD_simmat *sm )
 {
-   FILE *fp ; int ii,jj,n,rv,missing ;
+   FILE *fp ; int ii,jj,n,rv,missing,tsv ;
 
    if( sm == NULL ) return 0 ;
    n=sm->n ; missing=THD_simmat_has_missing(sm) ;
-   /* Retain mri_write_1D's extension-specific TSV export for other callers. */
-   if( fname!=NULL && !missing && STRING_HAS_SUFFIX_CASE(fname,".tsv") ){
-     MRI_IMAGE *im=mri_new(n,n,MRI_float) ; float *ar=MRI_FLOAT_PTR(im) ;
-     for( ii=0 ; ii<n ; ii++ ) for( jj=0 ; jj<n ; jj++ )
-       ar[(size_t)jj*n+ii]=sm->mat[(size_t)ii*n+jj] ;
-     rv=mri_write_1D(fname,im) ; mri_free(im) ; return rv ;
-   }
+   tsv=!missing && fname!=NULL && STRING_HAS_SUFFIX_CASE(fname,".tsv") ;
    if( fname==NULL || *fname=='\0' ) fname="-" ;
    fp=fopen_maybe(fname) ;
    if( fp==NULL ){ WARNING_message("can't write matrix file %s",fname) ; return 0 ; }
+   if( tsv ){
+     for( jj=0 ; jj<n ; jj++ ) fprintf(fp,"%sCol#%d",jj ? "\t" : "",jj) ;
+     fputc('\n',fp) ;
+   }
    for( ii=0 ; ii<n ; ii++ ){
      for( jj=0 ; jj<n ; jj++ ){
        float x=sm->mat[(size_t)ii*n+jj] ;
-       if( missing ){
-         if( jj>0 ) fputc(' ',fp) ;
+       if( missing || tsv ){
+         if( jj>0 ) fputc(tsv ? '\t' : ' ',fp) ;
          if( isnan(x) ) fputc('.',fp) ; else fprintf(fp,"%.9g",x) ;
-       } else fprintf(fp," %14g",x) ;
+       } else fprintf(fp," %14.9g",x) ; /* 2026.12.8: float-exact round trip. */
      }
      fputc('\n',fp) ;
    }
@@ -1253,11 +1258,12 @@ float THD_tri_corr( int m , float *a , float *b , int cmp ,
        /* tau-a = (concordant - discordant) / (m choose 2); ties count in the
           denominator but not the numerator.  O(m^2) -- fine for the small
           triangles here, but the slowest option. */
-       double nc=0.0 , nd=0.0 ; int ii , jj ; float s ;
+       double nc=0.0 , nd=0.0 ; int ii , jj ;
        for( ii=0 ; ii < m ; ii++ )
          for( jj=ii+1 ; jj < m ; jj++ ){
-           s = (a[ii]-a[jj]) * (b[ii]-b[jj]) ;
-           if( s > 0.0f ) nc += 1.0 ; else if( s < 0.0f ) nd += 1.0 ;
+           /* 2026.12.8: compare signs without underflowing a float product. */
+           if( a[ii]==a[jj] || b[ii]==b[jj] ) continue ;
+           if( (a[ii]>a[jj]) == (b[ii]>b[jj]) ) nc+=1.0 ; else nd+=1.0 ;
          }
        return (float)( (nc-nd) / (0.5*(double)m*((double)m-1.0)) ) ;
      }
@@ -1410,41 +1416,43 @@ float THD_simmat_corr_triangle( float *neural_tri, THD_simmat *model,
 
 float THD_onesamp_t( int n , float *v )
 {
-   int ii ; float bar=0.0f , sd=0.0f , d ;
-
-   for( ii=0 ; ii < n ; ii++ ) bar += v[ii] ;
-   bar /= (float)n ;
-   for( ii=0 ; ii < n ; ii++ ){ d = v[ii] - bar ; sd += d*d ; }
-   sd = sqrtf( sd / (float)(n-1) ) ;
-
-   if( sd <= 0.0f ) return (bar > 0.0f) ? BIGT : (bar < 0.0f) ? -BIGT : 0.0f ;
-   return bar / ( sd / sqrtf((float)n) ) ;
+   /* 2026.12.8: double moments preserve constants and equivalent sign draws. */
+   int ii ; double bar=0.0, ss=0.0 ;
+   if( n<2 || v==NULL ) return NAN ;
+   for( ii=0 ; ii<n ; ii++ ){
+     if( !isfinite(v[ii]) ) return NAN ;
+     bar+=v[ii] ;
+   }
+   bar/=n ;
+   for( ii=0 ; ii<n ; ii++ ){ double d=(double)v[ii]-bar ; ss+=d*d ; }
+   if( ss<=0.0 ) return bar>0.0 ? BIGT : bar<0.0 ? -BIGT : 0.0f ;
+   return (float)(bar/sqrt(ss/((double)n*(n-1)))) ;
 }
 
 float THD_p_to_z( float p , float sign_of )
 {
-   float z ;
-   if( p <= 0.0f ) p = 1.0e-8f ;
-   if( p >= 1.0f ) return 0.0f ;
-   z = (float)qginv( 0.5*(double)p ) ;
-   return (sign_of < 0.0f) ? -z : z ;
+   /* 2026.12.8: share monotone saturation and invalid-stat handling. */
+   return THD_perm_signed_z(p,sign_of,PERM_TAIL_TWO) ;
 }
 
-/*! z-score a vector in place; returns 0 if it was constant. */
-
+/*! z-score a vector in place; returns 0 for constant or nonfinite input. */
 static int rdm_zscore( int m , float *v )
 {
-   int ii ; float bar=0.0f , sd=0.0f , d ;
-
-   for( ii=0 ; ii < m ; ii++ ) bar += v[ii] ;
-   bar /= (float)m ;
-   for( ii=0 ; ii < m ; ii++ ){ d = v[ii]-bar ; sd += d*d ; }
-   sd = sqrtf( sd/(float)m ) ;
-   if( sd <= 0.0f ){
-     for( ii=0 ; ii < m ; ii++ ) v[ii] = 0.0f ;
-     return 0 ;
+   /* 2026.12.8: double centering detects constants without an offset-dependent
+      tolerance that would erase small, representable variation. */
+   int ii ; double bar=0.0, sd=0.0 ;
+   if( m<2 || v==NULL ) return 0 ;
+   for( ii=0 ; ii<m ; ii++ ){
+     if( !isfinite(v[ii]) ) return 0 ;
+     bar+=v[ii] ;
    }
-   for( ii=0 ; ii < m ; ii++ ) v[ii] = (v[ii]-bar)/sd ;
+   bar/=m ;
+   for( ii=0 ; ii<m ; ii++ ){ double d=(double)v[ii]-bar ; sd+=d*d ; }
+   sd=sqrt(sd/m) ;
+   if( sd<=0.0 ){
+     memset(v,0,sizeof(float)*(size_t)m) ; return 0 ;
+   }
+   for( ii=0 ; ii<m ; ii++ ) v[ii]=(float)(((double)v[ii]-bar)/sd) ;
    return 1 ;
 }
 
@@ -1568,6 +1576,7 @@ THD_permstat THD_mantel_corr( THD_simmat *neural , THD_simmat *model ,
      for( nge=0,pk=0 ; pk<np ; pk++ ){
        int *perm=pset->perm+(size_t)pk*n ;
        float rp=THD_simmat_corr_triangle(ws->resid,model,perm,cmp,ws) ;
+       if( pk==0 ) rp=robs ; /* 2026.12.8: exact identity in counts and FWE. */
        if( fabsf(rp)>=fabsf(robs) ) nge++ ;
        if( permnull!=NULL ) permnull[pk]=fabsf(rp) ;
      }
@@ -1599,6 +1608,7 @@ THD_permstat THD_mantel_corr( THD_simmat *neural , THD_simmat *model ,
          rp=mantel_prepared_rhoa(m,ws->sc1,ws->rprep) ;
        } else
          rp = (rv > 0.0f) ? spearman_rank_corr( m , ws->sc1 , rv , ws->rprep ) : 0.0f ;
+       if( pk==0 ) rp=robs ; /* 2026.12.8: exact identity in counts and FWE. */
        if( fabsf(rp) >= fabsf(robs) ) nge++ ;
        if( permnull != NULL ) permnull[pk] = fabsf(rp) ;
      }
@@ -1607,6 +1617,7 @@ THD_permstat THD_mantel_corr( THD_simmat *neural , THD_simmat *model ,
        int *perm = pset->perm + (size_t)pk*n ; float rp ;
        THD_simmat_to_tri_perm( model , perm , ws->yperm ) ;
        rp = THD_tri_corr( m , ws->tri , ws->yperm , cmp , ws->sc1 , ws->sc2 ) ;
+       if( pk==0 ) rp=robs ; /* 2026.12.8: exact identity in counts and FWE. */
        if( fabsf(rp) >= fabsf(robs) ) nge++ ;
        if( permnull != NULL ) permnull[pk] = fabsf(rp) ;
      }
@@ -1712,7 +1723,7 @@ THD_permstat THD_mantel_contrast( THD_simmat *neural , THD_simmat *A ,
          rap = (rv > 0.0f) ? spearman_rank_corr( m , ws->yperm , rv , ws->rprep ) : 0.0f ;
          rbp = (rv > 0.0f) ? spearman_rank_corr( m , ws->yfit  , rv , ws->rprep ) : 0.0f ;
        }
-       dp = rap - rbp ;
+       dp = (pk==0) ? dobs : rap-rbp ; /* 2026.12.8: exact identity. */
        if( fabsf(dp) >= fabsf(dobs) ) nge++ ;
        if( permnull != NULL ) permnull[pk] = fabsf(dp) ;
      }
@@ -1723,7 +1734,7 @@ THD_permstat THD_mantel_contrast( THD_simmat *neural , THD_simmat *A ,
        rap = THD_tri_corr( m , ws->tri , ws->yperm , cmp , ws->sc1 , ws->sc2 ) ;
        THD_simmat_to_tri_perm( B , perm , ws->yfit ) ;
        rbp = THD_tri_corr( m , ws->tri , ws->yfit , cmp , ws->sc1 , ws->sc2 ) ;
-       dp = rap - rbp ;
+       dp = (pk==0) ? dobs : rap-rbp ; /* 2026.12.8: exact identity. */
        if( fabsf(dp) >= fabsf(dobs) ) nge++ ;
        if( permnull != NULL ) permnull[pk] = fabsf(dp) ;
      }
@@ -1778,10 +1789,44 @@ THD_permstat THD_mantel_contrast_cached( THD_simmat *neural,
 /*  Least squares over triangles                                              */
 /*============================================================================*/
 
+/* 2026.12.8: test the complete design (including nuisance columns) before
+   inversion. With float RDMs, smin/smax <= 1e-4 makes unique coefficients
+   unreliable: input rounding alone can be amplified by at least 10,000.
+   Normalize columns so this check is independent of their physical units. */
+static int rdm_design_full_rank( int m, int nc, const float *X )
+{
+   const double min_singular_ratio=1.0e-4 ;
+   double *a, *sv, hi=0.0, lo=DBL_MAX ; int i,c,ok=1 ;
+   if( m<nc || nc<1 || (size_t)nc>SIZE_MAX/sizeof(double)/(size_t)m ) return 0 ;
+   a=(double *)malloc(sizeof(double)*(size_t)m*nc) ;
+   sv=(double *)malloc(sizeof(double)*nc) ;
+   if( !a || !sv ){ free(a) ; free(sv) ; return 0 ; }
+   for( c=0 ; c<nc ; c++ ){
+     double ss=0.0 ;
+     for( i=0 ; i<m ; i++ ){
+       double v=X[(size_t)i*nc+c] ;
+       if( !isfinite(v) ){ free(a) ; free(sv) ; return 0 ; }
+       ss+=v*v ;
+     }
+     if( ss<=0.0 ){ free(a) ; free(sv) ; return 0 ; }
+     ss=sqrt(ss) ;
+     for( i=0 ; i<m ; i++ ) a[(size_t)c*m+i]=X[(size_t)i*nc+c]/ss ;
+   }
+   svd_double(m,nc,a,sv,NULL,NULL) ;
+   for( c=0 ; c<nc ; c++ ){
+     if( !isfinite(sv[c]) ) ok=0 ;
+     if( sv[c]>hi ) hi=sv[c] ;
+     if( sv[c]<lo ) lo=sv[c] ;
+   }
+   free(a) ; free(sv) ;
+   return ok && lo>min_singular_ratio*hi ;
+}
+
 static int rdm_design_psinv( int m , int nc , float *Xin , float *Pout )
 {
    MRI_IMAGE *imX , *imP ; float *xar , *par ; int ii , jj ;
 
+   if( !rdm_design_full_rank(m,nc,Xin) ) return 0 ;
    imX = mri_new( m , nc , MRI_float ) ;
    xar = MRI_FLOAT_PTR(imX) ;
    for( ii=0 ; ii < m ; ii++ )
@@ -1801,7 +1846,7 @@ static int rdm_design_psinv( int m , int nc , float *Xin , float *Pout )
 
 static void rdm_apply_psinv( int m , int nc , float *P , float *y , float *beta )
 {
-   int ii , jj ; float sum ;
+   int ii , jj ; double sum ;
    for( ii=0 ; ii < nc ; ii++ ){
      float *prow = P + (size_t)ii*m ;
      for( sum=0.0f,jj=0 ; jj < m ; jj++ ) sum += prow[jj]*y[jj] ;
@@ -1811,7 +1856,7 @@ static void rdm_apply_psinv( int m , int nc , float *P , float *y , float *beta 
 
 static void rdm_apply_design( int m , int nc , float *X , float *beta , float *fit )
 {
-   int ii , jj ; float sum ;
+   int ii , jj ; double sum ;
    for( ii=0 ; ii < m ; ii++ ){
      float *xrow = X + (size_t)ii*nc ;
      for( sum=0.0f,jj=0 ; jj < nc ; jj++ ) sum += xrow[jj]*beta[jj] ;
@@ -1955,6 +2000,10 @@ static int rdm_regress_core( THD_simmat *neural , int nmod , THD_simmat **models
    if( permnull != NULL && np > 0 )
      memset( permnull , 0 , sizeof(float)*(size_t)nmod*np ) ;
 
+   for( mm=0 ; mm<nmod ; mm++ ){
+     beta[mm]=partial_r[mm]=NAN ;
+     if( pval ) pval[mm]=1.0f ;
+   }
    if( nmod < 1 || ncol > ws->ncol ) return 1 ;
 
    THD_simmat_to_tri( neural , y ) ;
@@ -2454,6 +2503,8 @@ static void rdm_commonality_fl( int m , int n , int which , float *y ,
      THD_simmat_to_tri_perm( ws->ework , perm , ws->sc1 ) ;
      for( ii=0 ; ii < m ; ii++ ) ws->yfit[ii]=ws->Zfit[ii]+ws->sc1[ii] ;
      rdm_commonality_one( m , ws->yfit , At , Bt , comp ) ;
+     /* 2026.12.8: fitted + residual need not reconstruct y bit for bit. */
+     if( pk==0 ){ comp[raw]=obs[raw] ; comp[partial]=obs[partial] ; }
      if( fabs(comp[raw])     >= fabs(obs[raw])     ) nge[raw]++ ;
      if( fabs(comp[partial]) >= fabs(obs[partial]) ) nge[partial]++ ;
      if( permnull != NULL ){

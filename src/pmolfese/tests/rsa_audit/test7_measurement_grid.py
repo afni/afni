@@ -118,8 +118,15 @@ def main(work):
             if step == '1e-300' and rule == 'absdiff':
                 continue  # This storage underflow is checked as an error below.
             prefix = f'case{ci}_{rule}'
+            # 2026.12.8: all-tied rho-a is defined; Spearman is not.
+            metric = 'rhoa' if len(set(ticks)) == 1 else 'spearman'
             run(base + ['-model', 'm', 'Score:'+rule, '-model_step', 'm', step,
-                        '-metric', 'spearman', '-nperm', 0, '-save_rdm', prefix, '-prefix', prefix])
+                        '-metric', metric, '-nperm', 0, '-save_rdm', prefix, '-prefix', prefix])
+            if metric == 'rhoa':
+                reject(prefix + '_undefined_spearman', base + [
+                    '-model', 'm', 'Score:'+rule, '-model_step', 'm', step,
+                    '-metric', 'spearman', '-nperm', 0, '-prefix', prefix+'_rejected'],
+                    'undefined RDM comparison')
             got = np.loadtxt(work / f'{prefix}_model_m.1D')
             check(prefix, np.allclose(got, exact_matrix(values, step, rule), rtol=6e-6, atol=1e-40))
 
