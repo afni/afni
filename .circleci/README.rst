@@ -31,6 +31,19 @@ OpenMP threads and one BLAS thread by default; tests explicitly exercising
 other thread counts retain their overrides. The interactive run_afni_tests.py
 interface is unchanged.
 
+The recurring failures in upstream jobs 36441, 36447, and 36537 are addressed
+without excluding scientific tests. The DW and ReHo snapshots predate numerical
+fixes: these tests now check independent least-squares and tie-corrected rank
+references, including every output voxel, geometry, and ReHo ROI tables. Small
+synthetic cases exercise offsets, trends, zeros, fractional ties, and mask edges.
+The nzmean test retains its image comparison but rejects new bad-float warnings;
+only the obsolete warning in the archived log is ignored. DTI eigenvectors are
+compared up to a whole-vector sign reversal, using the existing 1% relative
+tolerance on vector length instead of individual near-zero components. Scalar
+DTI outputs and headers retain their existing comparisons. The branch's installed
+1dXmatTool discovery, Python upgrade, and incremental formatting checks address
+the remaining failures from those jobs.
+
 The Python 3.12 upgrade also requires explicit asyncio tasks in the test harness.
 The alternate CMake Python installation now marks command scripts executable.
 Test-data recovery stages a complete copy before replacing a cache and preserves

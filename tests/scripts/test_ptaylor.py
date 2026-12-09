@@ -1,6 +1,10 @@
 from afni_test_utils import tools
 from pathlib import Path
+import nibabel as nib
+import numpy as np
 import pytest
+from scipy import ndimage, stats
+import subprocess
 import sys
 
 fatdir = Path("AFNI_demos/FATCAT_DEMO")
@@ -84,6 +88,57 @@ def test_1dDW_Grad_o_Mat_plus_plus_colvec(data, ptaylor_env):
 
 
 # -------------------------------------------------------------------------
+def assert_eigenvectors_equal(actual, expected, rtol):
+    """Compare (..., 3) vectors allowing one sign reversal per voxel.
+
+    Eigenvectors of a symmetric tensor describe unoriented axes: v and -v
+    are equivalent. Align whole vectors, preserving component magnitudes and
+    relative signs; taking component-wise absolute values would hide rotations.
+    Apply the relative tolerance to vector length: a component near zero must
+    not demand arbitrarily precise orientation. At rtol=0.01, unit vectors may
+    differ by at most a chord length of 0.01 (about 0.57 degrees).
+    """
+    assert actual.shape == expected.shape and actual.shape[-1] == 3
+    assert np.isfinite(actual).all() and np.isfinite(expected).all()
+    sign = np.where(np.sum(actual * expected, axis=-1, keepdims=True) < 0, -1, 1)
+    error = np.linalg.norm(actual * sign - expected, axis=-1)
+    limit = rtol * np.linalg.norm(expected, axis=-1)
+    assert np.all(
+        error <= limit
+    ), f"Maximum vector error beyond tolerance: {np.max(error - limit)}"
+
+
+class TensorOutputDiffer(tools.OutputDiffer):
+    """Retain normal header/scalar checks; align only DTI eigenvector signs."""
+
+    def assert_scans_equal(self, files_scans):
+        for fname in files_scans:
+            if not any(f"_V{index}+orig." in Path(fname).name for index in (1, 2, 3)):
+                super().assert_scans_equal([fname])
+                continue
+            image = nib.load(str(fname))
+            reference = nib.load(str(tools.get_equivalent_name(self.data, fname)))
+            self.assert_scan_headers_equal(image.header, reference.header)
+            assert_eigenvectors_equal(
+                image.get_fdata(),
+                reference.get_fdata(),
+                **self.kwargs_scans["data_kwargs"],
+            )
+
+
+def test_eigenvector_comparison():
+    """Accept sign ambiguity, but reject changed directions, scales and NaNs."""
+    expected = np.array([[0.6, 0.8, 0.0], [0.0, 0.0, 0.0]])
+    assert_eigenvectors_equal(-expected, expected, rtol=0.01)
+    for changed in (
+        expected * [1, -1, 1],
+        expected * 2,
+        np.full_like(expected, np.nan),
+    ):
+        with pytest.raises(AssertionError):
+            assert_eigenvectors_equal(changed, expected, rtol=0.01)
+
+
 @pytest.mark.veryslow
 def test_3dDWItoDT(data, ptaylor_env):
     opref = data.outdir / "3dDWItoDT"
@@ -102,7 +157,7 @@ def test_3dDWItoDT(data, ptaylor_env):
     """
     cmd = " ".join(cmd.split())
 
-    differ = tools.OutputDiffer(data, cmd, kwargs_scans={"data_kwargs": {"rtol": 0.01}})
+    differ = TensorOutputDiffer(data, cmd, kwargs_scans={"data_kwargs": {"rtol": 0.01}})
     differ.run(timeout=90)
 
 
@@ -450,6 +505,124 @@ def test_3dClusterize_new(data, ptaylor_env):
 # -------------------------------------------------------------------------
 
 
+def reho_reference(series, mask, box=None):
+    """Return voxelwise Kendall's W and centered ranks for masked time series.
+
+    Average ranks retain ties. For M neighbors, W is the squared norm of their
+    summed centered ranks divided by M times the sum of their squared norms.
+    This is the tie-corrected concordance formula, evaluated independently of
+    AFNI's sorting and explicit tie counts. Zero-padding excludes off-grid and
+    masked neighbors. A missing box selects the center plus six face neighbors.
+    """
+    ranks = stats.rankdata(series[mask], axis=-1) - (series.shape[-1] + 1) / 2
+
+    def neighborhood_sum(values):
+        if box is not None:
+            result = values
+            for axis, radius in enumerate(box):
+                result = ndimage.correlate1d(
+                    result,
+                    np.ones(2 * radius + 1),
+                    axis=axis,
+                    mode="constant",
+                    cval=0,
+                )
+            return result
+        kernel = ndimage.generate_binary_structure(3, 1)
+        return ndimage.convolve(values, kernel, mode="constant", cval=0)
+
+    rank_map = np.zeros(mask.shape, dtype=np.float64)
+    numerator = np.zeros_like(rank_map)
+    # One time point at a time bounds memory for the large DWI-space fixture.
+    for time in range(series.shape[-1]):
+        rank_map[mask] = ranks[:, time]
+        numerator += neighborhood_sum(rank_map) ** 2
+    rank_map[mask] = np.sum(ranks**2, axis=-1)
+    denominator = neighborhood_sum(mask.astype(float)) * neighborhood_sum(rank_map)
+    expected = np.divide(
+        numerator, denominator, out=np.zeros_like(numerator), where=denominator != 0
+    )
+    expected[~mask] = 0
+    return expected, ranks
+
+
+def check_reho_output(prefix, source, time_slice, mask_path=None, box=None, rois=None):
+    """Check the full ReHo map, geometry, and optional four-decimal ROI table."""
+    image = nib.load(str(source))
+    series = np.asarray(image.dataobj[..., time_slice], dtype=np.float32)
+    if mask_path is None:
+        # 3dReHo's implicit mask includes series with sum(abs(x)) > EPS_V.
+        mask = np.sum(np.abs(series), axis=-1, dtype=np.float64) > 1e-6
+    else:
+        mask = nib.load(str(mask_path)).get_fdata().reshape(series.shape[:3]) > 0
+    expected, ranks = reho_reference(series, mask, box)
+    actual = nib.load(str(prefix) + "+orig.HEAD")
+    assert actual.shape == expected.shape + (1,)
+    np.testing.assert_allclose(actual.affine, image.affine, rtol=0, atol=1e-5)
+    # The independent reference is double precision; AFNI stores W as float32.
+    np.testing.assert_allclose(actual.get_fdata()[..., 0], expected, rtol=1e-7, atol=0)
+    if rois is not None:
+        roi_data = nib.load(str(rois)).get_fdata().reshape(mask.shape + (-1,))
+        for volume in range(roi_data.shape[-1]):
+            labels = roi_data[..., volume][mask]
+            ids = np.unique(labels[labels > 0])
+            suffix = "" if roi_data.shape[-1] == 1 else f"_{volume:03d}"
+            table = np.loadtxt(str(prefix) + f"_ROI_reho{suffix}.vals", ndmin=2)
+            np.testing.assert_array_equal(table[:, 0], ids)
+            values = []
+            for label in ids:
+                selected = ranks[labels == label]
+                denominator = len(selected) * np.sum(selected**2)
+                values.append(
+                    np.sum(selected.sum(axis=0) ** 2) / denominator
+                    if denominator
+                    else 0
+                )
+            np.testing.assert_allclose(table[:, 1], values, rtol=0, atol=5e-5)
+
+
+def test_reho_reference():
+    """Check concordance, reversal, fractional ties, and constant time series."""
+    series = np.array([0.1, 0.2, 0.2, 0.4])[None, None, None, :]
+    series = np.repeat(series, 2, axis=0)
+    mask = np.ones(series.shape[:3], dtype=bool)
+    np.testing.assert_allclose(reho_reference(series, mask)[0], 1)
+    series[1] = -series[0]
+    np.testing.assert_allclose(reho_reference(series, mask)[0], 0)
+    np.testing.assert_allclose(reho_reference(np.ones_like(series), mask)[0], 0)
+
+
+@pytest.mark.parametrize("box", [None, (2, 2, 2)])
+def test_3dReHo_fractional_ties(tmp_path, box):
+    """Exercise fractional/tied ranks, constant series, edges and mask holes."""
+    rng = np.random.default_rng(42)
+    series = rng.integers(1, 5, size=(4, 4, 3, 8)).astype(np.float32) / 8
+    series[0, 0, 0] = 0.25
+    mask = np.ones(series.shape[:3], dtype=np.uint8)
+    mask[1, 1, 1] = 0
+    source, mask_path = tmp_path / "series.nii.gz", tmp_path / "mask.nii.gz"
+    nib.save(nib.Nifti1Image(series, np.eye(4)), source)
+    nib.save(nib.Nifti1Image(mask, np.eye(4)), mask_path)
+    prefix = tmp_path / "reho"
+    neighborhood = ["-nneigh", "7"] if box is None else ["-box_RAD", "2"]
+    subprocess.run(
+        [
+            "3dReHo",
+            "-inset",
+            str(source),
+            "-mask",
+            str(mask_path),
+            "-prefix",
+            str(prefix),
+            *neighborhood,
+        ],
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    check_reho_output(prefix, source, slice(None), mask_path=mask_path, box=box)
+
+
 @pytest.mark.slow
 def test_3dReHo(data, ptaylor_env):
     opref = data.outdir / "o.3dReHo"
@@ -462,8 +635,9 @@ def test_3dReHo(data, ptaylor_env):
         -prefix {opref}
     """
     cmd = " ".join(cmd.split())
-    differ = tools.OutputDiffer(data, cmd)
-    differ.run()
+    # Archived maps predate the float-rank/tie fixes (94ee52be8 and 29384a2).
+    tools.run_cmd(data, cmd)
+    check_reho_output(opref, data.mini_REST_proc_unfilt, slice(0, 46))
 
 
 def test_3dReHo_with_box(data, ptaylor_env):
@@ -481,8 +655,15 @@ def test_3dReHo_with_box(data, ptaylor_env):
             -in_rois {data.ROI_ICMAP_GM}
         """
     cmd = " ".join(cmd.split())
-    differ = tools.OutputDiffer(data, cmd)
-    differ.run()
+    tools.run_cmd(data, cmd)
+    check_reho_output(
+        opref,
+        data.REST_in_DWI,
+        slice(5, 51),
+        mask_path=data.mask_DWI,
+        box=(2, 2, 3),
+        rois=data.ROI_ICMAP_GM,
+    )
 
 
 # -------------------------------------------------------------------------
