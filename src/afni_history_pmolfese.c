@@ -55,6 +55,28 @@
 
 afni_history_struct pmolfese_history[] = {
 
+/* PR #1067 */
+{ 9, DEC , 2026 , PJM , "3dRSA" , MAJOR , TYPE_BUG_FIX,
+   "Fix numerical instability, tied contrasts and permutation inference.",
+   "Use double accumulation for affected similarities and model fits;\n"
+   "check design rank and nonnegative ridge convergence. Preserve identity\n"
+   "draws and tied rank contrasts in permutation counts. Diagnose undefined\n"
+   "observed statistics and propagate failed fits and resampling draws.\n"
+   "Correct p-to-z conversion and retain float precision in exported RDMs.\n"
+   "Add -model_step for explicitly declared decimal measurement grids."
+} ,
+
+{ 9, DEC , 2026 , PJM , "3dMVPA" , MAJOR , TYPE_BUG_FIX,
+   "Fix solver stability, permutation inference and undefined metric maps.",
+   "Improve SVM/SVR, elastic-net, logistic and ill-conditioned ridge fits\n"
+   "with scale-aware convergence checks and preprocessing. Use permutation\n"
+   "slot zero for observed classification scores; keep null denominators\n"
+   "fixed and exclude undefined inference from spatial correction families.\n"
+   "Use synchronized min-p FWE for encoding MAE/RMSE across response units.\n"
+   "Append per-metric and global validity maps for continuous outputs;\n"
+   "use neutral probability backgrounds and AFNI-calibrated Z maps."
+} ,
+
 /* PR #1048 */
 { 20, NOV , 2026 , PJM , "3dInSync" , MINOR , TYPE_NEW_OPT,
    "Add '-window_taper' for boxcar or Hann temporal weights.",
