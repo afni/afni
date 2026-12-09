@@ -312,9 +312,10 @@ typedef struct {
 } THD_rdm_ws ;
 
 /*! Immutable model-side cache for repeated fixed-model Mantel tests.  It holds
-    every model triangle under every relabeling in pset, centered for Pearson
-    or ranked-and-centered for Spearman/rho-a, so searchlight workers only
-    prepare the changing neural triangle and take dot products.  The cache does
+    every model triangle under every relabeling in pset.
+    2026.12.09: Pearson retains the
+    original float entries for the observed double-precision correlation
+    kernel. Spearman and rho-a cache centered ranks. The cache does
     not own models or pset, is safe to share read-only across threads, and is
     available only for CMP_PEARSON/CMP_SPEARMAN/CMP_RHOA; unsupported metrics
     return NULL so callers can retain the ordinary exact path. */

@@ -1482,18 +1482,8 @@ struct THD_mantel_cache {
    int n , m , nmodel , nperm , cmp ;
    PERM_set *pset ;               /* borrowed; cache does not own it          */
    float *prep ;                 /* [model][permutation][triangle entry] */
-   float *ss ;                   /* centered/rank sum of squares          */
+   float *ss ;                   /* rank sums of squares, unused for Pearson */
 } ;
-
-/*! Center a vector in float precision and return its sum of squares. */
-static float mantel_pearson_prepare( int m , float *v )
-{
-   float bar=0.0f , ss=0.0f ; int ii ;
-   for( ii=0 ; ii < m ; ii++ ) bar += v[ii] ;
-   bar /= m ;
-   for( ii=0 ; ii < m ; ii++ ){ v[ii] -= bar ; ss += v[ii]*v[ii] ; }
-   return ss ;
-}
 
 static float mantel_prepared_corr( int m , float *a , float ass,
                                    float *b , float bss )
@@ -1530,12 +1520,14 @@ THD_mantel_cache * THD_mantel_cache_build( int nmodel, THD_simmat **models,
          THD_simmat_has_missing(models[mm]) ) return NULL ;
 
    mc=(THD_mantel_cache *)calloc(1,sizeof(THD_mantel_cache)) ;
+   if( mc==NULL ) return NULL ;
    mc->n=n ; mc->m=m ; mc->nmodel=nmodel ; mc->nperm=np ; mc->cmp=cmp ;
    mc->pset=pset ;
    ntot=(size_t)nmodel*np*m ;
    mc->prep=(float *)malloc(sizeof(float)*ntot) ;
-   mc->ss=(float *)malloc(sizeof(float)*(size_t)nmodel*np) ;
-   if( mc->prep == NULL || mc->ss == NULL ){
+   /* 2026.12.09: Only rank-based kernels need cached rank sums of squares. */
+   if( cmp!=CMP_PEARSON ) mc->ss=(float *)malloc(sizeof(float)*(size_t)nmodel*np) ;
+   if( mc->prep == NULL || (cmp!=CMP_PEARSON && mc->ss == NULL) ){
      THD_mantel_cache_free(mc) ; return NULL ;
    }
 
@@ -1544,9 +1536,7 @@ THD_mantel_cache * THD_mantel_cache_build( int nmodel, THD_simmat **models,
        float *v=mc->prep+((size_t)mm*np+pk)*m ;
        int *perm=pset->perm+(size_t)pk*n ;
        THD_simmat_to_tri_perm(models[mm],perm,v) ;
-       mc->ss[(size_t)mm*np+pk] = (cmp==CMP_SPEARMAN || cmp==CMP_RHOA)
-                                    ? spearman_rank_prepare(m,v)
-                                    : mantel_pearson_prepare(m,v) ;
+       if( cmp!=CMP_PEARSON ) mc->ss[(size_t)mm*np+pk]=spearman_rank_prepare(m,v) ;
      }
    }
    return mc ;
@@ -1562,7 +1552,20 @@ size_t THD_mantel_cache_bytes( THD_mantel_cache *mc )
 {
    if( mc == NULL ) return 0 ;
    return sizeof(THD_mantel_cache)
-        + sizeof(float)*(size_t)mc->nmodel*mc->nperm*(mc->m+1) ;
+        + sizeof(float)*(size_t)mc->nmodel*mc->nperm*(mc->m+(mc->ss!=NULL)) ;
+}
+
+/* 2026.12.09: Pearson caches the original permuted float triangle. Use exactly the
+   observed double-accumulation kernel, including its final rounding, for
+   every draw. Centering into a float cache can split identical model ties.
+   The rank comparators use the precomputed centered ranks and neural ranks. */
+static float mantel_cached_corr( const THD_mantel_cache *mc, size_t ix,
+                                 THD_rdm_ws *ws, float rank_ss )
+{
+   float *model=mc->prep+ix*mc->m ;
+   if( mc->cmp==CMP_PEARSON ) return simmat_pearson_corr(mc->m,ws->tri,model) ;
+   if( mc->cmp==CMP_RHOA ) return mantel_prepared_rhoa(mc->m,model,ws->rprep) ;
+   return mantel_prepared_corr(mc->m,model,mc->ss[ix],ws->rprep,rank_ss) ;
 }
 
 /*============================================================================*/
@@ -1659,17 +1662,15 @@ THD_permstat THD_mantel_corr_cached( THD_simmat *neural, THD_simmat *model,
    robs=THD_tri_corr(m,ws->tri,ws->yfit,mc->cmp,ws->sc1,ws->sc2) ;
    ps.stat=robs ;
 
-   memcpy(ws->rprep,ws->tri,sizeof(float)*m) ;
-   nss=(mc->cmp==CMP_SPEARMAN || mc->cmp==CMP_RHOA)
-          ? spearman_rank_prepare(m,ws->rprep)
-          : mantel_pearson_prepare(m,ws->rprep) ;
+   nss=0.0f ;
+   if( mc->cmp!=CMP_PEARSON ){
+     memcpy(ws->rprep,ws->tri,sizeof(float)*m) ;
+     nss=spearman_rank_prepare(m,ws->rprep) ;
+   }
    for( nge=0,pk=0 ; pk < mc->nperm ; pk++ ){
      size_t ix=(size_t)imod*mc->nperm+pk ;
-     float rp=(mc->cmp==CMP_RHOA)
-       ? mantel_prepared_rhoa(m,mc->prep+ix*m,ws->rprep)
-       : mantel_prepared_corr(m,mc->prep+ix*m,mc->ss[ix],ws->rprep,nss) ;
-     /* Slot zero is the identity. Cached centering must not round its value
-        below the separately computed observed statistic and lose that draw. */
+     float rp=mantel_cached_corr(mc,ix,ws,nss) ;
+     /* Slot zero contributes the observed magnitude to both local and FWE counts. */
      if( pk==0 ) rp=robs ;
      if( fabsf(rp) >= fabsf(robs) ) nge++ ;
      if( permnull != NULL ) permnull[pk]=fabsf(rp) ;
@@ -1773,18 +1774,15 @@ THD_permstat THD_mantel_contrast_cached( THD_simmat *neural,
    dobs=THD_mantel_contrast_effect(neural,A,B,mc->cmp,ws,&rA,&rB) ;
    ps.stat=dobs ;
 
-   memcpy(ws->rprep,ws->tri,sizeof(float)*m) ;
-   nss=(mc->cmp==CMP_SPEARMAN || mc->cmp==CMP_RHOA)
-          ? spearman_rank_prepare(m,ws->rprep)
-          : mantel_pearson_prepare(m,ws->rprep) ;
+   nss=0.0f ;
+   if( mc->cmp!=CMP_PEARSON ){
+     memcpy(ws->rprep,ws->tri,sizeof(float)*m) ;
+     nss=spearman_rank_prepare(m,ws->rprep) ;
+   }
    for( nge=0,pk=0 ; pk < mc->nperm ; pk++ ){
      size_t aix=(size_t)ia*mc->nperm+pk , bix=(size_t)ib*mc->nperm+pk ;
-     float rap=(mc->cmp==CMP_RHOA)
-       ? mantel_prepared_rhoa(m,mc->prep+aix*m,ws->rprep)
-       : mantel_prepared_corr(m,mc->prep+aix*m,mc->ss[aix],ws->rprep,nss) ;
-     float rbp=(mc->cmp==CMP_RHOA)
-       ? mantel_prepared_rhoa(m,mc->prep+bix*m,ws->rprep)
-       : mantel_prepared_corr(m,mc->prep+bix*m,mc->ss[bix],ws->rprep,nss) ;
+     float rap=mantel_cached_corr(mc,aix,ws,nss) ;
+     float rbp=mantel_cached_corr(mc,bix,ws,nss) ;
      float dp=rap-rbp ;
      if( pk==0 ) dp=dobs ;  /* exact identity, as in the uncached path */
      if( fabsf(dp) >= fabsf(dobs) ) nge++ ;
@@ -1802,11 +1800,13 @@ THD_permstat THD_mantel_contrast_cached( THD_simmat *neural,
 /* 2026.12.8: test the complete design (including nuisance columns) before
    inversion. With float RDMs, smin/smax <= 1e-4 makes unique coefficients
    unreliable: input rounding alone can be amplified by at least 10,000.
-   Normalize columns so this check is independent of their physical units. */
-static int rdm_design_full_rank( int m, int nc, const float *X )
+   Normalize columns so this check is independent of their physical units.
+   2026.12.09: On success an optional basis receives the allocated column-major left
+   singular vectors. The caller owns this orthonormal basis. */
+static int rdm_design_full_rank( int m, int nc, const float *X, double **basis )
 {
    const double min_singular_ratio=1.0e-4 ;
-   double *a, *sv, hi=0.0, lo=DBL_MAX ; int i,c,ok=1 ;
+   double *a, *sv, *u=NULL, hi=0.0, lo=DBL_MAX ; int i,c,ok=1 ;
    if( m<nc || nc<1 || (size_t)nc>SIZE_MAX/sizeof(double)/(size_t)m ) return 0 ;
    a=(double *)malloc(sizeof(double)*(size_t)m*nc) ;
    sv=(double *)malloc(sizeof(double)*nc) ;
@@ -1822,21 +1822,27 @@ static int rdm_design_full_rank( int m, int nc, const float *X )
      ss=sqrt(ss) ;
      for( i=0 ; i<m ; i++ ) a[(size_t)c*m+i]=X[(size_t)i*nc+c]/ss ;
    }
-   svd_double(m,nc,a,sv,NULL,NULL) ;
+   if( basis ){
+     u=(double *)malloc(sizeof(double)*(size_t)m*nc) ;
+     if( !u ){ free(a) ; free(sv) ; return 0 ; }
+   }
+   svd_double(m,nc,a,sv,u,NULL) ;
    for( c=0 ; c<nc ; c++ ){
      if( !isfinite(sv[c]) ) ok=0 ;
      if( sv[c]>hi ) hi=sv[c] ;
      if( sv[c]<lo ) lo=sv[c] ;
    }
    free(a) ; free(sv) ;
-   return ok && lo>min_singular_ratio*hi ;
+   if( !ok || lo<=min_singular_ratio*hi ){ free(u) ; return 0 ; }
+   if( basis ) *basis=u ;
+   return 1 ;
 }
 
 static int rdm_design_psinv( int m , int nc , float *Xin , float *Pout )
 {
    MRI_IMAGE *imX , *imP ; float *xar , *par ; int ii , jj ;
 
-   if( !rdm_design_full_rank(m,nc,Xin) ) return 0 ;
+   if( !rdm_design_full_rank(m,nc,Xin,NULL) ) return 0 ;
    imX = mri_new( m , nc , MRI_float ) ;
    xar = MRI_FLOAT_PTR(imX) ;
    for( ii=0 ; ii < m ; ii++ )
@@ -2443,7 +2449,7 @@ THD_permstat THD_signrank_signflip( int n , float *v , PERM_set *pset ,
    requested, then standardize) and apply the joint-design SVD criterion once.
    Scratch has m floats. A failed preparation must not enter inference. */
 static int rdm_commonality_prepare( int m, float *a, float *b, float *c,
-                                    int do_rank, float *scratch )
+                                    int do_rank, float *scratch, double **basis )
 {
    int i,j,nc=c?3:2,ok ; float *X,*columns[3]={a,b,c} ;
    if( m<nc || (size_t)m>SIZE_MAX/(sizeof(float)*nc) ) return 0 ;
@@ -2458,7 +2464,7 @@ static int rdm_commonality_prepare( int m, float *a, float *b, float *c,
      X[(size_t)i*nc]=a[i] ; X[(size_t)i*nc+1]=b[i] ;
      if( c ) X[(size_t)i*nc+2]=c[i] ;
    }
-   ok=rdm_design_full_rank(m,nc,X) ; free(X) ; return ok ;
+   ok=rdm_design_full_rank(m,nc,X,basis) ; free(X) ; return ok ;
 }
 
 /* Decompose the variance the (already z-scored) triangles At, Bt jointly explain
@@ -2561,7 +2567,7 @@ int THD_tri_commonality( int m, float *yin, float *ain, float *bin, int cmp,
    memcpy(At,ain,sizeof(float)*m) ;
    memcpy(Bt,bin,sizeof(float)*m) ;
    if( do_rank ) rdm_rank_inplace(m,y,ws->rprep) ;
-   if( !rdm_commonality_prepare(m,At,Bt,NULL,do_rank,ws->rprep) ) return 1 ;
+   if( !rdm_commonality_prepare(m,At,Bt,NULL,do_rank,ws->rprep,NULL) ) return 1 ;
    if( !rdm_zscore(m,y) )
      for( cc=0 ; cc < THD_NCOMMON ; cc++ ) comp[cc]=0.0 ;
    else rdm_commonality_one(m,y,At,Bt,comp) ;
@@ -2607,7 +2613,7 @@ int THD_commonality( THD_simmat *neural , THD_simmat *A , THD_simmat *B ,
    /* model triangles: rank (Spearman) then z-score, fixed across the null */
    THD_simmat_to_tri( A , At ) ; THD_simmat_to_tri( B , Bt ) ;
 
-   if( !rdm_commonality_prepare(m,At,Bt,NULL,do_rank,rk) ){
+   if( !rdm_commonality_prepare(m,At,Bt,NULL,do_rank,rk,NULL) ){
      free(At);free(Bt);free(y);free(rk); return 1 ;
    }
 
@@ -2690,7 +2696,7 @@ int THD_classic_commonality( int nsub , int ncond , float *srdm ,
      free(At);free(Bt);free(y);free(rk);free(fit);free(res); return 1 ;
    }
    THD_simmat_to_tri(A,At) ; THD_simmat_to_tri(B,Bt) ;
-   if( !rdm_commonality_prepare(m,At,Bt,NULL,do_rank,rk) ){
+   if( !rdm_commonality_prepare(m,At,Bt,NULL,do_rank,rk,NULL) ){
      free(At);free(Bt);free(y);free(rk);free(fit);free(res); return 1 ;
    }
    if( pval && !cset ) for( cc=0 ; cc<THD_NCOMMON ; cc++ ) pval[cc]=-1.0f ;
@@ -2804,31 +2810,25 @@ static double rdm_r2_two_sums( double aa, double bb, double ab,
     R2 effects.  Inputs have already been ranked when requested and z-scored.
     All subset R2 and inclusion/exclusion arithmetic stays in double precision. */
 static void rdm_commonality3_one( int m, float *y, float *A, float *B, float *C,
-                                  double *comp )
+                                  const double *basis, double *comp )
 {
    double aa=0.0,bb=0.0,cc=0.0,ab=0.0,ac=0.0,bc=0.0;
-   double ga=0.0,gb=0.0,gc=0.0,tss=0.0,det,q;
+   double ga=0.0,gb=0.0,gc=0.0,tss=0.0,u0=0.0,u1=0.0,u2=0.0;
    double ra,rb,rc,rab,rac,rbc,rabc,da,db,dc ; int ii ;
    for( ii=0 ; ii<m ; ii++ ){
      double a=A[ii],b=B[ii],c=C[ii],yy=y[ii] ;
      aa+=a*a ; bb+=b*b ; cc+=c*c ; ab+=a*b ; ac+=a*c ; bc+=b*c ;
      ga+=yy*a ; gb+=yy*b ; gc+=yy*c ; tss+=yy*yy ;
+     u0+=yy*basis[ii] ; u1+=yy*basis[m+(size_t)ii] ; u2+=yy*basis[2*(size_t)m+ii] ;
    }
    ra=rdm_r2_one_sums(aa,ga,tss) ; rb=rdm_r2_one_sums(bb,gb,tss) ;
    rc=rdm_r2_one_sums(cc,gc,tss) ;
    rab=rdm_r2_two_sums(aa,bb,ab,ga,gb,tss) ;
    rac=rdm_r2_two_sums(aa,cc,ac,ga,gc,tss) ;
    rbc=rdm_r2_two_sums(bb,cc,bc,gb,gc,tss) ;
-   det=aa*(bb*cc-bc*bc)-ab*(ab*cc-ac*bc)+ac*(ab*bc-ac*bb) ;
-   if( tss<=0.0 ) rabc=0.0 ;
-   else if( det>1.0e-12*aa*bb*cc ){
-     q=ga*ga*(bb*cc-bc*bc)+gb*gb*(aa*cc-ac*ac)+gc*gc*(aa*bb-ab*ab)
-       +2.0*ga*gb*(ac*bc-ab*cc)+2.0*ga*gc*(ab*bc-ac*bb)
-       +2.0*gb*gc*(ab*ac-aa*bc) ;
-     rabc=q/(det*tss) ;
-   } else {
-     rabc=rab ; if( rac>rabc ) rabc=rac ; if( rbc>rabc ) rabc=rbc ;
-   }
+   /* 2026.12.09: Full-model explained SS is the squared norm of U' y.
+      The accepted singular basis is shared across observations and relabelings. */
+   rabc=tss>0.0 ? (u0*u0+u1*u1+u2*u2)/tss : 0.0 ;
    comp[0]=rabc-rbc ;                              /* unique A | B,C */
    comp[1]=rabc-rac ;                              /* unique B | A,C */
    comp[2]=rabc-rab ;                              /* unique C | A,B */
@@ -2867,6 +2867,7 @@ int THD_tri_commonality3( int m, float *yin, float *ain, float *bin, float *cin,
 {
    float *y=NULL,*A=NULL,*B=NULL,*C=NULL,*rk=NULL ; double co[THD_NCOMMON3] ;
    int k,do_rank=(cmp==CMP_SPEARMAN),bad=0 ;
+   double *basis=NULL ;
    if( out ) for(k=0;k<THD_NCOMMON3;k++) out[k]=NAN ;
    if( m<3 || !yin || !ain || !bin || !cin || !ws || m>ws->m || !out ||
        (cmp!=CMP_PEARSON && cmp!=CMP_SPEARMAN) ) return 1 ;
@@ -2878,14 +2879,14 @@ int THD_tri_commonality3( int m, float *yin, float *ain, float *bin, float *cin,
      memcpy(y,yin,sizeof(float)*m); memcpy(A,ain,sizeof(float)*m);
      memcpy(B,bin,sizeof(float)*m); memcpy(C,cin,sizeof(float)*m);
      if(do_rank)rdm_rank_inplace(m,y,rk);
-     bad=!rdm_commonality_prepare(m,A,B,C,do_rank,rk) ;
+     bad=!rdm_commonality_prepare(m,A,B,C,do_rank,rk,&basis) ;
    }
    if( !bad ){
      if(!rdm_zscore(m,y)) for(k=0;k<THD_NCOMMON3;k++) co[k]=0.0;
-     else rdm_commonality3_one(m,y,A,B,C,co) ;
+     else rdm_commonality3_one(m,y,A,B,C,basis,co) ;
      for(k=0;k<THD_NCOMMON3;k++) out[k]=(float)co[k] ;
    }
-   free(y);free(A);free(B);free(C);free(rk); return bad ;
+   free(basis);free(y);free(A);free(B);free(C);free(rk); return bad ;
 }
 
 int THD_commonality3( THD_simmat *neural, THD_simmat *Am, THD_simmat *Bm,
@@ -2895,6 +2896,7 @@ int THD_commonality3( THD_simmat *neural, THD_simmat *Am, THD_simmat *Bm,
    int m,n,np=(pset?pset->nperm:0),do_rank=(cmp==CMP_SPEARMAN),ii,k,pk,which;
    int nge[THD_NCOMMON3] ; float *y=NULL,*A=NULL,*B=NULL,*C=NULL,*rk=NULL;
    float *fit=NULL,*res=NULL,*nul=NULL ; double obs[THD_NCOMMON3] ; int bad=0,own=0 ;
+   double *basis=NULL ;
    if(out)for(k=0;k<THD_NCOMMON3;k++)out[k]=NAN;
    if(pval)for(k=0;k<THD_NCOMMON3;k++)pval[k]=1.0f;
    if(zscr)for(k=0;k<THD_NCOMMON3;k++)zscr[k]=0.0f;
@@ -2911,12 +2913,12 @@ int THD_commonality3( THD_simmat *neural, THD_simmat *Am, THD_simmat *Bm,
    bad=(!y||!A||!B||!C||!rk||!fit||!res);
    if( !bad ){
      THD_simmat_to_tri(Am,A);THD_simmat_to_tri(Bm,B);THD_simmat_to_tri(Cm,C);
-     bad=!rdm_commonality_prepare(m,A,B,C,do_rank,rk) ;
+     bad=!rdm_commonality_prepare(m,A,B,C,do_rank,rk,&basis) ;
    }
    if( !bad ){
      THD_simmat_to_tri(neural,y);if(do_rank)rdm_rank_inplace(m,y,rk);
      if(!rdm_zscore(m,y))for(k=0;k<THD_NCOMMON3;k++)obs[k]=0.0;
-     else rdm_commonality3_one(m,y,A,B,C,obs);
+     else rdm_commonality3_one(m,y,A,B,C,basis,obs);
      for(k=0;k<THD_NCOMMON3;k++){out[k]=(float)obs[k];nge[k]=0;}
      if(!pset){
        if(pval)for(k=0;k<THD_NCOMMON3;k++){pval[k]=-1.0f;if(zscr)zscr[k]=0.0f;}
@@ -2934,7 +2936,7 @@ int THD_commonality3( THD_simmat *neural, THD_simmat *Am, THD_simmat *Bm,
          double co[THD_NCOMMON3];int *perm=pset->perm+(size_t)pk*n;
          THD_simmat_to_tri_perm(ws->ework,perm,ws->sc1);
          for(ii=0;ii<m;ii++)ws->yfit[ii]=fit[ii]+ws->sc1[ii];
-         rdm_commonality3_one(m,ws->yfit,A,B,C,co);
+         rdm_commonality3_one(m,ws->yfit,A,B,C,basis,co);
          nul[(size_t)which*np+pk]=(float)fabs(co[which]);
          nul[(size_t)partial*np+pk]=(float)fabs(co[partial]);
        }
@@ -2944,7 +2946,7 @@ int THD_commonality3( THD_simmat *neural, THD_simmat *Am, THD_simmat *Bm,
        THD_simmat_to_tri_perm(neural,perm,ws->yperm);
        if(do_rank)rdm_rank_inplace(m,ws->yperm,rk);
        if(!rdm_zscore(m,ws->yperm))for(k=0;k<THD_NCOMMON3;k++)co[k]=0.0;
-       else rdm_commonality3_one(m,ws->yperm,A,B,C,co);
+       else rdm_commonality3_one(m,ws->yperm,A,B,C,basis,co);
        for(k=3;k<=6;k++)nul[(size_t)k*np+pk]=(float)fabs(co[k]);
      }
      for(k=0;k<THD_NCOMMON3;k++){
@@ -2959,7 +2961,7 @@ int THD_commonality3( THD_simmat *neural, THD_simmat *Am, THD_simmat *Bm,
      }
    }
    if( own ) free(nul) ;
-   free(y);free(A);free(B);free(C);free(rk);free(fit);free(res) ;
+   free(basis);free(y);free(A);free(B);free(C);free(rk);free(fit);free(res) ;
    return bad ;
 }
 
@@ -2971,6 +2973,7 @@ int THD_classic_commonality3( int nsub,int ncond,float *srdm,THD_simmat *Am,
    int m=THD_NTRI(ncond),np=cset?cset->nperm:0,do_rank=(cmp==CMP_SPEARMAN);
    int ss,k,ii,pk,which,nge[THD_NCOMMON3],own=0,bad=0;double sum[THD_NCOMMON3];
    float *A=NULL,*B=NULL,*C=NULL,*y=NULL,*rk=NULL,*fit=NULL,*res=NULL,*nul=NULL;
+   double *basis=NULL ;
    if(out)for(k=0;k<THD_NCOMMON3;k++)out[k]=NAN;
    if(pval)for(k=0;k<THD_NCOMMON3;k++)pval[k]=1.0f;
    if(zscr)for(k=0;k<THD_NCOMMON3;k++)zscr[k]=0.0f;
@@ -2986,7 +2989,7 @@ int THD_classic_commonality3( int nsub,int ncond,float *srdm,THD_simmat *Am,
    bad=(!A||!B||!C||!y||!rk||!fit||!res);
    if( !bad ){
      THD_simmat_to_tri(Am,A);THD_simmat_to_tri(Bm,B);THD_simmat_to_tri(Cm,C);
-     bad=!rdm_commonality_prepare(m,A,B,C,do_rank,rk) ;
+     bad=!rdm_commonality_prepare(m,A,B,C,do_rank,rk,&basis) ;
    }
    if( !bad ){
      if(pval&&!cset)for(k=0;k<THD_NCOMMON3;k++)pval[k]=-1.0f;
@@ -3003,7 +3006,7 @@ int THD_classic_commonality3( int nsub,int ncond,float *srdm,THD_simmat *Am,
        double obs[THD_NCOMMON3];float *src=srdm+(size_t)ss*m;
        memcpy(y,src,sizeof(float)*m);if(do_rank)rdm_rank_inplace(m,y,rk);
        if(!rdm_zscore(m,y))for(k=0;k<THD_NCOMMON3;k++)obs[k]=0.0;
-       else rdm_commonality3_one(m,y,A,B,C,obs);
+       else rdm_commonality3_one(m,y,A,B,C,basis,obs);
        for(k=0;k<THD_NCOMMON3;k++){sum[k]+=obs[k];if(subout)subout[(size_t)k*nsub+ss]=(float)obs[k];}
        if(!cset)continue;
        for(which=0;which<3;which++){
@@ -3013,7 +3016,7 @@ int THD_classic_commonality3( int nsub,int ncond,float *srdm,THD_simmat *Am,
            double co[THD_NCOMMON3];int *perm=cset->perm+(size_t)pk*ncond;
            THD_simmat_to_tri_perm(ws->ework,perm,ws->sc1);
            for(ii=0;ii<m;ii++)ws->yperm[ii]=fit[ii]+ws->sc1[ii];
-           rdm_commonality3_one(m,ws->yperm,A,B,C,co);
+           rdm_commonality3_one(m,ws->yperm,A,B,C,basis,co);
            nul[(size_t)which*np+pk]+=(float)co[which];
            nul[(size_t)partial*np+pk]+=(float)co[partial];
          }
@@ -3022,7 +3025,7 @@ int THD_classic_commonality3( int nsub,int ncond,float *srdm,THD_simmat *Am,
        for(pk=0;pk<np;pk++){
          double co[THD_NCOMMON3];int *perm=cset->perm+(size_t)pk*ncond;
          THD_simmat_to_tri_perm(ws->ework,perm,ws->yperm);
-         rdm_commonality3_one(m,ws->yperm,A,B,C,co);
+         rdm_commonality3_one(m,ws->yperm,A,B,C,basis,co);
          for(k=3;k<=6;k++)nul[(size_t)k*np+pk]+=(float)co[k];
        }
      }
@@ -3039,6 +3042,6 @@ int THD_classic_commonality3( int nsub,int ncond,float *srdm,THD_simmat *Am,
      }
    }
    if( own ) free(nul) ;
-   free(A);free(B);free(C);free(y);free(rk);free(fit);free(res) ;
+   free(basis);free(A);free(B);free(C);free(y);free(rk);free(fit);free(res) ;
    return bad ;
 }

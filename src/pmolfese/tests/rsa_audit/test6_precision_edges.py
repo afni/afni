@@ -4,6 +4,7 @@
 Use RSA_BIN to select the executable. All outputs go under the supplied work
 folder; choose a fresh folder because output collision checks are intentional.
 """
+from itertools import permutations
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,118 @@ import numpy as np
 import oracle as o
 from harness import (BIN, make_models, read_1d, read_rsa_table, run_3drsa,
                      write_mask, write_model, write_patterns, write_timeseries)
+
+
+def audit_isrsa_fixture(work, series):
+    """2026.12.09: Give an atlas and a searchlight identical neighboring voxel series."""
+    work.mkdir(exist_ok=True)
+    write_mask(work / 'mask.nii', 2)
+    rows = ['Subj InputFile']
+    for subject, ts in enumerate(series):
+        name = f's{subject}.nii'
+        write_timeseries(work / name, np.repeat(ts[:, None], 2, axis=1))
+        rows.append(f's{subject} {name}')
+    (work / 'table.txt').write_text('\n'.join(rows) + '\n')
+    return ['-mode', 'IS-RSA', '-featuretype', 'mean', '-polort', -1,
+            '-mask', 'mask.nii', '-dataTableFile', 'table.txt', '-neural_metric', 'corr',
+            '-metric', 'pearson', '-no_dset', '-seed', 711]
+
+
+def check_mantel_counts(work, check):
+    """2026.12.09: Check inclusive local/FWE counts over the complete six-item group."""
+    tri = np.triu_indices(6, 1)
+    order = np.array(list(permutations(range(6))))
+    distance = np.abs(np.subtract.outer(np.arange(6), np.arange(6)))
+    group = np.arange(6) // 3
+    match = np.equal.outer(group, group)
+    other_group = [1, 1, 0, 1, 0, 0]
+    other = np.equal.outer(other_group, other_group)
+    cases = [('scale', np.random.default_rng(97103).normal(size=(6, 16)), distance),
+             ('ties', np.random.default_rng(611).normal(size=(6, 24, 16))[:, 9], match)]
+    for name, series, model in cases:
+        folder = work / name
+        series = series.astype(np.float32)
+        args = audit_isrsa_fixture(folder, series)
+        neural = np.corrcoef(series)[tri].astype(np.float32).astype(float)
+        # Relabeling leaves the model mean and norm invariant. For these integer
+        # models and 15 float dyads, the scaled covariance numerator is exact in double.
+        relabeled = model[order[:, tri[0]], order[:, tri[1]]].astype(float)
+        numer = np.abs(15 * (relabeled @ neural) - relabeled.sum(axis=1) * neural.sum())
+        count = np.count_nonzero(numer >= numer[0])
+        check(name + '_audit_count', count == (398 if name == 'scale' else 360))
+        for scale in ([1., 1e-28, 1e28] if name == 'scale' else [1.]):
+            np.savetxt(folder / 'm.1D', (scale * model).astype(np.float32), fmt='%.9g')
+            opts = args + ['-model_mat', 'm', 'm.1D', '-nperm', 720]
+            counts = {'m': count}
+            if name == 'ties':
+                write_model(folder / 'other.1D', other)
+                opts += ['-model_mat', 'other', 'other.1D', '-model_contrast', 'm-other',
+                         '-contrast_hypothesis', 'alignment']
+                # Both balanced match models also have the same norm as each other.
+                diff = model.astype(int) - other.astype(int)
+                delta = np.abs(diff[order[:, tri[0]], order[:, tri[1]]] @ neural)
+                counts['m-other'] = np.count_nonzero(delta >= delta[0])
+                check('ties_contrast_audit_count', counts['m-other'] == 80)
+            for domain, spatial in [('atlas', []), ('cache', ['-searchlight', 'SPHERE(2.01)'])]:
+                prefix = f'{name}_{scale}_{domain}'
+                log = run_3drsa(opts + spatial + ['-prefix', prefix], str(folder))
+                if domain == 'cache':
+                    check(prefix + '_uses_cache', f'cached {len(counts)} fixed model' in log)
+                table = read_rsa_table(folder / (prefix + '.rsa.1D'))
+                observed = np.corrcoef(neural, (scale * model).astype(np.float32)[tri])[0, 1]
+                check(prefix + '_observed', np.allclose(table['m_r'], observed, atol=5e-7, rtol=0))
+                for label, expected in counts.items():
+                    for suffix in ('p', 'pfwe'):
+                        values = table[f'{label}_{suffix}']
+                        # Text output has six significant digits, much finer than one slot.
+                        check(f'{prefix}_{label}_{suffix}',
+                              np.allclose(values, expected / 720, atol=5e-7, rtol=0),
+                              count=int(expected), actual=values.tolist())
+
+
+def check_commonality_projection(work, check):
+    """2026.12.09: Compare full and leave-one-model-out R² to independent least squares."""
+    rng = np.random.default_rng(97103)
+    series = rng.normal(size=(8, 16)).astype(np.float32)
+    args = audit_isrsa_fixture(work, series)
+    tri = np.triu_indices(8, 1)
+    y = np.corrcoef(series)[tri].astype(np.float32).astype(float)
+    y -= y.mean()
+    y /= np.linalg.norm(y)
+    # A, B and C are individually almost orthogonal to y, but together span it.
+    q, _ = np.linalg.qr(np.column_stack([np.ones(len(y)), y, rng.normal(size=(len(y), 2))]))
+    u, v = q[:, 2:].T
+    delta = .0007 / np.sqrt(2.)
+    x = np.column_stack([u, u + delta*(y+v), u + delta*(y-v)]).astype(np.float32)
+    for label, col in zip('ABC', x.T):
+        mat = np.eye(8)
+        mat[tri] = mat[tri[::-1]] = col
+        np.savetxt(work / (label + '.1D'), mat, fmt='%.9g')
+        args += ['-model_mat', label, label + '.1D']
+    x = x.astype(float)
+    x -= x.mean(axis=0)
+    x /= np.linalg.norm(x, axis=0)
+    singular = np.linalg.svd(x, compute_uv=False)
+    check('commonality_accepted_rank', singular[-1] / singular[0] > 1e-4)
+
+    def r2(columns):
+        design = x[:, columns]
+        fitted = design @ np.linalg.lstsq(design, y, rcond=None)[0]
+        return 1. - np.sum((y - fitted)**2)
+
+    full = r2([0, 1, 2])
+    expected = [full - r2(cols) for cols in ([1, 2], [0, 2], [0, 1])]
+    run_3drsa(args + ['-model_commonality', 'A,B,C', '-nperm', 24, '-prefix', 'joint'], str(work))
+    table = read_rsa_table(work / 'joint.rsa.1D')
+    unique = [table[key][0] for key in ('uniq_A_given_B_C', 'uniq_B_given_A_C', 'uniq_C_given_A_B')]
+    shared = [table[key][0] for key in ('common_A_B_not_C', 'common_A_C_not_B',
+                                        'common_B_C_not_A', 'common_A_B_C')]
+    # The CLI standardizes into float. Error in those input columns is amplified
+    # by their conditioning. The reference uses the original float data in double.
+    check('commonality_unique_r2', np.allclose(unique, expected, atol=5e-5, rtol=0),
+          actual=unique, expected=expected)
+    check('commonality_full_r2', abs(sum(unique + shared) - full) < 5e-6,
+          actual=sum(unique + shared), expected=full)
 
 
 def main(work):
@@ -249,6 +362,9 @@ def main(work):
     reject_with('censored_constant_subject', base + [
         '-neural_metric', 'corr', '-zcensor', '-nperm', 19, '-prefix', 'bad_censored'],
         'constant series')
+
+    check_mantel_counts(work, check)
+    check_commonality_projection(work / 'commonality_projection', check)
 
     (work / 'results.json').write_text(json.dumps(results, indent=2) + '\n')
     passed = sum(r['passed'] for r in results)

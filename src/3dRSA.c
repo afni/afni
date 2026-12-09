@@ -7975,8 +7975,8 @@ int main( int argc , char *argv[] )
        }
      }
 
-     /* F9/F23: in a label-null searchlight, fixed model matrices and the shared
-        relabeling set never change.  Materialize their centered/ranked permuted
+     /* 2026.12.09: In a label-null searchlight, fixed model matrices and the shared
+        relabeling set never change.  Materialize their permuted model
         triangles once, then let every sphere and OpenMP worker read that cache.
         Per-location -model_dset matrices and other comparison/null paths retain
         their ordinary implementation. */
