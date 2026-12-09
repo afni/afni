@@ -314,11 +314,13 @@ add_afni_executable(
   thd_patterns.c
   thd_permute.c
   thd_mvpa.c
+  thd_regression.c
 )
 target_link_libraries(
   3dMVPA
   PRIVATE
     AFNI::mri
+    eispack
     NIFTI::nifti2
     NIFTI::nifticdf
     $<TARGET_NAME_IF_EXISTS:OpenMP::OpenMP_C>
@@ -552,6 +554,8 @@ add_afni_executable(
   afni_history_discoraj.c
   afni_history_gangc.c
   afni_history_laurenpd.c
+  afni_history_others.c
+  afni_history_pmolfese.c
   afni_history_ptaylor.c
   afni_history_rickr.c
   afni_history_rwcox.c

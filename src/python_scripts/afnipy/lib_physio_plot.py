@@ -12,6 +12,7 @@ from   matplotlib.path        import Path as MplPath
 
 from   afnipy import lib_physio_defs     as DEF
 from   afnipy import lib_physio_interact as lpi
+from   afnipy import lib_physio_interp   as lpinterp
 from   afnipy import lib_physio_outliers as lpout
 from   afnipy import lib_physio_util     as lpu
 from   afnipy import afni_base           as ab
@@ -41,11 +42,12 @@ peak or trough times in seconds.  Positions are sorted before
 calculating each successive interval; peak and trough collections
 are passed separately.
 
-Colors indicate interval length relative to the median and standard
-deviation of all intervals in x.  Shorter intervals trend blue,
-longer intervals trend red, and intervals near the median are white.
-The colormap coordinate is 0.5 + (width-median)/MAD/16.0, clipped to
-[0, 0.999].  If std is zero, all intervals are colored white.
+Colors indicate interval length relative to the median and scaled MAD
+(median absolute deviation) of all intervals in x.  Shorter intervals
+trend blue, longer intervals trend red, and intervals near the median
+are white.  The colormap coordinate is 0.5 + (width-median)/MAD/16.0,
+clipped to [0, 0.999].  If MAD is zero, all intervals are colored
+white.
 
 Parameters
 ----------
@@ -295,6 +297,12 @@ them.
         self.list_fig_props = []                # list, start, end and figsize
 
         self.list_graypatch = []                # list, graypatch start/stops
+        self.interp_tvalues = np.zeros(0)       # full-resolution sample times
+        self.orig_ts = np.zeros(0)              # immutable interpolation source
+        self.interp_ts = np.zeros(0)            # current full-resolution signal
+        self.interp_label = None                # card or resp
+        self.user_rect_intervals = np.empty((0, 2))
+        self.saved_user_rect_intervals = np.empty((0, 2))
 
         self.ypad          = 0.3                # used to space ylims in plot
         # ------------------
@@ -503,10 +511,14 @@ them.
     def minmax_y(self):
         """Tuple of min-minimum and max-maximum across y-values, so all
         subplots have same vertical ranges."""
-        minval = np.min([self.list_plobj[ii].min_yval \
-                       for ii in range(self.n_plobj)])
-        maxval = np.max([self.list_plobj[ii].max_yval \
-                       for ii in range(self.n_plobj)])
+        minima = [obj.min_yval for obj in self.list_plobj if obj.n_pts]
+        maxima = [obj.max_yval for obj in self.list_plobj if obj.n_pts]
+        if len(self.orig_ts):
+            finite = self.orig_ts[np.isfinite(self.orig_ts)]
+            if len(finite):
+                minima.append(np.min(finite))
+                maxima.append(np.max(finite))
+        minval, maxval = np.min(minima), np.max(maxima)
         return np.array([minval, maxval])
 
     @property
@@ -546,10 +558,8 @@ them.
     @property
     def minmax_x(self):
         """Tuple of min-minimum and max-maximum across x-values."""
-        minval = np.min([self.list_plobj[ii].min_xval \
-                       for ii in range(self.n_plobj)])
-        maxval = np.max([self.list_plobj[ii].max_xval \
-                       for ii in range(self.n_plobj)])
+        minval = np.min([obj.min_xval for obj in self.list_plobj if obj.n_pts])
+        maxval = np.max([obj.max_xval for obj in self.list_plobj if obj.n_pts])
         return np.array([minval, maxval])
 
     @property
@@ -658,6 +668,235 @@ them.
             msg+= "len(list_fig_props ({})".format(len(self.list_fig_props))
             ab.WP(msg)
 
+    def collect_inter_xy(self, all_inter, lab, index):
+        """Collect edited extrema and untouched markers outside visited panels.
+
+        Parameters
+        ----------
+        all_inter : list
+            Editors from all figures already opened in this plot session.
+        lab : str
+            'p' for peaks or 't' for troughs.
+        index : int
+            Corresponding entry in list_plobj, if present.
+
+        Returns
+        -------
+        is_fail : int
+            0 for success, nonzero for an invalid label.
+        coords : np.ndarray
+            Sorted, unique sample-time/value rows with shape (N, 2).
+
+        """
+        empty = np.empty((0, 2))
+        if lab not in ('p', 't'):
+            return 1, empty
+        if index < self.n_plobj:
+            plobj = self.list_plobj[index]
+            original = np.column_stack((plobj.x, plobj.y))
+        else:
+            original = empty
+        outside = np.ones(len(original), dtype=bool)
+        for inter in all_inter:
+            lo, hi = inter.edit_xlim
+            outside &= ((original[:, 0] < lo) | (original[:, 0] >= hi))
+        edited = [inter.poly[lab].get_xy()[1:-1, :]
+                  for inter in all_inter if inter.poly[lab] is not None]
+        coords = np.concatenate([original[outside]] + edited)
+        _, order = np.unique(coords[:, 0], return_index=True)
+        return 0, coords[order]
+
+    def set_inter_user_rects(self, all_inter):
+        """Refresh panel rectangles while preserving successfully fitted coverage.
+
+        Parameters
+        ----------
+        all_inter : list
+            Editors whose green bounds should reflect this figure object's
+            user_rect_intervals and saved_user_rect_intervals.
+
+        Returns
+        -------
+        is_fail : int
+            0 for success, nonzero if a panel cannot restore its selections.
+
+        """
+        for inter in all_inter:
+            lo, hi = inter.band_xlim
+            clipped = [(max(left, lo), min(right, hi))
+                       for left, right in self.user_rect_intervals
+                       if right > lo and left < hi]
+            saved = [(max(left, lo), min(right, hi))
+                     for left, right in self.saved_user_rect_intervals
+                     if right > lo and left < hi]
+            is_fail = inter.set_user_rect_list(clipped, saved_intervals=saved)
+            if is_fail:
+                return 1
+        return 0
+
+    def interpolate_user_rects(self, all_inter):
+        """Merge green rectangles, bridge clean peaks and update plotted extrema.
+
+        Parameters
+        ----------
+        all_inter : list
+            Editors for all panels already opened.  Fitting uses the full
+            input recording, including context beyond panel boundaries.
+
+        Returns
+        -------
+        is_fail : int
+            0 for success or no selections, nonzero for a failed fit.
+            Failed fits leave samples and extrema unchanged.  Merged green
+            bounds are retained for the interactive and final QC figures.
+            Successful bounds are saved and cannot be removed by Ctrl+z.
+            Saved samples and vertices are never fitted or replaced again.
+
+        """
+        intervals = [rect.get_xy()[[0, 2], 0]
+                     for inter in all_inter for rect in inter.user_rect_list]
+        intervals.extend(self.saved_user_rect_intervals)
+        is_fail, intervals = lpinterp.merge_intervals(intervals)
+        if is_fail:
+            ab.WP('invalid green rectangle bounds')
+            return 1
+        self.user_rect_intervals = intervals
+        # Merge first, including any overlap across neighboring panels.
+        is_fail = self.set_inter_user_rects(all_inter)
+        if is_fail:
+            return 1
+        is_fail, intervals = lpinterp.subtract_intervals(
+            intervals, self.saved_user_rect_intervals)
+        if is_fail:
+            return 1
+        if not len(intervals):
+            return 0
+        core_intervals = intervals.copy()
+        is_fail, peaks_xy = self.collect_inter_xy(all_inter, 'p', 1)
+        if is_fail:
+            return 1
+        is_fail, troughs_xy = self.collect_inter_xy(all_inter, 't', 2)
+        if is_fail:
+            return 1
+        vertices = peaks_xy[:, 0]
+        if self.interp_label == 'resp':
+            vertices = np.concatenate((vertices, troughs_xy[:, 0]))
+        # Keep the neighboring vertices themselves outside the fitted region.
+        is_fail, intervals = lpinterp.extend_intervals_to_vertices(
+            self.interp_tvalues, intervals, vertices,
+            saved_intervals=self.saved_user_rect_intervals)
+        if is_fail:
+            ab.WP('cannot extend green regions to neighboring vertices')
+            return 1
+        is_fail, displayed = lpinterp.merge_intervals(
+            list(intervals) + list(self.saved_user_rect_intervals))
+        if is_fail:
+            return 1
+        # Keep pending boxes at their drawn bounds until the fit succeeds,
+        # so retries retain the original gap and its trustworthy blend strips.
+        stats_times = peaks_xy[:, 0]
+        if self.interp_label == 'resp' and len(stats_times) < 2:
+            stats_times = troughs_xy[:, 0]
+        is_fail, med_ival, mad_ival = lpu.calc_interval_stats_medmad(stats_times)
+        if is_fail:
+            ab.WP('cannot interpolate without valid vertex interval statistics')
+            return 1
+        is_fail, updated, fits, message = lpinterp.interp_sinusoid(
+            self.interp_tvalues, self.orig_ts, self.interp_ts,
+            intervals, med_ival, mad_ival,
+            exclude_intervals=self.saved_user_rect_intervals,
+            core_intervals=core_intervals,
+            smooth_flanks=True,
+            vertex_times=vertices,
+            peak_times=peaks_xy[:, 0],
+            trough_times=troughs_xy[:, 0] if self.interp_label == 'resp' else ())
+        if is_fail:
+            ab.WP('green-region interpolation skipped: ' + message)
+            return 1
+        # Include extrema throughout the expanded green regions for both signals.
+        vertex_intervals = intervals
+        is_fail, peaks, troughs, message = lpinterp.sinusoid_extrema(
+            self.interp_tvalues, fits, vertex_intervals,
+            do_troughs=(self.interp_label == 'resp'),
+            values=updated,
+            core_intervals=core_intervals)
+        if is_fail:
+            ab.WP('could not compute analytic interpolated extrema: ' + message)
+            return 1
+        if self.interp_label == 'resp':
+            is_fail, peaks, troughs, message = lpinterp.alternate_interp_extrema(
+                self.interp_tvalues, updated, vertex_intervals, peaks, troughs,
+                peaks_xy[:, 0], troughs_xy[:, 0])
+            if is_fail:
+                ab.WP('green-region interpolation skipped: ' + message)
+                return 1
+        updated_xy = {}
+        for lab, index, extrema in (('p', 1, peaks), ('t', 2, troughs)):
+            if lab == 't' and self.interp_label != 'resp':
+                continue
+            is_fail, coords = self.collect_inter_xy(all_inter, lab, index)
+            if is_fail:
+                return 1
+            is_fail, inside = lpinterp.interval_mask(coords[:, 0], vertex_intervals)
+            if is_fail:
+                return 1
+            new_xy = np.column_stack((self.interp_tvalues[extrema],
+                                      updated[extrema]))
+            coords = np.vstack((coords[~inside], new_xy))
+            _, order = np.unique(coords[:, 0], return_index=True)
+            updated_xy[lab] = coords[order]
+
+        is_fail, saved = lpinterp.merge_intervals(
+            list(intervals) + list(self.saved_user_rect_intervals))
+        if is_fail:
+            return 1
+        # Commit only after all numerical work succeeds.
+        self.interp_ts = updated
+        plobj = self.list_plobj[0]
+        plobj.y = np.interp(plobj.x, self.interp_tvalues, updated)
+        for lab, index in (('p', 1), ('t', 2)):
+            if lab not in updated_xy:
+                continue
+            coords = updated_xy[lab]
+            if index < self.n_plobj:
+                self.list_plobj[index].x = coords[:, 0].copy()
+                self.list_plobj[index].y = coords[:, 1].copy()
+            elif len(coords):
+                self.add_plobj(PcalcPlobj(coords[:, 0], coords[:, 1],
+                                          label='troughs', add_ibandB=True))
+            if index < self.n_plobj:
+                obj = self.list_plobj[index]
+                # Later figures must start with the updated interval bands.
+                if len(coords) >= 2:
+                    if obj.add_ibandT:
+                        is_fail = obj.make_iband('top')
+                        if is_fail:
+                            ab.WP('could not refresh stored peak bands')
+                    if obj.add_ibandB:
+                        is_fail = obj.make_iband('bot')
+                        if is_fail:
+                            ab.WP('could not refresh stored trough bands')
+                else:
+                    obj.xw_ibandT, obj.col_ibandT = [], []
+                    obj.xw_ibandB, obj.col_ibandB = [], []
+                    obj.outliersT = np.empty((0, 2))
+                    obj.outliersB = np.empty((0, 2))
+            for inter in all_inter:
+                lo, hi = inter.edit_xlim
+                selected = coords[(coords[:, 0] >= lo) & (coords[:, 0] < hi)]
+                is_fail = inter.set_extrema_xy(lab, selected)
+                if is_fail:
+                    return 1
+        for inter in all_inter:
+            x, y = inter.refline.get_data()
+            y = np.array(y, dtype=float, copy=True)
+            # The first point is the off-panel polygon anchor.
+            y[1:] = np.interp(x[1:], self.interp_tvalues, updated)
+            inter.refline.set_ydata(y)
+        self.saved_user_rect_intervals = saved
+        self.user_rect_intervals = displayed
+        return self.set_inter_user_rects(all_inter)
+
     def make_plot(self, do_show = False, do_interact = False, do_save = True):
         """Create the plot"""
 
@@ -737,7 +976,7 @@ them.
                         else:
                             yval = plobj.img_axhline
                             ylab = None
-                        pp.axhline(y=yval, c='0.8', ls='-', lw=0.5, zorder=0,
+                        pp.axhline(y=yval, c='0.8', ls='-', lw=0.5, zorder=1,
                                    label=ylab)
                         if not have_hline:
                             highlight_line = yval
@@ -783,6 +1022,14 @@ them.
                     else:
                         # treat all plots as slices
                         idx = self.all_sub_slice[ii][jj]
+
+                        if jj == 0 and len(self.orig_ts):
+                            orig_x = plobj.x[idx[0]:idx[1]]
+                            pp.plot(orig_x, np.interp(orig_x, self.interp_tvalues,
+                                                      self.orig_ts),
+                                    color='0.8', ls=plobj.ls, lw=plobj.lw,
+                                    zorder=1.8, label='_nolegend_')
+
                         sp = pp.plot( plobj.x[idx[0]:idx[1]], 
                                       plobj.y[idx[0]:idx[1]],
                                       color = plobj.color,
@@ -879,6 +1126,13 @@ them.
                 # add in interactive subplot
                 if do_interact :
                     inter = lpi.PolygonInteractor(pp)
+
+                    if len(self.orig_ts):
+                        x, y = inter.orig_line.get_data()
+                        y = np.array(y, dtype=float, copy=True)
+                        y[1:] = np.interp(x[1:], self.interp_tvalues, self.orig_ts)
+                        inter.orig_line.set_ydata(y)
+
                     inter.bands      = subplot_bands
                     inter.highlights = subplot_highlights
                     inter.nonalt_pts = subplot_nonalt_pts
@@ -897,6 +1151,16 @@ them.
                               highlight_line-sum(self.yh_ibandB))
                              if inter.band_geometry['t'] is not None else None,
                     }
+                    lo, hi = inter.band_xlim
+                    intervals = [(max(left, lo), min(right, hi))
+                                 for left, right in self.user_rect_intervals
+                                 if right > lo and left < hi]
+                    saved = [(max(left, lo), min(right, hi))
+                             for left, right in self.saved_user_rect_intervals
+                             if right > lo and left < hi]
+                    is_fail = inter.set_user_rect_list(intervals, saved_intervals=saved)
+                    if is_fail:
+                        ab.WP('could not restore green selections')
                     all_inter.append(inter)
 
                 # make xlabel at bottom of subfig
@@ -917,6 +1181,21 @@ them.
                     pp.set_ylim(self.ylim_user)
                 else:
                     pp.set_ylim(self.range_ylim)
+
+                if not do_interact and len(self.user_rect_intervals):
+                    bottom, top = sorted(pp.get_ylim())
+                    if self.n_plobj > 1 and self.list_plobj[1].add_ibandT:
+                        top = np.clip(self.yh_ibandT[0], bottom, top)
+                    if self.n_plobj > 2 and self.list_plobj[2].add_ibandB:
+                        bottom = np.clip(sum(self.yh_ibandB), bottom, top)
+                    lo, hi = pp.get_xlim()
+                    for left, right in self.user_rect_intervals:
+                        left, right = max(left, lo), min(right, hi)
+                        if right > left:
+                            pp.add_patch(mplp.Rectangle(
+                                (left, bottom), right-left, top-bottom,
+                                facecolor='lightgreen', edgecolor='none',
+                                alpha=0.4, zorder=0.75))
 
                 # keep y-axis tick label widths reasonably uniform
                 all_ylim = pp.get_ylim()
@@ -996,25 +1275,29 @@ them.
                 fig_inter = all_inter[-iinum:]
 
                 def refresh_bands(fig_inter=fig_inter):
+                    """Interpolate green selections, then refresh figure annotations.
+
+                    Parameters
+                    ----------
+                    fig_inter : list
+                        Editors in the figure whose key-5 binding was used.
+
+                    Returns
+                    -------
+                    is_fail : int
+                        0 for success, nonzero if interpolation was skipped.
+                        Existing marker annotations are refreshed in either case.
+
+                    """
+                    interp_failed = self.interpolate_user_rects(all_inter)
                     updated_xy = {}
                     for lab, index in (('p', 1), ('t', 2)):
                         if index >= self.n_plobj:
                             continue
-                        plobj = self.list_plobj[index]
-                        original_xy = np.column_stack((plobj.x, plobj.y))
-                        outside = np.ones(len(original_xy), dtype=bool)
-                        for inter in all_inter:
-                            lo, hi = inter.edit_xlim
-                            outside &= ((original_xy[:, 0] < lo) |
-                                        (original_xy[:, 0] >= hi))
-                        edited = [inter.poly[lab].get_xy()[1:-1, :]
-                                  for inter in all_inter if inter.poly[lab] is not None]
-                        updated_xy[lab] = np.concatenate(
-                            [original_xy[outside]] + edited)
-                        # Sort and keep one x/y row per peak/trough time.
-                        _, order = np.unique(updated_xy[lab][:, 0],
-                                             return_index=True)
-                        updated_xy[lab] = updated_xy[lab][order]
+                        is_fail, coords = self.collect_inter_xy(all_inter, lab, index)
+                        if is_fail:
+                            continue
+                        updated_xy[lab] = coords
                         if not any(inter.band_geometry[lab]
                                    for inter in fig_inter):
                             continue
@@ -1095,6 +1378,7 @@ them.
                         # Present the completed figure in one update; separate
                         # subplot blits can leave strips of the previous bands.
                         canvas.blit(canvas.figure.bbox)
+                    return interp_failed
 
                 for inter in fig_inter:
                     inter.refresh_bands = refresh_bands
@@ -1180,6 +1464,12 @@ them.
 
         # save updated peak/troughs xcoors
         if do_interact :
+            intervals = [rect.get_xy()[[0, 2], 0]
+                         for inter in all_inter for rect in inter.user_rect_list]
+            intervals.extend(self.saved_user_rect_intervals)
+            is_fail, intervals = lpinterp.merge_intervals(intervals)
+            if not is_fail:
+                self.user_rect_intervals = intervals
             all_peaks_xcoor = lpi.compile_inter_xcoor(all_inter, 'p')
             all_troughs_xcoor = lpi.compile_inter_xcoor(all_inter, 't')
             return all_peaks_xcoor, all_troughs_xcoor
@@ -1305,6 +1595,22 @@ Returns
         ts = tsobj.ts_orig_bp
     else:
         ts = tsobj.ts_orig
+
+    # Keep the numerical grid independent of display downsampling.
+    if not use_bp_ts:
+        fff.interp_tvalues = np.asarray(tsobj.tvalues).copy()
+        fff.interp_ts = np.asarray(ts, dtype=float).copy()
+        fff.interp_label = tsobj.label
+        original = getattr(tsobj, 'ts_orig_ref', np.zeros(0))
+        if do_interact or len(original):
+            fff.orig_ts = np.array(original if len(original) else ts,
+                                    dtype=float, copy=True)
+        fff.user_rect_intervals = np.asarray(
+            getattr(tsobj, 'user_rect_intervals', []),
+            dtype=float).reshape(-1, 2)
+        fff.saved_user_rect_intervals = np.asarray(
+            getattr(tsobj, 'saved_user_rect_intervals', []),
+            dtype=float).reshape(-1, 2)
 
 
     # maybe add graypatches, demarcating where the physio time series
@@ -1451,7 +1757,12 @@ Returns
     # update tsobj peak/trough lists, if possible
     if do_interact :
         ab.IP("({}) Update from interactive mode".format(tsobj.label))
-        if len(new_peaks_x) :
+        tsobj.ts_orig_ref = fff.orig_ts.copy()
+        tsobj.ts_orig = fff.interp_ts.copy()
+        tsobj.user_rect_intervals = fff.user_rect_intervals.copy()
+        tsobj.saved_user_rect_intervals = fff.saved_user_rect_intervals.copy()
+
+        if len(new_peaks_x) or len(tsobj.peaks):
             # convert to indices; the initial ratios should essentially be int
             tmp1 = np.round( (np.array(new_peaks_x) - 
                               tsobj.start_time)/tsobj.samp_delt, 
@@ -1467,7 +1778,8 @@ Returns
             tmp3 = list(tmp2)
             tmp3.sort()
             tsobj.peaks = copy.deepcopy(tmp3)
-        if len(new_troughs_x) :
+
+        if len(new_troughs_x) or len(tsobj.troughs):
             # convert to indices; the initial ratios should essentially be int
             tmp1 = np.round( (np.array(new_troughs_x) - 
                               tsobj.start_time)/tsobj.samp_delt, 
@@ -1713,7 +2025,8 @@ def plot_regressors_rvtrrf(pcobj, label, ext='svg'):
     # process any/all RVTRRF regressors
     for ii in range(nnn):
         key  = tsobj.regress_rvtrrf_keys[ii]
-        ylab = key 
+        ylab = key + '\\n'
+        ylab+= '$\\Delta={}$'.format(pcobj.rvtrrf_shift_list[ii])
 
         data_lab[ii] = ylab
         data_arr[:,ii] = tsobj.regress_dict_rvtrrf[key]

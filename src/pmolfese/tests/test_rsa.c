@@ -1,8 +1,10 @@
 #include "thd_rsa.h"
 
 #include <math.h>
+#include <float.h>
 #include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -134,6 +136,7 @@ static int masked_rdm_test( void )
    float neural[6]={0.0f,1.0f,9.0f,1.0f,9.0f,9.0f},r ; int perm[4]={1,2,3,0} ;
    if( fd1<0 || fd2<0 ){ fprintf(stderr,"FAIL masked RDM temp files\n") ; return 1 ; }
    close(fd1) ; close(fd2) ;
+   unlink(out) ;  /* The writer refuses existing files unless overwrite is set. */
    fp=fopen(in,"w") ;
    fprintf(fp,"0 0 1 .\n0 0 1 .\n1 1 0 .\n. . . 0\n") ; fclose(fp) ;
    sm=THD_simmat_read_1D(in,4) ;
@@ -416,7 +419,7 @@ static int runresolved_test(void)
    signed char signs[12]={1,1,1,1,1,1,1,1,1,1,1,1};
    PERM_set ps={3,4,0,perm,signs};
    float tri[6]={1,2,4,8,16,32},neg[6],nt[12],weight[2]={1,-1};
-   float r[2],p[2],z[2],mean,mp,mz,c,cp,cz,rn[6],mn[3],cn[3],csum;
+   float r[2],p[2],z[2],mean,mp,mz,c,cp,cz,rn[6],mn[3],cn[3]; double csum;
    float pr[2],mpr,cpr;
    THD_simmat *a=THD_simmat_new(4),*b=THD_simmat_new(4),*neural[2],*vary[2];
    THD_rdm_ws *ws=THD_rdm_ws_new(4,1);
@@ -525,10 +528,398 @@ static int temporal_inference_test(void)
    }
    for(m=0;m<2;m++)if(!closef(p[m],ge[m]/5.0f))fail=1;
    if(!closef(cp,cge/5.0f) || !closef(contrast,r[0]-r[1]))fail=1;
+   /* Failed designs and overflowed phase surrogates clear all partial nulls. */
+   if(!THD_rsa_temporal_infer(neural,2,models,0,NULL,1,1,&pair,input,SIM_PEARSON,
+      CMP_PEARSON,ts,NULL,ws,&tw,r,effect,p,z,nulls,&contrast,&cp,&cz,cn))fail=1;
+   {
+     THD_phase_set *ph=THD_phase_set_build(4,8,5,61);
+     THD_rsa_complex spec[32],work[8];float series[32],p1[8],p2[8];
+     tw.phspec=spec;tw.phwork=work;tw.phseries=series;tw.phsc1=p1;tw.phsc2=p2;
+     for(t=0;t<32;t++)input[t]=FLT_MAX;
+     if(!THD_rsa_temporal_infer(neural,2,models,0,NULL,0,1,&pair,input,SIM_PEARSON,
+        CMP_PEARSON,NULL,ph,ws,&tw,r,effect,p,z,nulls,&contrast,&cp,&cz,cn))fail=1;
+     for(m=0;m<2;m++)if(!isnan(r[m]) || p[m]!=1 || z[m]!=0)fail=1;
+     for(t=0;t<10;t++)if(nulls[t]!=0)fail=1;
+     for(t=0;t<5;t++)if(cn[t]!=0)fail=1;
+     THD_phase_set_free(ph);
+   }
    THD_simmat_free(neural);THD_simmat_free(scratch);
    THD_simmat_free(models[0]);THD_simmat_free(models[1]);
    THD_timeshift_set_free(ts);THD_rdm_ws_free(ws);
    if(fail)fprintf(stderr,"FAIL temporal inference shifted-series oracle\n");
+   return fail;
+}
+
+/* Compare ordinary and every circular-lag entry to a double reference using
+   the actual float inputs. Scales span float underflow/overflow in products;
+   offset series exercise loss of precision before final float storage. */
+static int feature_precision_test( void )
+{
+   const float scales[]={1.0e-38f,1.0e-20f,1.0f,1.0e10f,1.0e19f,1.0e30f} ;
+   enum { NT=257, NS=3 } ;
+   float input[NS*NT],prep[NS*NT],norm[NS],table[3*NT] ;
+   unsigned char need[3*NT] ;
+   THD_simmat *sm=THD_simmat_new(NS) ;
+   int trial,metric,i,j,k,lag,pair,fail=0 ;
+   if( sm==NULL ) return 1 ;
+   for( trial=0 ; trial<8 ; trial++ ){
+     for( i=0 ; i<NS ; i++ ) for( k=0 ; k<NT ; k++ ){
+       double v=sin((i+1)*(k+1)*0.17)+0.25*cos(k*0.31+i) ;
+       input[i*NT+k]=(trial<6) ? (float)(scales[trial]*v)
+                              : (float)((trial==6?20.0:1000.0)+v) ;
+     }
+     for( metric=SIM_COSINE ; metric<=SIM_EUCLID ; metric++ ){
+       if( THD_simmat_fill_from_features(sm,NT,input,metric,NULL,NULL) ||
+           THD_simmat_lag_table(NS,NT,input,metric,NULL,table,prep,norm) ){
+         fprintf(stderr,"FAIL feature construction: trial=%d metric=%d\n",trial,metric) ;
+         fail=1 ; continue ;
+       }
+       for( i=0,pair=0 ; i<NS ; i++ ) for( j=i+1 ; j<NS ; j++,pair++ ){
+         for( lag=0 ; lag<NT ; lag++ ){
+           double want,ab=0.0,aa=0.0,bb=0.0,ss=0.0,tol ;
+           for( k=0 ; k<NT ; k++ ){
+             double x=input[i*NT+k],y=input[j*NT+(k+lag)%NT] ;
+             ab+=x*y ; aa+=x*x ; bb+=y*y ; ss+=(x-y)*(x-y) ;
+           }
+           want=(metric==SIM_COSINE) ? ab/(sqrt(aa)*sqrt(bb)) : sqrt(ss) ;
+           /* A few float ulps, including subnormal output rounding. */
+           tol=2.0*FLT_EPSILON*fabs(want)+2.0e-45 ;
+           if( fabs((double)table[pair*NT+lag]-want)>tol ||
+               (lag==0 && fabs((double)sm->mat[i*NS+j]-want)>tol) ){
+             fprintf(stderr,"FAIL feature precision: trial=%d metric=%d lag=%d\n",trial,metric,lag) ;
+             fail=1 ; break ;
+           }
+         }
+       }
+       for( k=0 ; k<3*NT ; k++ ){ need[k]=(k%3==0) ; table[k]=-99.0f ; }
+       if( THD_simmat_lag_table(NS,NT,input,metric,need,table,prep,norm) ) fail=1 ;
+       for( k=0 ; k<3*NT ; k++ ) if( !need[k] && table[k]!=-99.0f ) fail=1 ;
+     }
+   }
+   memset(input,0,sizeof(input)) ;
+   if( THD_simmat_fill_from_features(sm,NT,input,SIM_COSINE,NULL,NULL) ||
+       sm->mat[1]!=0.0f ||
+       THD_simmat_lag_table(NS,NT,input,SIM_COSINE,NULL,table,prep,norm) ) fail=1 ;
+   for( k=0 ; k<3*NT ; k++ ) if( table[k]!=0.0f ) fail=1 ;
+   input[0]=NAN ;
+   if( !THD_simmat_fill_from_features(sm,NT,input,SIM_COSINE,NULL,NULL) ||
+       !THD_simmat_lag_table(NS,NT,input,SIM_COSINE,NULL,table,prep,norm) ) fail=1 ;
+   THD_simmat_free(sm) ; return fail ;
+}
+
+/* Rescaling either the target or components must preserve fitted CV. Check
+   both held-subject and held-subject/condition folds and true constants. */
+static int fit_scale_test( void )
+{
+   const float scales[]={1.0f,1.0e-13f,1.0e-30f,1.0e20f} ;
+   int c=0,fold[6]={0,0,0,1,1,1},axis,which,t,i,j,k,ss,fail=0 ;
+   float tri[45],z[6],weight[1],reference[2]={0},r ; unsigned char valid[6] ;
+   THD_simmat *model=THD_simmat_new(6),*mv[]={model} ;
+   THD_rsa_fitmodel fm={1,&c,0.1f} ; THD_rsa_condfold cf={6,2,fold} ;
+   THD_rsa_fitws *ws=THD_rsa_fitws_new(THD_RSA_CONDITIONS,3,6,1) ;
+   if( !model || !ws ) return 1 ;
+   for( axis=0 ; axis<2 ; axis++ ) for( which=0 ; which<2 ; which++ )
+     for( t=0 ; t<4 ; t++ ){
+       for( i=0,k=0 ; i<6 ; i++ ) for( j=i+1 ; j<6 ; j++,k++ ){
+         float v=(float)(i*i+j+1) ;
+         model->mat[i*6+j]=model->mat[j*6+i]=v*(which?scales[t]:1.0f) ;
+         for( ss=0 ; ss<3 ; ss++ )
+           tri[ss*15+k]=(v*(ss+1)+ss+0.3f*((k+ss)%3))*(which?1.0f:scales[t]) ;
+       }
+       r=THD_rsa_fit_cv(THD_RSA_CONDITIONS,3,6,tri,NULL,&fm,mv,NULL,
+                        axis?&cf:NULL,ws,weight,z,valid) ;
+       if( t==0 && which==0 ) reference[axis]=r ;
+       if( fabsf(r-reference[axis])>2e-6f || !closef(weight[0],1.0f) ) fail=1 ;
+       for( i=0 ; i<(axis?6:3) ; i++ ) if( !valid[i] ) fail=1 ;
+     }
+   for( i=0 ; i<45 ; i++ ) tri[i]=1.0e-20f ;
+   r=THD_rsa_fit_cv(THD_RSA_CONDITIONS,3,6,tri,NULL,&fm,mv,NULL,NULL,ws,weight,z,valid) ;
+   if( r!=0.0f || weight[0]!=0.0f ) fail=1 ;
+   for( i=0 ; i<3 ; i++ ) if( valid[i] ) fail=1 ;
+   THD_simmat_free(model) ; THD_rsa_fitws_free(ws) ;
+   if( fail ) fprintf(stderr,"FAIL fitted CV scale invariance/constant folds\n") ;
+   return fail ;
+}
+
+/* Decimal parsing must be exact even when strtod/float would erase a grid
+   violation, a large-offset spacing, or the signed 64-bit boundary. */
+static int measurement_grid_test( void )
+{
+   const char *scores[]={"5.8","5.30","15e-1","+1.000"} ;
+   const char *offset[]={"1000000000000000.0","1000000000000000.1","1000000000000000.3"} ;
+   const char *bounds[]={"-9223372036854775808","9223372036854775807","0"} ;
+   const char *longdec[]={"0",".100000000000000000000000000000000000001",
+                              ".300000000000000000000000000000000000003"} ;
+   const char *offgrid[]={"0","0.100000000000000000000000000000000000001"} ;
+   const char *too_big[]={"0","9223372036854775808"} ;
+   const char *too_small[]={"0","-9223372036854775809"} ;
+   const char *tiny[]={"0","1e-300","3e-300"} ;
+   const char *bad[]={"nan","inf","0x1p0","1e","1.2.3","1e2147483648"} ;
+   const char *badstep[]={"0","-0","-.1","nan","inf","0x1p0","1e-999","1e999"} ;
+   const char *pair[]={"0","1"} ;
+   THD_simmat *sm ; int ii,fail=0 ; char err[256] ;
+   sm=THD_simmat_from_grid_column(4,scores,"0.1",RUL_ABSDIFF,err,sizeof(err)) ;
+   if( !sm || sm->mat[1]!=0.5f || sm->mat[11]!=0.5f || !sm->is_dist ) fail=1 ;
+   THD_simmat_free(sm) ;
+   sm=THD_simmat_from_grid_column(3,offset,".1",RUL_ABSDIFF,err,sizeof(err)) ;
+   if( !sm || sm->mat[1]!=0.1f || sm->mat[2]!=0.3f || sm->mat[5]!=0.2f ) fail=1 ;
+   THD_simmat_free(sm) ;
+   sm=THD_simmat_from_grid_column(3,bounds,"1",RUL_ABSDIFF,err,sizeof(err)) ;
+   if( !sm || sm->mat[1]!=(float)18446744073709551615.0 ||
+       sm->mat[2]!=(float)9223372036854775808.0 ) fail=1 ;
+   THD_simmat_free(sm) ;
+   sm=THD_simmat_from_grid_column(3,longdec,longdec[1],RUL_EUCLID,err,sizeof(err)) ;
+   if( !sm || !closef(sm->mat[1],2.0f/3.0f) || sm->mat[2]!=0.0f ) fail=1 ;
+   THD_simmat_free(sm) ;
+   sm=THD_simmat_from_grid_column(2,offgrid,".1",RUL_ABSDIFF,err,sizeof(err)) ;
+   if( sm || !strstr(err,"off-grid") ) fail=1 ; THD_simmat_free(sm) ;
+   sm=THD_simmat_from_grid_column(2,too_big,"1",RUL_ABSDIFF,err,sizeof(err)) ;
+   if( sm || !strstr(err,"overflow") ) fail=1 ; THD_simmat_free(sm) ;
+   sm=THD_simmat_from_grid_column(2,too_small,"1",RUL_ABSDIFF,err,sizeof(err)) ;
+   if( sm || !strstr(err,"overflow") ) fail=1 ; THD_simmat_free(sm) ;
+   sm=THD_simmat_from_grid_column(3,tiny,"1e-300",RUL_EUCLID,err,sizeof(err)) ;
+   if( !sm || !closef(sm->mat[1],2.0f/3.0f) ) fail=1 ; THD_simmat_free(sm) ;
+   sm=THD_simmat_from_grid_column(3,tiny,"1e-300",RUL_ABSDIFF,err,sizeof(err)) ;
+   if( sm || !strstr(err,"float range") ) fail=1 ; THD_simmat_free(sm) ;
+   for( ii=0 ; ii<(int)(sizeof(bad)/sizeof(bad[0])) ; ii++ ){
+     pair[1]=bad[ii] ;
+     sm=THD_simmat_from_grid_column(2,pair,".1",RUL_ABSDIFF,err,sizeof(err)) ;
+     if( sm || err[0]=='\0' ) fail=1 ; THD_simmat_free(sm) ;
+   }
+   pair[1]="1" ;
+   for( ii=0 ; ii<(int)(sizeof(badstep)/sizeof(badstep[0])) ; ii++ ){
+     sm=THD_simmat_from_grid_column(2,pair,badstep[ii],RUL_ABSDIFF,err,sizeof(err)) ;
+     if( sm || err[0]=='\0' ) fail=1 ; THD_simmat_free(sm) ;
+   }
+   /* Exercise long division for non-power-of-ten steps and exponent shifts. */
+   for( ii=-50 ; ii<=50 ; ii++ ){
+     char token[32] ; const char *values[]={"0",token} ;
+     snprintf(token,sizeof(token),"%de-4",125*ii) ;
+     sm=THD_simmat_from_grid_column(2,values,".0125",RUL_ABSDIFF,err,sizeof(err)) ;
+     if( !sm || sm->mat[1]!=(float)(fabs((double)ii)*.0125) ) fail=1 ;
+     THD_simmat_free(sm) ;
+   }
+   if( fail ) fprintf(stderr,"FAIL exact decimal measurement grid\n") ;
+   return fail ;
+}
+
+/* 2026.12.8: regression cases for units, exact constants and float text ties. */
+static int numerical_edges_test(void)
+{
+   float tiny[5],huge[5],constant[190],v[12],before,after;
+   float tri[3]={0.123456791f,0.123456880f,0.7f},readback[9];
+   THD_simmat *sm=THD_simmat_new(3); THD_rdm_ws *ws=THD_rdm_ws_new(20,1);
+   THD_tri_design *design; float *x[1]={constant};
+   char name[128],header[128]; FILE *fp; int i,k,fail=0;
+   for(i=0;i<5;i++){tiny[i]=(i+1)*1e-23f;huge[i]=(i+1)*1e19f;}
+   if(THD_tri_corr(5,tiny,tiny,CMP_KTAUA,NULL,NULL)!=1.0f ||
+      THD_tri_corr(5,tiny,tiny,CMP_PEARSON,NULL,NULL)!=1.0f ||
+      THD_tri_corr(5,huge,huge,CMP_PEARSON,NULL,NULL)!=1.0f)fail=1;
+   for(i=0;i<190;i++)constant[i]=0.3f;
+   design=THD_tri_design_new(190,1,x,CMP_PEARSON,ws);
+   if(design)fail=1; THD_tri_design_free(design);
+   for(i=0;i<12;i++)v[i]=0.3f;
+   if(THD_onesamp_t(12,v)<1e29f)fail=1;
+   before=THD_p_to_z(1e-30f,1);after=THD_p_to_z(0,1);
+   if(!(after>=before) || after!=13 || THD_p_to_z(0,-1)!=-13)fail=1;
+   {
+     float f[12]={0,0,0,0,1,2,3,4,4,3,2,1};THD_simmat *checked;
+     for(k=SIM_PEARSON;k<=SIM_COSINE;k++){
+       checked=THD_rsa_condition_rdm_checked(3,4,f,k,0);
+       if(checked)fail=1;THD_simmat_free(checked);
+     }
+     checked=THD_rsa_condition_rdm_checked(3,4,f,SIM_EUCLID,0);
+     if(!checked)fail=1;THD_simmat_free(checked);
+   }
+   THD_tri_to_simmat(3,tri,sm);
+   for(k=0;k<2;k++){
+     snprintf(name,sizeof(name),"/tmp/afni_rsa_roundtrip_%ld.%s",(long)getpid(),k?"tsv":"1D");
+     unlink(name);
+     if(!THD_simmat_write_1D(name,sm)){fail=1;continue;}
+     fp=fopen(name,"r");if(!fp){fail=1;continue;}
+     if(k && (!fgets(header,sizeof(header),fp) || strcmp(header,"Col#0\tCol#1\tCol#2\n")))fail=1;
+     for(i=0;i<9;i++)if(fscanf(fp,"%f",readback+i)!=1 || readback[i]!=sm->mat[i])fail=1;
+     fclose(fp);unlink(name);
+   }
+   THD_simmat_free(sm);THD_rdm_ws_free(ws);
+   if(fail)fprintf(stderr,"FAIL numerical scales/constants/tails/roundtrip\n");
+   return fail;
+}
+
+/* Float affine duplicates (also nuisance columns) must not get unique betas;
+   a well-conditioned neighboring design must still fit. */
+static int design_identifiability_test(void)
+{
+   int i,fail=0; float a[190],b[190],y[190],beta[2],partial[2],p[2];
+   THD_simmat *models[2]={THD_simmat_new(20),THD_simmat_new(20)},*neural=THD_simmat_new(20);
+   THD_rdm_ws *ws=THD_rdm_ws_new(20,2);
+   for(i=0;i<190;i++){a[i]=(float)(sin(i*.73)+2);b[i]=1-a[i]/4;y[i]=(float)cos(i*.31);}
+   THD_tri_to_simmat(20,a,models[0]);THD_tri_to_simmat(20,b,models[1]);THD_tri_to_simmat(20,y,neural);
+   if(!THD_rdm_regress(neural,2,models,0,NULL,CMP_PEARSON,NULL,ws,beta,partial,p,NULL) ||
+      !isnan(beta[0]) || p[0]!=1)fail=1;
+   if(!THD_rdm_regress(neural,1,models,1,models+1,CMP_PEARSON,NULL,ws,beta,partial,p,NULL))fail=1;
+   {
+     int index[20],seen[20]; float by[190],bx[2][190],*cols[2]={bx[0],bx[1]};
+     float coef[2],bounds[4],*lo[2]={bounds,bounds+1},*hi[2]={bounds+2,bounds+3};
+     THD_resample_set rs;
+     memset(&rs,0,sizeof(rs));rs.nobs=20;rs.nresample=1;rs.index=index;
+     for(i=0;i<20;i++)index[i]=i;
+     if(THD_rsa_boot_isrsa_regress(neural,2,models,0,NULL,CMP_PEARSON,1,
+        &rs,ws,.05f,by,cols,coef,beta,seen,lo,hi,0)!=-1)fail=1;
+     for(i=0;i<4;i++)if(!isnan(bounds[i]))fail=1;
+   }
+   for(i=0;i<190;i++)b[i]+=(float)(.05*cos(i*.43));
+   THD_tri_to_simmat(20,b,models[1]);
+   if(THD_rdm_regress(neural,2,models,0,NULL,CMP_PEARSON,NULL,ws,beta,partial,p,NULL) ||
+      !isfinite(beta[0]) || !isfinite(beta[1]))fail=1;
+   THD_simmat_free(models[0]);THD_simmat_free(models[1]);THD_simmat_free(neural);THD_rdm_ws_free(ws);
+   if(fail)fprintf(stderr,"FAIL complete-design identifiability\n");return fail;
+}
+
+/* Identity-only sets must give p=1 and store the observed statistic in every
+   null family, even when rank preparation or residual reconstruction differs. */
+static int identity_roundoff_test(void)
+{
+   int n=100,m=THD_NTRI(100),t,i,c,fail=0;
+   THD_simmat *a=THD_simmat_new(n),*b=THD_simmat_new(n),*y=THD_simmat_new(n);
+   THD_rdm_ws *ws=THD_rdm_ws_new(n,2); PERM_scheme *sc=THD_perm_scheme_new(n); PERM_set *ps;
+   float *at=malloc(sizeof(float)*m),*bt=malloc(sizeof(float)*m),*yt=malloc(sizeof(float)*m);
+   float out[THD_NCOMMON],p[THD_NCOMMON],z[THD_NCOMMON],pn[THD_NCOMMON];
+   sc->exact=0;sc->nperm=1;ps=THD_perm_set_build(sc);srand48(111);
+   for(t=0;t<60;t++){
+     THD_permstat r;
+     for(i=0;i<m;i++){at[i]=(float)(drand48()*2-1);bt[i]=(float)(drand48()*2-1);yt[i]=at[i]+.1f*bt[i]+.03f*(float)drand48();}
+     THD_tri_to_simmat(n,at,a);THD_tri_to_simmat(n,bt,b);THD_tri_to_simmat(n,yt,y);
+     r=THD_mantel_corr(y,a,CMP_SPEARMAN,ps,ws,pn);
+     if(r.pval!=1 || pn[0]!=fabsf(r.stat))fail=1;
+     r=THD_mantel_contrast(y,a,b,CMP_SPEARMAN,ps,ws,pn);
+     if(r.pval!=1 || pn[0]!=fabsf(r.stat))fail=1;
+     THD_commonality(y,a,b,CMP_PEARSON,ps,ws,out,p,z,pn);
+     for(c=0;c<THD_NCOMMON;c++)if(p[c]!=1 || pn[c]!=fabsf(out[c]))fail=1;
+   }
+   free(at);free(bt);free(yt);THD_simmat_free(a);THD_simmat_free(b);THD_simmat_free(y);
+   THD_rdm_ws_free(ws);THD_perm_set_free(ps);THD_perm_scheme_free(sc);
+   if(fail)fprintf(stderr,"FAIL identity counts/null storage\n");return fail;
+}
+
+/* Independent two-variable normal-equation solution on identical training
+   subjects checks fitted weights, not just their much less sensitive cvR. */
+static int fit_collinear_weights_test(void)
+{
+   enum {N=20,M=190}; int i,s,fail=0,comp[2]={0,1};
+   float a[M],b[M],y[M],all[3*M],weights[2],fold[3];unsigned char valid[3];
+   double ma=0,mb=0,my=0,aa=0,ab=0,bb=0,ay=0,by=0,wa,wb;
+   THD_simmat *mv[2]={THD_simmat_new(N),THD_simmat_new(N)};
+   THD_rsa_fitmodel fm={2,comp,0};THD_rsa_fitws *fw=THD_rsa_fitws_new(THD_RSA_CONDITIONS,3,N,2);
+   for(i=0;i<M;i++){
+     a[i]=(float)sin(i*.41);b[i]=.9999f*a[i]+(float)(sqrt(1-.9999*.9999)*cos(i*.37));
+     y[i]=.7f*a[i]+.3f*b[i];ma+=a[i];mb+=b[i];my+=y[i];
+   }
+   ma/=M;mb/=M;my/=M;
+   for(i=0;i<M;i++){
+     double u=a[i]-ma,v=b[i]-mb,w=y[i]-my;
+     aa+=u*u;ab+=u*v;bb+=v*v;ay+=u*w;by+=v*w;
+   }
+   wa=(bb*ay-ab*by)/(aa*bb-ab*ab)*sqrt(aa/M);
+   wb=(aa*by-ab*ay)/(aa*bb-ab*ab)*sqrt(bb/M);
+   THD_tri_to_simmat(N,a,mv[0]);THD_tri_to_simmat(N,b,mv[1]);
+   for(s=0;s<3;s++)memcpy(all+s*M,y,sizeof(y));
+   THD_rsa_fit_cv(THD_RSA_CONDITIONS,3,N,all,NULL,&fm,mv,NULL,NULL,fw,weights,fold,valid);
+   if(THD_rsa_fitws_nonconverged(fw) || fabs(weights[0]-wa/(wa+wb))>2e-5)fail=1;
+   for(s=0;s<3;s++)if(!valid[s])fail=1;
+   /* A much worse conditioned unpenalized fit must report the sweep cap. */
+   for(i=0;i<M;i++){
+     b[i]=a[i]+(float)(1e-4*cos(i*.37));y[i]=.7f*a[i]+.3f*b[i];
+   }
+   THD_tri_to_simmat(N,b,mv[1]);
+   for(s=0;s<3;s++)memcpy(all+s*M,y,sizeof(y));
+   THD_rsa_fit_cv(THD_RSA_CONDITIONS,3,N,all,NULL,&fm,mv,NULL,NULL,fw,NULL,fold,valid);
+   if(THD_rsa_fitws_nonconverged(fw)!=3)fail=1;
+   for(s=0;s<3;s++)if(valid[s])fail=1;
+   THD_rsa_fitws_free(fw);THD_simmat_free(mv[0]);THD_simmat_free(mv[1]);
+   if(fail)fprintf(stderr,"FAIL collinear fitted weights: got %.9g expected %.9g\n",weights[0],wa/(wa+wb));
+   return fail;
+}
+
+/* Fractional five-run contrasts reproduce float accumulation order loss. */
+static float frand(void){ return (float)(drand48()*2-1); }
+static int runcontrast_precision_test(void){
+  int n=8, nrun=5, m=n*(n-1)/2, trial, nfail=0, ntrial=100, ru,i,j;
+  float w[5]={1.0f/3,1.0f/3,1.0f/3,-0.5f,-0.5f};
+  PERM_scheme *sc=THD_perm_scheme_new(n); sc->exact=0; sc->nperm=1;
+  PERM_set *ps=THD_perm_set_build(sc);
+  THD_rdm_ws *ws=THD_rdm_ws_new(n,1);
+  THD_simmat *neu[5], *mod=THD_simmat_new(n);
+  for(ru=0;ru<nrun;ru++) neu[ru]=THD_simmat_new(n);
+  float *ntri=malloc(sizeof(float)*m*nrun), rstat[5],rp[5],rz[5],ms,mp,mz,cs,cp,cz; double csum; int nge[5],cnge;
+  srand48(7);
+  for(trial=0;trial<ntrial;trial++){
+    for(i=0;i<n;i++)for(j=i+1;j<n;j++){
+      float v=frand(); mod->mat[i*n+j]=mod->mat[j*n+i]=v;
+      for(ru=0;ru<nrun;ru++){ float u=0.3f*v+frand(); neu[ru]->mat[i*n+j]=neu[ru]->mat[j*n+i]=u; }
+    }
+    THD_rsa_runresolved_mantel(neu,nrun,mod,NULL,CMP_PEARSON,ps,ws,ntri,rstat,rp,rz,&ms,&mp,&mz,
+       NULL,NULL,nge,1,w,&cs,&cp,&cz,NULL,&cnge,&csum);
+    if(cnge==0){ if(nfail<3) printf("trial %d: cstat=%.9g identity-null=%.9g  p=%g z=%g\n",trial,cs,csum,cp,cz); nfail++; }
+  }
+  if(nfail)fprintf(stderr,"FAIL run contrast identity: %d/%d\n",nfail,ntrial);
+  free(ntri);for(ru=0;ru<nrun;ru++)THD_simmat_free(neu[ru]);
+  THD_simmat_free(mod);THD_rdm_ws_free(ws);THD_perm_set_free(ps);THD_perm_scheme_free(sc);
+  return nfail!=0;
+}
+
+/* 2026.12.8: every commonality entry point must reject dependent transformed
+   models, including a three-way dependence with independent model pairs. */
+static int commonality_rank_test(void)
+{
+   enum {N=6,M=15,K=THD_NCOMMON3};
+   float a[M],b[M],c[M],y[M],out[K],p[K],z[K],sub[K];
+   THD_simmat *A=THD_simmat_new(N),*B=THD_simmat_new(N);
+   THD_simmat *C=THD_simmat_new(N),*Y=THD_simmat_new(N);
+   THD_rdm_ws *ws=THD_rdm_ws_new(N,3);
+   int metric,kind,i,fail=0,bad2,bad3;
+   if(!A||!B||!C||!Y||!ws)return 1;
+   for(metric=CMP_SPEARMAN;metric<=CMP_PEARSON;metric++)for(kind=0;kind<8;kind++){
+     if(kind==5 && metric==CMP_SPEARMAN)continue;
+     for(i=0;i<M;i++){
+       a[i]=(float)(i-7);b[i]=(float)((i*7)%17-8);c[i]=(float)((i*11)%19-9);
+       y[i]=(float)(sin(i*.73)+.2*a[i]);
+       if(kind==1)b[i]=a[i];
+       if(kind==2)b[i]=-a[i];
+       if(kind==3)b[i]=a[i]+1e-6f*b[i];
+       if(kind==4)c[i]=a[i];
+       if(kind==5)c[i]=a[i]+b[i];
+       if(kind==6)b[i]=0.3f;
+       if(kind==7 && i==0)b[i]=NAN;
+     }
+     THD_tri_to_simmat(N,a,A);THD_tri_to_simmat(N,b,B);
+     THD_tri_to_simmat(N,c,C);THD_tri_to_simmat(N,y,Y);
+     bad2=((kind>=1&&kind<=3)||kind>=6);bad3=(kind!=0);
+     if(!!THD_tri_commonality(M,y,a,b,metric,ws,out)!=bad2)fail=1;
+     if(!!THD_commonality(Y,A,B,metric,NULL,ws,out,p,z,NULL)!=bad2)fail=1;
+     if(bad2 && (!isnan(out[0])||p[0]!=1||z[0]!=0))fail=1;
+     if(!!THD_classic_commonality(1,N,y,A,B,metric,NULL,ws,out,p,z,NULL,sub)!=bad2)fail=1;
+     if(!!THD_tri_commonality3(M,y,a,b,c,metric,ws,out)!=bad3)fail=1;
+     if(!!THD_commonality3(Y,A,B,C,metric,NULL,ws,out,p,z,NULL)!=bad3)fail=1;
+     if(bad3 && (!isnan(out[0])||p[0]!=1||z[0]!=0))fail=1;
+     if(!!THD_classic_commonality3(1,N,y,A,B,C,metric,NULL,ws,out,p,z,NULL,sub)!=bad3)fail=1;
+   }
+   {
+     THD_resample_set *rs=THD_resample_set_build(N,20,31);
+     float yy[M],aa[M],bb[M],cc[M],draw[K*20],lo[K],hi[K],*lp[K],*hp[K];int seen[N];
+     for(i=0;i<K;i++){lp[i]=lo+i;hp[i]=hi+i;}
+     if(!rs)fail=1;
+     else{
+       if(THD_rsa_boot_isrsa_commonality(Y,A,A,CMP_PEARSON,rs,ws,.05f,
+          yy,aa,bb,draw,seen,lp,hp,0,0)!=-1 || !isnan(lo[0]) || !isnan(hi[0]))fail=1;
+       if(THD_rsa_boot_isrsa_commonality3(Y,A,B,A,CMP_PEARSON,rs,ws,.05f,
+          yy,aa,bb,cc,draw,seen,lp,hp,0,0)!=-1 || !isnan(lo[0]) || !isnan(hi[0]))fail=1;
+       THD_resample_set_free(rs);
+     }
+   }
+   THD_simmat_free(A);THD_simmat_free(B);THD_simmat_free(C);THD_simmat_free(Y);
+   THD_rdm_ws_free(ws);
+   if(fail)fprintf(stderr,"FAIL commonality rank validation and bootstrap failures\n");
    return fail;
 }
 
@@ -538,7 +929,10 @@ int main( void )
            +pearson_tie_precision_test()+pearson_lag_precision_test()
            +participant_outcome_test()+fitted_workflow_test()
            +resample_workflow_test()+bootstrap_workflow_test()+runresolved_test()
-           +phase_surrogate_test()+temporal_inference_test() ;
+           +phase_surrogate_test()+temporal_inference_test()
+           +feature_precision_test()+fit_scale_test()+measurement_grid_test()+commonality_rank_test()
+           +numerical_edges_test()+design_identifiability_test()
+           +identity_roundoff_test()+fit_collinear_weights_test()+runcontrast_precision_test() ;
    if( fail ) return 1 ;
    puts("PASS thd_rsa geometry, fitted CV, grouped resampling, bootstrap, run-resolved and temporal inference") ;
    return 0 ;

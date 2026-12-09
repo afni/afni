@@ -69,6 +69,672 @@
 afni_history_struct ptaylor_history[] = {
 /*=====BELOW THIS LINE=====*/
 
+{ 30, Nov , 2026 , PT , "afni" , MINOR , TYPE_ENHANCE,
+   "Enable more RGB-type handling in the GUI.",
+   "Specific updates relate to clusterizing and thresholding RGB data.\n"
+},
+
+{ 30, Nov , 2026 , PT , "@chauffeur_afni" , MINOR , TYPE_ENHANCE,
+   "Enable more RGB-type handling in snapshotting.",
+   "Specific updates relate to clusterizing and thresholding RGB data.\n"
+},
+
+{ 30, Nov , 2026 , PT , "3dClusterize" , MINOR , TYPE_ENHANCE,
+   "Enable more RGB-type handling.",
+   "Specific updates relate to clusterizing and thresholding RGB data.\n"
+},
+
+{ 23, Nov , 2026 , PT , "physio_calc.py" , MINOR , TYPE_NEW_OPT,
+   "Add '-do_scale_regress' to center and scale output regressors.",
+   "On by default, to improve numerical stability; save scaling in review.\n"
+},
+
+{ 23, Nov , 2026 , PT , "physio_calc.py" , MAJOR , TYPE_ENHANCE,
+   "Improve phase, endpoint and convolved-regressor handling.",
+   "Add '-retro_sign_mode', HRCRF modes and use of pre-scan physio data.\n"
+},
+
+{ 17, Nov , 2026 , PT , "apqc_make_tcsh.py" , MAJOR , TYPE_ENHANCE,
+   "Add line plots of variance-line principal components to APQC.",
+   "Extend the variance-line QC information beyond tables and images.\n"
+},
+
+{ 16, Nov , 2026 , PT , "launch_afni_docker.sh" , MINOR , TYPE_NEW_OPT,
+   "Add '-show_tags' to list available tags.",
+   "Also accept AFNI release tags with or without the AFNI_ prefix.\n"
+},
+
+{ 10, Nov , 2026 , PT , "align_epi_anat.py" , MINOR , TYPE_NEW_OPT,
+   "Add '-small_move' and '-medium_move' alignment options.",
+   "Provide more choices for the expected amount of initial misalignment.\n"
+},
+
+{ 8, Nov , 2026 , PT , "afni-general" , MINOR , TYPE_BUG_FIX,
+   "Include more core programs in CMake builds and packaging.",
+   "Add p2dsetstat, dsetstat2p and count_afni to the relevant lists.\n"
+},
+
+{ 6, Nov , 2026 , PT , "Dimon" , MINOR , TYPE_BUG_FIX,
+   "Add status checks and error exits.",
+   "Check more failures instead of continuing after them.\n"
+},
+
+{ 5, Nov , 2026 , PT , "apqc_make_tcsh.py" , MINOR , TYPE_BUG_FIX,
+   "Fix APQC checks for variance lines, templates and coefficient dsets.",
+   "Also apply RAI-to-RAS+ coordinate selection consistently in NiiVue.\n"
+},
+
+{ 4, Nov , 2026 , PT , "apqc_make_tcsh.py" , MAJOR , TYPE_ENHANCE,
+   "Include variance-line statistics in APQC HTML, when available.",
+   "Add the variance-line QC tables and associated viewing information.\n"
+},
+
+{ 30, Oct , 2026 , PT , "physio_calc.py" , MINOR , TYPE_ENHANCE,
+   "Improve peak/trough review, interval statistics and output logs.",
+   "Prevent duplicate extrema; report interval median and MAD in plots.\n"
+},
+
+{ 28, Oct , 2026 , PT , "afni" , MINOR , TYPE_ENHANCE,
+   "Keep the InstaCorr form/menu in sync with driven updates.",
+   "Update plugin settings when InstaCorr is controlled by commands.\n"
+},
+
+{ 27, Oct , 2026 , PT , "apqc_make_html.py" , MINOR , TYPE_ENHANCE,
+   "Add IC/GV buttons for variance-line warnings.",
+   "Jump to the first table entry for the initial viewing location.\n"
+},
+
+{ 26, Oct , 2026 , PT , "cs_symeig.c" , MINOR , TYPE_BUG_FIX,
+   "Improve eigensystem handling for two degenerate tensor eigenvalues.",
+   "Addresses a rare, idealized tensor case, with a checking script.\n"
+},
+
+{ 26, Oct , 2026 , PT , "csfft_OMP.c" , MAJOR , TYPE_BUG_FIX,
+   "Enforce independent twiddle storage across FFT cases.",
+   "Update the OpenMP FFT implementation and add a checking script.\n"
+},
+
+{ 26, Oct , 2026 , PT , "afni_refacer2" , MINOR , TYPE_ENHANCE,
+   "Add more processing status checks.",
+   "Also improve failure checks in @afni_refacer_run.\n"
+},
+
+{ 13, Oct , 2026 , PT , "obliquity_remover.py" , MINOR , TYPE_NEW_OPT,
+   "Add '-do_cp_nii_json' to copy NIfTI JSON sidecars.",
+   "Can copy sidecars for the input and child datasets; child prefixes\n"
+   "list.\n"
+},
+
+{ 8, Oct , 2026 , PT , "physio_calc.py" , MAJOR , TYPE_ENHANCE,
+   "Add potential-outlier checks and highlighting in physio review.",
+   "Use Mahalanobis distances; mark nonalternating respiratory extrema.\n"
+},
+
+{ 7, Oct , 2026 , PT , "physio_calc.py" , MAJOR , TYPE_ENHANCE,
+   "Expand physio inputs, regressor outputs and processing controls.",
+   "Separate slice/volume regressors; add RVTRRF/HRCRF and input checks.\n"
+},
+
+{ 19, Sep , 2026 , PT , "apsearch" , MINOR , TYPE_BUG_FIX,
+   "Repair completion-file writing and empty-file updates.",
+   "Also update build dependencies and handling of empty argument lists.\n"
+},
+
+{ 11, Sep , 2026 , PT , "3dWarpDrive" , MINOR , TYPE_NEW_OPT,
+   "Add '-setup_mask' for slicewise erosion/dilation.",
+   "Includes a new supporting automask function.\n"
+},
+
+{ 4, Sep , 2026 , PT , "afni-general" , MINOR , TYPE_ENHANCE,
+   "Add build and installation files for Ubuntu 26.04.",
+   "Includes Makefile.linux_ubuntu_26_64 and OS_notes setup files.\n"
+},
+
+{ 4, Sep , 2026 , PT , "afni" , MINOR , TYPE_ENHANCE,
+   "Allow letter-signed jump-to coordinates, such as '4r 3p 2i'.",
+   "Reject mixed letter and numerical sign conventions in one coordinate\n"
+   "set.\n"
+},
+
+{ 4, Sep , 2026 , PT , "apqc_make_html.py" , MINOR , TYPE_ENHANCE,
+   "Use bundled open fonts for more consistent APQC HTML display.",
+   "Add font files and their licenses; update HTML/CSS font selection.\n"
+},
+
+{ 28, Aug , 2026 , PT , "@chauffeur_afni" , MINOR , TYPE_ENHANCE,
+   "Log Xvfb startup output, displaying it when startup fails.",
+   "Keep routine terminal output quieter while retaining debugging details.\n"
+},
+
+{ 28, Aug , 2026 , PT , "apsearch" , MINOR , TYPE_MODIFY,
+   "Refresh the compiled program-option list.",
+   "Regenerate prog_opts.c with apsearch.\n"
+},
+
+{ 28, Aug , 2026 , PT , "@chauffeur_afni" , MINOR , TYPE_MODIFY,
+   "Enable pbar_thr_alpha by default.",
+   "Apply the threshold/alpha representation to saved colorbars by default.\n"
+},
+
+{ 28, Aug , 2026 , PT , "afni-general" , MINOR , TYPE_BUG_FIX,
+   "Guard against rare divisions by zero in rsfc.c.",
+   "Improve numerical handling of the affected RSFC case.\n"
+},
+
+{ 27, Aug , 2026 , PT , "afni-general" , MINOR , TYPE_BUG_FIX,
+   "Correct a misspelled CMake target.",
+   "A build-target correction, rather than a cosmetic spelling change.\n"
+},
+
+{ 25, Aug , 2026 , PT , "@auto_tlrc" , MINOR , TYPE_BUG_FIX,
+   "Avoid non-fatal errors when updating dataset view information.",
+   "Correct handling of view updates; also improve help readability.\n"
+},
+
+{ 24, Aug , 2026 , PT , "afni" , MINOR , TYPE_BUG_FIX,
+   "Restore hover help on macOS.",
+   "Update LiteClue/xutil behavior and text padding.\n"
+},
+
+{ 21, Aug , 2026 , PT , "afni" , MINOR , TYPE_BUG_FIX,
+   "Update prompt dialogs to address crashing behavior.",
+   "Includes additional changes for ARM macOS.\n"
+},
+
+{ 19, Aug , 2026 , PT , "afni-general" , MAJOR , TYPE_MODIFY,
+   "Replace the old Gaussian random-number generator implementation.",
+   "Add ziggurat library and wrappers; update callers and checking scripts.\n"
+},
+
+{ 11, Aug , 2026 , PT , "FIRdesign" , MINOR , TYPE_MODIFY,
+   "Modernize the underlying Remez library and build dependencies.",
+   "Update linking/includes and license/authorship information.\n"
+},
+
+{ 11, Aug , 2026 , PT , "afni-general" , MICRO , TYPE_REMOVE,
+   "Remove unused efence source files.",
+   "These files were not used in the codebase.\n"
+},
+
+{ 31, July , 2026 , PT , "open_apqc.py" , MINOR , TYPE_ENHANCE,
+   "Improve opening new browser windows on macOS and Linux.",
+   "Use OS- and browser-specific launch behavior before opening more tabs.\n"
+},
+
+{ 30, July , 2026 , PT , "open_apqc.py" , MINOR , TYPE_NEW_OPT,
+   "Add '-pause_tab0' to control the initial browser-tab pause.",
+   "Helps avoid unloaded tabs when opening many QC pages.\n"
+},
+
+{ 29, July , 2026 , PT , "physio_calc.py" , MINOR , TYPE_BUG_FIX,
+   "Update colormap access for matplotlib 3.11.",
+   "Repair plotting after a matplotlib API change.\n"
+},
+
+{ 6, July , 2026 , PT , "afni_refacer2" , MAJOR , TYPE_NEW_PROG,
+   "Add a new refacer program, extending @afni_refacer_run.",
+   "Developed as refacer_tool; includes updated reference-shell\n"
+   "preparation.\n"
+},
+
+{ 1, July , 2026 , PT , "3dSpaceTimeCorr2" , MINOR , TYPE_BUG_FIX,
+   "Fix crashes with unequal input lengths and array allocation.",
+   "Correct length-dependent indexing and intermittent segmentation faults.\n"
+},
+
+{ 1, July , 2026 , PT , "apqc_make_tcsh.py" , MINOR , TYPE_BUG_FIX,
+   "Show the grayplot with motion-only censoring.",
+   "Fix the case with motion censoring but no outlier censoring.\n"
+},
+
+{ 28, June , 2026 , PT , "3dSpaceTimeCorr2" , MINOR , TYPE_BUG_FIX,
+   "Use sample variance when Z-scoring.",
+   "Correct the variance convention in the new implementation.\n"
+},
+
+{ 26, June , 2026 , PT , "3dSpaceTimeCorr2" , MAJOR , TYPE_NEW_PROG,
+   "Add a parallelized version of 3dSpaceTimeCorr.",
+   "Includes '-out_Zcorr'; point users of the older program to this\n"
+   "version.\n"
+},
+
+{ 24, June , 2026 , PT , "afni-general" , MINOR , TYPE_MODIFY,
+   "Update recorded MCW license information to CC BY.",
+   "Update source notices, LICENSE.txt and generated copyright information.\n"
+},
+
+{ 17, June , 2026 , PT , "lib_torch_util.py" , MINOR , TYPE_ENHANCE,
+   "Start a library of PyTorch utility functions.",
+   "Include device-selection helpers, with later macOS selection updates.\n"
+},
+
+{ 21, May , 2026 , PT , "gen_cluster_table.py" , MAJOR , TYPE_NEW_PROG,
+   "Add a Python successor to gen_cluster_table.",
+   "Atlas-overlap and per-cluster reports, sorting and cluster-volume\n"
+   "output.\n"
+},
+
+{ 10, Apr , 2026 , PT , "@animal_warper" , MINOR , TYPE_BUG_FIX,
+   "Use sed instead of gas for more portable script behavior.",
+   "Improve compatibility across operating systems.\n"
+},
+
+{ 8, Apr , 2026 , PT , "@animal_warper" , MINOR , TYPE_BUG_FIX,
+   "Handle more auto_warp.py warp-dataset names and inverse transforms.",
+   "Update naming/concatenation logic and auto_warp.py reporting.\n"
+},
+
+{ 18, Mar , 2026 , PT , "fat_proc_align_anat_pair" , MINOR , TYPE_NEW_OPT,
+   "Add '-maxrot' and '-maxshf'.",
+   "Allow control of the permitted rotation and shift ranges.\n"
+},
+
+{ 5, Mar , 2026 , PT , "3dTrackID" , MINOR , TYPE_BUG_FIX,
+   "Check for a missing '-prefix' and exit with a useful message.",
+   "Avoid continuing without the required output prefix.\n"
+},
+
+{ 26, Feb , 2026 , PT , "gen_ss_review_table.py" , MINOR , TYPE_BUG_FIX,
+   "Report each comparison value correctly for multivalue quantities.",
+   "Do not repeat only the first value across ad3/n3/etc. table columns.\n"
+},
+
+{ 23, Feb , 2026 , PT , "fat_proc_align_anat_pair" , MINOR , TYPE_NEW_OPT,
+   "Add '-align_t2w_to_t1w' and '-do_use_cmass'.",
+   "Allow reversing the usual alignment direction and controlling cmass.\n"
+},
+
+{ 12, Feb , 2026 , PT , "colorbar_tool.py" , MINOR , TYPE_ENHANCE,
+   "Allow exponent values for the colorbar alpha ratio.",
+   "Expand the accepted alpha-ratio input syntax.\n"
+},
+
+{ 29, Jan , 2026 , PT , "afni_open" , MINOR , TYPE_ENHANCE,
+   "Recognize more text and image file types.",
+   "Expand extension-based file opening.\n"
+},
+
+{ 22, Jan , 2026 , PT , "obliquity_remover.py" , MINOR , TYPE_BUG_FIX,
+   "Fix a NameError in output-name handling.",
+   "Correct the undefined nobj reference in lib_obl_name.py.\n"
+},
+
+{ 19, Jan , 2026 , PT , "apqc_make_tcsh.py" , MINOR , TYPE_BUG_FIX,
+   "Handle surface processing without a blur step.",
+   "Avoid an error while generating QC for this processing combination.\n"
+},
+
+{ 14, Jan , 2026 , PT , "ap_run_simple_rest.tcsh" , MINOR , TYPE_NEW_OPT,
+   "Add '-anat_has_skull'.",
+   "Support anatomical inputs that still require skullstripping, e.g. SSW.\n"
+},
+
+{ 7, Jan , 2026 , PT , "sswarper2" , MINOR , TYPE_ENHANCE,
+   "Check for mismatched input/mask obliquity.",
+   "Also add the check to @SSwarper.\n"
+},
+
+{ 5, Jan , 2026 , PT , "@auto_tlrc" , MINOR , TYPE_ENHANCE,
+   "Reduce unnecessary warnings when refitting dataset space.",
+   "Avoid repeated warnings around internal '3drefit -space' calls.\n"
+},
+
+{ 30, Dec , 2025 , PT , "afni_system_check.py" , MINOR , TYPE_BUG_FIX,
+   "Handle an empty R-package list without errors.",
+   "Guard the package-list checks in lib_system_check.py.\n"
+},
+
+{ 18, Dec , 2025 , PT , "3dSpaceTimeCorr" , MINOR , TYPE_MODIFY,
+   "Allow time series with different lengths.",
+   "Remove the unnecessary equal-length restriction.\n"
+},
+
+{ 16, Dec , 2025 , PT , "3dAllineate" , MINOR , TYPE_ENHANCE,
+   "Avoid warnings when one transform is applied to multiple volumes.",
+   "Retain warnings for mismatched multiple-transform/multiple-volume\n"
+   "cases.\n"
+},
+
+{ 15, Dec , 2025 , PT , "3drefit" , MINOR , TYPE_ENHANCE,
+   "Reduce unnecessary warnings while changing space and view.",
+   "Make routine metadata updates less noisy.\n"
+},
+
+{ 8, Dec , 2025 , PT , "obliquity_remover.py" , MINOR , TYPE_BUG_FIX,
+   "Fix internal names and checks so processing completes.",
+   "Correct child-count/name errors and stop on input-processing failures.\n"
+},
+
+{ 5, Dec , 2025 , PT , "obliquity_remover.py" , MINOR , TYPE_MODIFY,
+   "Rename 3dObliquityRemover to obliquity_remover.py.",
+   "The initial development name was obliquity_tool.py.\n"
+},
+
+{ 4, Dec , 2025 , PT , "obliquity_tool.py" , MAJOR , TYPE_NEW_PROG,
+   "Add a program to manage removing and passing along obliquity.",
+   "Subsequently renamed 3dObliquityRemover, then obliquity_remover.py.\n"
+},
+
+{ 1, Dec , 2025 , PT , "gen_cluster_table" , MINOR , TYPE_NEW_OPT,
+   "Optionally report sign information within each cluster.",
+   "Add '-input_dat' and '-dat_column_as_sign'.\n"
+},
+
+{ 14, Nov , 2025 , PT , "colorbar_tool.py" , MINOR , TYPE_NEW_OPT,
+   "Add '-do_autorotate' and improve internal colorbar handling.",
+   "More control when preparing colorbar images.\n"
+},
+
+{ 13, Nov , 2025 , PT , "afni-general" , MICRO , TYPE_BUG_FIX,
+   "Update the Xcode version used by CircleCI.",
+   "Maintain the macOS build configuration.\n"
+},
+
+{ 26, Sep , 2025 , PT , "gen_cluster_table" , MINOR , TYPE_BUG_FIX,
+   "Handle the case of no atlas overlaps without seq errors.",
+   "Warn separately for absent overlaps; also clean the working directory.\n"
+},
+
+{ 22, Sep , 2025 , PT , "roi_stats_warnings.py" , MINOR , TYPE_BUG_FIX,
+   "Correct TSNR warning levels according to processing blur status.",
+   "Use the had_blur setting when evaluating the table.\n"
+},
+
+{ 19, Sep , 2025 , PT , "open_apqc.py" , MINOR , TYPE_NEW_OPT,
+   "Add '-find_infiles' to locate index.html files via shell find.",
+   "Simplify collecting QC reports from directory trees.\n"
+},
+
+{ 18, Sep , 2025 , PT , "afni_proc.py" , MINOR , TYPE_BUG_FIX,
+   "Improve failure handling for invalid 3dToutcount polort values.",
+   "Check/report the failure in AP, with related 3dToutcount message\n"
+   "updates.\n"
+},
+
+{ 18, Sep , 2025 , PT , "apqc_make_tcsh.py" , MINOR , TYPE_BUG_FIX,
+   "Correct errts_blur selection when AP did not apply blurring.",
+   "Use the appropriate residual data for vstat seed correlations.\n"
+},
+
+{ 10, Sep , 2025 , PT , "apqc_make_tcsh.py" , MAJOR , TYPE_ENHANCE,
+   "Expand QC-only blurring and thresholded colorbar display.",
+   "Add '-can_add_blur'; support unblurred processing and scaled variance\n"
+   "QC.\n"
+},
+
+{ 10, Sep , 2025 , PT , "apqc_make_tcsh.py" , MINOR , TYPE_ENHANCE,
+   "Allow a local QC rebuild with just '-run' from the results directory.",
+   "Simplify rerunning QC without repeating the usual input options.\n"
+},
+
+{ 8, Sep , 2025 , PT , "afni_open" , MINOR , TYPE_NEW_OPT,
+   "Add '-s' for opening spreadsheets.",
+   "Also recognize .xls and .xlsx files by their extensions.\n"
+},
+
+{ 28, Aug , 2025 , PT , "colorbar_tool.py" , MINOR , TYPE_BUG_FIX,
+   "Correct use of '-orth_frac'.",
+   "Apply the requested orthogonal fading fraction.\n"
+},
+
+{ 14, Aug , 2025 , PT , "gtkyd_check.py" , MINOR , TYPE_NEW_OPT,
+   "Check presence and values of specified JSON-sidecar keys.",
+   "Add '-sidecar_has_keys' and '-sidecar_val_keys'.\n"
+},
+
+{ 6, Aug , 2025 , PT , "gen_ss_review_table.py" , MINOR , TYPE_NEW_OPT,
+   "Add VARY_PM comparisons with a user-provided tolerance.",
+   "Useful for floating point comparisons of values that may vary a little.\n"
+},
+
+{ 6, Aug , 2025 , PT , "gtkyd_check.py" , MINOR , TYPE_BUG_FIX,
+   "Handle mixed NIfTI and BRIK/HEAD inputs with NIfTI checks.",
+   "Avoid applying incompatible format checks to the mixed input list.\n"
+},
+
+{ 20, July , 2025 , PT , "align_epi_anat.py" , MINOR , TYPE_BUG_FIX,
+   "Restore '-large_move' after it was removed in a help update.",
+   "Keep the newly added movement option available.\n"
+},
+
+{ 17, July , 2025 , PT , "align_epi_anat.py" , MINOR , TYPE_NEW_OPT,
+   "Add '-large_move', like '-giant_move' without center-of-mass alignment.",
+   "Provide another choice for handling large initial displacements.\n"
+},
+
+{ 2, July , 2025 , PT , "3dLocalUnifize" , MINOR , TYPE_NEW_OPT,
+   "Add '-automask_tool' and '-automask_opts'.",
+   "Provide more control over automatic mask creation.\n"
+},
+
+{ 26, June , 2025 , PT , "@SUMA_Make_Spec_FS" , MINOR , TYPE_BUG_FIX,
+   "Exclude expanded FreeSurfer 8 CSF from the whole-brain mask.",
+   "Keep fs_parc_wb_mask.nii.gz comparable with earlier FS-derived masks.\n"
+},
+
+{ 17, June , 2025 , PT , "apqc_make_tcsh.py" , MINOR , TYPE_BUG_FIX,
+   "Handle a tlrc block without '-volreg_tlrc_warp' more generally.",
+   "Improve main-dataset and space selection for QC.\n"
+},
+
+{ 17, June , 2025 , PT , "@chauffeur_afni" , MINOR , TYPE_NEW_OPT,
+   "Apply thresholding/alpha fading to saved colorbars.",
+   "Introduced as '-pbar_use_alpha', then renamed '-pbar_thr_alpha'.\n"
+},
+
+{ 16, June , 2025 , PT , "gen_ss_review_table.py" , MINOR , TYPE_BUG_FIX,
+   "Fix a variable-name collision in Z-score comparisons.",
+   "Avoid 'ro_val_is_outlier: unknown comp: 0' errors with ZLT and similar\n"
+   "ops.\n"
+},
+
+{ 10, June , 2025 , PT , "@chauffeur_afni" , MINOR , TYPE_BUG_FIX,
+   "Check threshold sidedness when clustering.",
+   "Validate the requested sidedness before making cluster displays.\n"
+},
+
+{ 6, June , 2025 , PT , "@djunct_4d_imager" , MINOR , TYPE_NEW_OPT,
+   "Enable '-set_dicom_xyz' for selecting the viewing location.",
+   "Also add '-blowup' control and restore '-no_clean'.\n"
+},
+
+{ 23, May , 2025 , PT , "find_variance_lines.tcsh" , MINOR , TYPE_BUG_FIX,
+   "Fix statistics-dataset/script naming with '-suffix_qc'.",
+   "Carry the user-selected QC suffix through these outputs.\n"
+},
+
+{ 23, May , 2025 , PT , "apqc_make_tcsh.py" , MINOR , TYPE_ENHANCE,
+   "Recognize more tedana combination methods in mecho QC.",
+   "Include the MEICA-group m_tedana and m_tedort method variants.\n"
+},
+
+{ 20, May , 2025 , PT , "find_variance_lines.tcsh" , MINOR , TYPE_ENHANCE,
+   "Add @chauffeur_afni-based QC image functionality.",
+   "Provide additional visualization of the variance-line results.\n"
+},
+
+{ 14, May , 2025 , PT , "3dLocalstat" , MINOR , TYPE_NEW_OPT,
+   "Add 'rankinv' and 'frankinv' statistics.",
+   "Also correct the existing rank and frank calculations.\n"
+},
+
+{ 11, May , 2025 , PT , "3dLocalUnifize" , MINOR , TYPE_NEW_OPT,
+   "Add '-sharpen_with_phi'.",
+   "Allow an additional sharpening control in local unifizing.\n"
+},
+
+{ 8, May , 2025 , PT , "find_variance_lines.tcsh" , MINOR , TYPE_ENHANCE,
+   "Create a 3dDeconvolve command when '-num_pc' is used.",
+   "Support regression using the requested variance-line components.\n"
+},
+
+{ 7, May , 2025 , PT , "find_variance_lines.tcsh" , MINOR , TYPE_NEW_OPT,
+   "Add '-suffix_qc' for subject-specific QC filenames.",
+   "Allow QC outputs from multiple subjects to have unique names.\n"
+},
+
+{ 1, May , 2025 , PT , "find_variance_lines.tcsh" , MAJOR , TYPE_ENHANCE,
+   "Calculate principal components of variance-line clusters.",
+   "Include intermediate cluster results and improve empty-result handling.\n"
+},
+
+{ 30, Apr , 2025 , PT , "sswarper2" , MINOR , TYPE_NEW_OPT,
+   "Enable '-penfac'.",
+   "Pass the penalty-factor setting through to the warping workflow.\n"
+},
+
+{ 29, Apr , 2025 , PT , "@xyz_to_ijk" , MINOR , TYPE_BUG_FIX,
+   "Ignore obliquity when converting XYZ to IJK for GUI matching.",
+   "Make the returned voxel indices match the AFNI GUI coordinates.\n"
+},
+
+{ 15, Apr , 2025 , PT , "align_epi_anat.py" , MINOR , TYPE_BUG_FIX,
+   "Create intermediate output directories recursively.",
+   "Use unaliased 'mkdir -p' so existing parent directories are OK.\n"
+},
+
+{ 11, Apr , 2025 , PT , "adjunct_atlas_points_to_labeltable" ,
+   MINOR , TYPE_NEW_OPT,
+   "Sort label tables by integer ROI values by default.",
+   "Add an option to retain the previous ordering instead.\n"
+},
+
+{ 27, Mar , 2025 , PT , "@SSwarper" , MINOR , TYPE_MODIFY,
+   "Remove internal '-iwarp' usage.",
+   "Update inverse-warp handling and direct users to sswarper2 in help.\n"
+},
+
+{ 27, Mar , 2025 , PT , "map_ap_to_deriv.py" , MINOR , TYPE_BUG_FIX,
+   "Handle NO_STATS in resting-state processing.",
+   "Avoid an error when no statistical dataset is expected.\n"
+},
+
+{ 26, Mar , 2025 , PT , "@animal_warper" , MINOR , TYPE_MODIFY,
+   "Stop requesting inverse warps from auto_warp.py with '-iwarp'.",
+   "Update the internal warping workflow.\n"
+},
+
+{ 26, Mar , 2025 , PT , "colorbar_tool.py" , MINOR , TYPE_BUG_FIX,
+   "Use a random string in temporary filenames.",
+   "Avoid filename collisions when multiple instances run concurrently.\n"
+},
+
+{ 25, Mar , 2025 , PT , "sswarper2" , MINOR , TYPE_NEW_OPT,
+   "Add '-mask_apply' and more status checks.",
+   "Extend masking control and improve failure reporting.\n"
+},
+
+{ 25, Mar , 2025 , PT , "sswarper2" , MINOR , TYPE_MODIFY,
+   "Stop using '-iwarp' internally in 3dNwarpApply.",
+   "Update the inverse-warp application workflow.\n"
+},
+
+{ 18, Mar , 2025 , PT , "chauffeur_map_rois" , MAJOR , TYPE_NEW_PROG,
+   "Make ROI-based images of effect estimates and statistics.",
+   "Support transparent thresholding for regional result displays.\n"
+},
+
+{ 17, Mar , 2025 , PT , "apqc_make_html.py" , MINOR , TYPE_ENHANCE,
+   "Display session and task identification when available.",
+   "Add session information at the page top and in the TOP hover text.\n"
+},
+
+{ 17, Mar , 2025 , PT , "apqc_make_html.py" , MINOR , TYPE_ENHANCE,
+   "Double-click top-row buttons to navigate all open QC tabs.",
+   "Extend synchronized navigation to the top-row controls.\n"
+},
+
+{ 10, Mar , 2025 , PT , "afni-general" , MINOR , TYPE_ENHANCE,
+   "Update Ubuntu 22.04 installation instructions for newer R.",
+   "Include repository-key and dependency updates for R packages.\n"
+},
+
+{ 4, Mar , 2025 , PT , "adjunct_deob_around_origin" , MINOR , TYPE_NEW_OPT,
+   "Add '-write_aff_mats' to save the obliquity transforms.",
+   "Record affine matrices representing the original obliquity.\n"
+},
+
+{ 26, Feb , 2025 , PT , "colorbar_tool.py" , MINOR , TYPE_NEW_OPT,
+   "Add '-in_cbar_name' to create a colorbar from its known name.",
+   "Use the new adjunct_cbar_out helper to obtain AFNI colorbar\n"
+   "definitions.\n"
+},
+
+{ 12, Feb , 2025 , PT , "3dLocalstat" , MINOR , TYPE_NEW_OPT,
+   "Add the 'osfilt' statistic.",
+   "Match the OSfilt image-projection functionality in the AFNI GUI.\n"
+},
+
+{ 7, Feb , 2025 , PT , "apqc_make_tcsh.py" , MINOR , TYPE_ENHANCE,
+   "Expand QC main-dataset fallbacks for partial processing.",
+   "Allow more QC HTML content when the full AP workflow was not run.\n"
+},
+
+{ 3, Feb , 2025 , PT , "colorbar_tool.py" , MAJOR , TYPE_NEW_PROG,
+   "Add a program for editing and preparing colorbar images.",
+   "Support fading, outlines, thresholding and other colorbar features.\n"
+},
+
+{ 14, Jan , 2025 , PT , "physio_calc.py" , MINOR , TYPE_NEW_OPT,
+   "Add '-load_proc_*' options for previously selected extrema.",
+   "Read saved peaks/troughs instead of estimating all points again.\n"
+},
+
+{ 6, Jan , 2025 , PT , "@chauffeur_afni" , MINOR , TYPE_NEW_OPT,
+   "Add '-olay_boxed_color'.",
+   "Control the color used for boxed overlays.\n"
+},
+
+{ 31, Oct , 2024 , PT , "afni" , MINOR , TYPE_BUG_FIX,
+   "Update statistical method labels and guard zero denominators.",
+   "Handle empty/constant time series in supporting statistical functions.\n"
+},
+
+{ 29, Oct , 2024 , PT , "apqc_make_tcsh.py" , MINOR , TYPE_BUG_FIX,
+   "Fix ROI TSNR-stat handling when regenerating APQC HTML.",
+   "Avoid modifying a list while iterating over it.\n"
+},
+
+{ 16, Oct , 2024 , PT , "SUMA" , MINOR , TYPE_BUG_FIX,
+   "Attempt to fix background toggling with the B key.",
+   "Update SUMA background toggling with the B key.\n"
+},
+
+{ 11, Oct , 2024 , PT , "3dExtrema" , MINOR , TYPE_MODIFY,
+   "Allow a mask as small as one voxel.",
+   "Reduce the minimum permitted mask size.\n"
+},
+
+{ 9, Oct , 2024 , PT , "gtkyd_check.py" , MINOR , TYPE_NEW_OPT,
+   "Add '-id_keeps_dirs'.",
+   "Keep directory information in IDs and dataset-list output filenames.\n"
+},
+
+{ 8, Oct , 2024 , PT , "afni-general" , MICRO , TYPE_MODIFY,
+   "Update tests to use 'poll_interval'.",
+   "Replace deprecated 'poll_intervall' spelling in test calls.\n"
+},
+
+{ 7, Oct , 2024 , PT , "gtkyd_check.py" , MINOR , TYPE_MODIFY,
+   "Rename gtkyd_check to gtkyd_check.py and add has_sidecar.",
+   "Make the Python program name explicit and report JSON-sidecar presence.\n"
+},
+
+{ 27, Sep , 2024 , PT , "3dZeropad" , MINOR , TYPE_MODIFY,
+   "Make pad-to-multiple operations add slices away from the origin.",
+   "Change pad2mult and related padding behavior to preserve that side.\n"
+},
+
+{ 26, Sep , 2024 , PT , "sswarper2" , MINOR , TYPE_NEW_OPT,
+   "Add '-post_aff_tol'.",
+   "Provide more control over the post-affine tolerance.\n"
+},
+
+{ 18, Sep , 2024 , PT , "sswarper2" , MINOR , TYPE_BUG_FIX,
+   "Fix a final-report crash when '-skipwarp' is used.",
+   "Allow the no-nonlinear-warp case to finish reporting.\n"
+},
+
 { 11, Sep , 2024 , PT , "gtkyd_check" , MINOR , TYPE_REMOVE,
    "Remove the *tcsh script* version of gtkyd_check.",
    "This has now been superseded by a Python version of same name.\n"
@@ -79,9 +745,337 @@ afni_history_struct ptaylor_history[] = {
    "Much faster way of checking/tabulating a glob of datasets for properties.\n"
 },
 
+{ 4, Sep , 2024 , PT , "gen_ss_review_table.py" , MINOR , TYPE_NEW_OPT,
+   "Add ZLT, ZLE and related Z-score-based comparison operators.",
+   "Let the user specify thresholds in Z-score units.\n"
+},
+
+{ 26, Aug , 2024 , PT , "@chauffeur_afni" , MINOR , TYPE_BUG_FIX,
+   "Apply the subbrick selector to the automask reference-box underlay.",
+   "Use the requested volume when creating the focus box.\n"
+},
+
+{ 22, Aug , 2024 , PT , "@djunct_4d_imager" , MINOR , TYPE_NEW_OPT,
+   "Add controls for view directions and scaling modes.",
+   "New opts: -no_cor, -no_axi, -no_sag, -no_sepscl and -no_onescl.\n"
+},
+
+{ 15, Aug , 2024 , PT , "3dinfo" , MINOR , TYPE_NEW_OPT,
+   "Add '-is_slice_timing_nz'.",
+   "Check whether slice timing exists and has nonzero values.\n"
+},
+
+{ 13, Aug , 2024 , PT , "afni-general" , MINOR , TYPE_BUG_FIX,
+   "Avoid eroding/dilating 2D weighting datasets in 3D alignment.",
+   "Update mri_warp3D_align.c for the 2D case.\n"
+},
+
+{ 7, Aug , 2024 , PT , "gen_ss_review_table.py" , MINOR , TYPE_NEW_OPT,
+   "Add '-join_values'.",
+   "Provide another way to organize values in the review table.\n"
+},
+
+{ 6, Aug , 2024 , PT , "3dinfo" , MINOR , TYPE_BUG_FIX,
+   "Correct '-header_line' output.",
+   "Make the requested header output match the reported quantities.\n"
+},
+
+{ 5, Aug , 2024 , PT , "@animal_warper" , MINOR , TYPE_BUG_FIX,
+   "Correct application of intermediate shifts.",
+   "Fix how intermediate spatial shifting is carried through processing.\n"
+},
+
+{ 19, July , 2024 , PT , "gtkyd_check" , MINOR , TYPE_ENHANCE,
+   "Improve input checks and dataset-property table fields.",
+   "Separate min/max fields, improve uniqueness and remove a testing exit.\n"
+},
+
+{ 16, July , 2024 , PT , "afni-general" , MICRO , TYPE_MODIFY,
+   "Update the Docker version used by CircleCI.",
+   "Replace a deprecated version in the CI configuration.\n"
+},
+
+{ 15, July , 2024 , PT , "sswarper2" , MINOR , TYPE_BUG_FIX,
+   "Use count_afni instead of count.",
+   "Also update ap_run_simple_rest_me.tcsh to avoid command-name conflicts.\n"
+},
+
+{ 2, July , 2024 , PT , "@chauffeur_afni" , MINOR , TYPE_BUG_FIX,
+   "Handle clustering when no clusters are found.",
+   "Avoid failing while preparing empty cluster results.\n"
+},
+
+{ 19, June , 2024 , PT , "apqc_make_tcsh.py" , MINOR , TYPE_ENHANCE,
+   "Add user-atlas/ROI TSNR tables to the warnings section.",
+   "Extend APQC and roi_stats_warnings.py for user-supplied regions.\n"
+},
+
+{ 14, June , 2024 , PT , "physio_calc.py" , MINOR , TYPE_NEW_OPT,
+   "Add '-img_per_line'.",
+   "Control how much physiological time series is shown per plot line.\n"
+},
+
+{ 5, June , 2024 , PT , "physio_calc.py" , MINOR , TYPE_ENHANCE,
+   "High-pass filter cardiac data before estimating extrema.",
+   "Reduce problems caused by large baseline bumps in cardiac time series.\n"
+},
+
+{ 30, May , 2024 , PT , "desphinxify" , MINOR , TYPE_NEW_PROG,
+   "Add a wrapper for common nonhuman-data orientation steps.",
+   "Provide the desphinxify processing helper.\n"
+},
+
+{ 27, May , 2024 , PT , "physio_calc.py" , MINOR , TYPE_NEW_OPT,
+   "Add '-do_extend_bp_resp'.",
+   "Allow control of the respiratory bandpass extension behavior.\n"
+},
+
+{ 23, May , 2024 , PT , "1dplot.py" , MINOR , TYPE_NEW_OPT,
+   "Add '-yfiles_pm' and '-ylim_use_pm' for filled plot intervals.",
+   "Display plus/minus ranges around plotted lines.\n"
+},
+
+{ 23, May , 2024 , PT , "SUMA" , MINOR , TYPE_BUG_FIX,
+   "Correct RGB definitions for several continuous colorbars.",
+   "Viridis, Plasma, Magma, GoogleTurbo and Inferno; update supplement\n"
+   "files.\n"
+},
+
+{ 23, May , 2024 , PT , "3dTsplit4D" , MINOR , TYPE_NEW_OPT,
+   "Add '-bids_deriv' for output-name management.",
+   "Extend naming controls for split-volume outputs.\n"
+},
+
+{ 17, May , 2024 , PT , "map_ap_to_deriv.py" , MAJOR , TYPE_NEW_PROG,
+   "Map afni_proc.py results into a derivatives directory structure.",
+   "Include subject/session naming, stats datasets, logs and backup\n"
+   "controls.\n"
+},
+
+{ 2, May , 2024 , PT , "apqc_make_tcsh.py" , MINOR , TYPE_BUG_FIX,
+   "Avoid making volume seed maps when AP uses a surf block.",
+   "Fix a crash during surface-processing QC generation.\n"
+},
+
+{ 29, Apr , 2024 , PT , "afni-general" , MINOR , TYPE_ENHANCE,
+   "Add Ubuntu 24.04 installation scripts.",
+   "Provide OS_notes setup files under other_builds.\n"
+},
+
+{ 29, Apr , 2024 , PT , "afni-general" , MINOR , TYPE_ENHANCE,
+   "Add Rocky Linux 8 installation files.",
+   "Provide OS_notes setup instructions for the documentation workflow.\n"
+},
+
+{ 23, Apr , 2024 , PT , "3dCM" , MINOR , TYPE_NEW_OPT,
+   "Make center coordinates consistent and add '-rep_xyz_orient'.",
+   "Default to RAI for more center types; improve input/mask grid checks.\n"
+},
+
+{ 22, Apr , 2024 , PT , "apqc_make_tcsh.py" , MINOR , TYPE_ENHANCE,
+   "Include vstat maps for ORIG and unrecognized TLRC spaces.",
+   "Select seed locations when predefined space-specific seeds are absent.\n"
+},
+
+{ 18, Apr , 2024 , PT , "apqc_make_tcsh.py" , MINOR , TYPE_ENHANCE,
+   "Support multi-echo FMRI in IC/GV viewing scripts.",
+   "Use reg_echo information and improve underlay selection.\n"
+},
+
+{ 18, Apr , 2024 , PT , "3dAutobox" , MINOR , TYPE_NEW_OPT,
+   "Add '-extent_xyz_quiet'.",
+   "Provide quiet reporting of coordinate extents.\n"
+},
+
+{ 18, Apr , 2024 , PT , "adjunct_middle_pair_mask" , MINOR , TYPE_NEW_PROG,
+   "Find two middling seed locations for APQC HTML.",
+   "Support original-space and otherwise unseeded template-space data.\n"
+},
+
+{ 5, Apr , 2024 , PT , "gen_cluster_table" , MAJOR , TYPE_NEW_PROG,
+   "Add cluster-report generation with atlas information.",
+   "Also add adjunct_atlas_points_to_labeltable for supporting label\n"
+   "tables.\n"
+},
+
+{ 5, Apr , 2024 , PT , "@Install_RAT_DEMO_REST" , MINOR , TYPE_NEW_PROG,
+   "Add an installer for a rat FMRI processing demonstration.",
+   "Provide the RAT_DEMO_REST example data/workflow.\n"
+},
+
+{ 5, Apr , 2024 , PT , "3dClusterize" , MINOR , TYPE_BUG_FIX,
+   "Fix p-value thresholding for one-sided statistics.",
+   "Correct handling of the 'p=...' threshold syntax in this case.\n"
+},
+
 { 21, Mar , 2024 , PT , "gtkyd_check" , MINOR , TYPE_NEW_PROG,
    "Add new program to make summaries of data file properties.",
    "Glob many datasets, get tables to compare for similarities/diffs.\n"
+},
+
+{ 21, Mar , 2024 , PT , "3dinfo" , MINOR , TYPE_NEW_OPT,
+   "Add '-n3'.",
+   "Report the three spatial dataset dimensions together.\n"
+},
+
+{ 17, Mar , 2024 , PT , "apqc_make_html.py" , MAJOR , TYPE_ENHANCE,
+   "Synchronize navigation across open APQC HTML pages.",
+   "Also improve saving/clearing comments and ratings.\n"
+},
+
+{ 11, Mar , 2024 , PT , "apqc_make_tcsh.py" , MINOR , TYPE_ENHANCE,
+   "Add a warning for possible saturation at value 4095.",
+   "Extend the APQC warnings information.\n"
+},
+
+{ 5, Mar , 2024 , PT , "apqc_make_tcsh.py" , MAJOR , TYPE_ENHANCE,
+   "Display ROI shape and TSNR statistics in APQC HTML.",
+   "Integrate compute_ROI_stats outputs and supporting table evaluation.\n"
+},
+
+{ 1, Mar , 2024 , PT , "3dinfo" , MINOR , TYPE_NEW_OPT,
+   "Add '-is_labeltable'.",
+   "Check whether the dataset contains a label table.\n"
+},
+
+{ 25, Feb , 2024 , PT , "lib_roi_stats.py" , MINOR , TYPE_ENHANCE,
+   "Add colored evaluation of compute_ROI_stats.tcsh tables.",
+   "Provide supporting ROI shape/TSNR table checks and output formatting.\n"
+},
+
+{ 24, Feb , 2024 , PT , "compute_ROI_stats.tcsh" , MINOR , TYPE_ENHANCE,
+   "Allow subbrick selectors on the ROI dataset.",
+   "Also add global argument parsing.\n"
+},
+
+{ 22, Feb , 2024 , PT , "adjunct_deob_around_origin" , MINOR , TYPE_NEW_PROG,
+   "Wrap useful 3drefit obliquity operations around the origin.",
+   "Provide a script for a common obliquity-removal workflow.\n"
+},
+
+{ 12, Feb , 2024 , PT , "sswarper2" , MAJOR , TYPE_NEW_PROG,
+   "Add sswarper2 to the distribution.",
+   "New skullstripping/nonlinear alignment script in the SSW family.\n"
+},
+
+{ 29, Jan , 2024 , PT , "3dLocalUnifize" , MINOR , TYPE_BUG_FIX,
+   "Improve '-local_mask' handling when a mask dataset is provided.",
+   "Correct behavior for an explicitly supplied mask.\n"
+},
+
+{ 25, Jan , 2024 , PT , "apqc_make_tcsh.py" , MINOR , TYPE_BUG_FIX,
+   "Avoid a vreg TSNR crash with '-remove_preproc_files'.",
+   "Check for removed preprocessing files before using them.\n"
+},
+
+{ 25, Jan , 2024 , PT , "apqc_make_tcsh.py" , MINOR , TYPE_BUG_FIX,
+   "Recognize MNI_2009c_asym for resting-state seed maps.",
+   "Restore vstat seed-map display for the more specific SSW space name.\n"
+},
+
+{ 10, Jan , 2024 , PT , "physio_calc.py" , MINOR , TYPE_BUG_FIX,
+   "Fix a prefilter median edge case that produced NaNs.",
+   "Correct processing at the affected boundary.\n"
+},
+
+{ 5, Jan , 2024 , PT , "apqc_make_html.py" , MINOR , TYPE_BUG_FIX,
+   "Update NiiVue integration after display-breaking API changes.",
+   "Make underlay/overlay/threshold loading more stable.\n"
+},
+
+{ 21, Dec , 2023 , PT , "physio_calc.py" , MINOR , TYPE_BUG_FIX,
+   "Do not move extrema while the plot Zoom/Pan tool is active.",
+   "Keep navigation gestures separate from interactive point editing.\n"
+},
+
+{ 21, Dec , 2023 , PT , "physio_calc.py" , MINOR , TYPE_BUG_FIX,
+   "Fix output naming when the requested filename contains dots.",
+   "Keep the output prefix intact.\n"
+},
+
+{ 27, Nov , 2023 , PT , "physio_calc.py" , MINOR , TYPE_ENHANCE,
+   "Show the overlap between physiological recordings and FMRI.",
+   "Add shaded patches to the QC plots.\n"
+},
+
+{ 26, Nov , 2023 , PT , "physio_calc.py" , MINOR , TYPE_BUG_FIX,
+   "Fix interactive extrema timing when start_time is nonzero.",
+   "Also report how many peaks/troughs were changed interactively.\n"
+},
+
+{ 22, Nov , 2023 , PT , "physio_calc.py" , MINOR , TYPE_ENHANCE,
+   "Improve bandpass-based peak/trough estimation.",
+   "Temporarily disable automatic insertion of missing extrema.\n"
+},
+
+{ 10, Nov , 2023 , PT , "physio_calc.py" , MAJOR , TYPE_ENHANCE,
+   "Add interactive selection/editing of physiological peaks/troughs.",
+   "Also report statistics over the MRI time interval separately.\n"
+},
+
+{ 7, Nov , 2023 , PT , "p2dsetstat" , MAJOR , TYPE_MODIFY,
+   "Replace tcsh p2dsetstat and dsetstat2p with C programs.",
+   "Keep the conversion-program names; retire the shell implementations.\n"
+},
+
+{ 2, Nov , 2023 , PT , "3dMVM" , MINOR , TYPE_ENHANCE,
+   "Make error messages easier to read and parse.",
+   "Improve reporting when the data table/model needs attention.\n"
+},
+
+{ 2, Nov , 2023 , PT , "afni-general" , MINOR , TYPE_ENHANCE,
+   "Add a library for checking data tables.",
+   "Supporting dataTable-checking functionality.\n"
+},
+
+{ 2, Oct , 2023 , PT , "meica.py" , MINOR , TYPE_BUG_FIX,
+   "Fix mixed space/tab indentation.",
+   "Correct an indentation problem in the Python code.\n"
+},
+
+{ 31, Aug , 2023 , PT , "apqc_make_tcsh.py" , MINOR , TYPE_BUG_FIX,
+   "Fix plot initialization when censoring is not used.",
+   "Correct 1dplot/1dplot.py parameters for uncensored workflows.\n"
+},
+
+{ 22, Aug , 2023 , PT , "apqc_make_tcsh.py" , MINOR , TYPE_BUG_FIX,
+   "Restore Python 2/3 compatibility in APQC output generation.",
+   "Avoid incompatible print flush usage; fix uncensored-case handling.\n"
+},
+
+{ 28, July , 2023 , PT , "apqc_make_html.py" , MAJOR , TYPE_ENHANCE,
+   "Add interactive AFNI/NiiVue views and IC/GV viewing buttons.",
+   "Includes dataset metadata, viewing scripts and browser/server updates.\n"
+},
+
+{ 28, June , 2023 , PT , "open_apqc.py" , MINOR , TYPE_ENHANCE,
+   "Open QC pages with or without a running server.",
+   "Make server-backed interactive features optional when opening reports.\n"
+},
+
+{ 26, June , 2023 , PT , "open_apqc.py" , MINOR , TYPE_NEW_OPT,
+   "Add '-disp_jump_ids' to display available QC navigation IDs.",
+   "Use the saved list of APQC block/item identifiers.\n"
+},
+
+{ 31, May , 2023 , PT , "afni" , MINOR , TYPE_ENHANCE,
+   "Add the CET_L17 colorbar.",
+   "Extend the available display color maps.\n"
+},
+
+{ 30, May , 2023 , PT , "afni-general" , MICRO , TYPE_BUG_FIX,
+   "Update CircleCI macOS dependency installation.",
+   "Adjust LLVM/Python installation choices to address build failures.\n"
+},
+
+{ 26, May , 2023 , PT , "afni_system_check.py" , MINOR , TYPE_ENHANCE,
+   "Check for Xvfb and provide a suggested fix.",
+   "Extend the system-dependency checks used for image generation.\n"
+},
+
+{ 23, May , 2023 , PT , "lib_format_cmd_str.py" , MINOR , TYPE_ENHANCE,
+   "Start obtaining AFNI program option lists automatically.",
+   "Use the option lists when formatting multiline commands.\n"
 },
 
 { 6, Apr , 2023 , PT , "afni_base.py" , MINOR , TYPE_GENERAL,
@@ -94,9 +1088,34 @@ afni_history_struct ptaylor_history[] = {
    "write_afni_com_log(), proc_log(), format_log_dict().\n"
 },
 
+{ 28, Mar , 2023 , PT , "apqc_make_tcsh.py" , MINOR , TYPE_MODIFY,
+   "Back up an existing QC directory with a timestamp by default.",
+   "Preserve earlier QC output when regenerating the report.\n"
+},
+
+{ 12, Mar , 2023 , PT , "apqc_make_tcsh.py" , MAJOR , TYPE_MODIFY,
+   "Generate QC directly in Python instead of @ss_review_html.",
+   "Remove the intermediate generated tcsh script from this workflow.\n"
+},
+
+{ 12, Mar , 2023 , PT , "apqc_make_tcsh.py" , MINOR , TYPE_ENHANCE,
+   "Save resting-state seed correlation maps and time series.",
+   "Keep results in vstat_seedcorr for later viewing.\n"
+},
+
+{ 6, Mar , 2023 , PT , "gen_ss_review_table.py" , MICRO , TYPE_MODIFY,
+   "Split the program into a main script and lib_gssrt.py.",
+   "Reorganize shared functionality into a library.\n"
+},
+
 { 3, Mar , 2023 , PT , "auto_warp.py" , MINOR , TYPE_NEW_OPT,
    "Put in -hview functionality, to show full help.",
    "Running with no opts will also show FULL help (not annoying short one!).\n"
+},
+
+{ 1, Mar , 2023 , PT , "@animal_warper" , MINOR , TYPE_BUG_FIX,
+   "Move status-based exits to more effective locations.",
+   "Stop closer to the failing processing step.\n"
 },
 
 { 17, Jan , 2023 , PT , "3dAutobox" , MINOR , TYPE_ENHANCE,
@@ -122,6 +1141,11 @@ afni_history_struct ptaylor_history[] = {
 { 6, Jan , 2023 , PT , "apqc_make_tcsh.py" , MAJOR , TYPE_NEW_OPT,
    "Add '-vstat_list' opt, so user can enter label bases for vstat in APQC.",
    "HTML still has up to 5 automatically chosen vols by def in vstat.\n"
+},
+
+{ 8, Dec , 2022 , PT , "afni-general" , MINOR , TYPE_ENHANCE,
+   "Add python3-pil to Ubuntu 20.04/22.04 setup dependencies.",
+   "Needed for Python-based JPG image creation.\n"
 },
 
 { 6, Dec , 2022 , PT , "@chauffeur_afni" , MICRO , TYPE_GENERAL,
@@ -159,9 +1183,24 @@ afni_history_struct ptaylor_history[] = {
    "Also put numbers by each exit.  Thanks, S Torrisis!\n"
 },
 
+{ 15, Nov , 2022 , PT , "find_variance_lines.tcsh" , MAJOR , TYPE_NEW_PROG,
+   "Add variance-line detection and QC functionality.",
+   "Developed as tsnr_line_hunter.tcsh; add tcat InstaCorr viewing support.\n"
+},
+
+{ 11, Nov , 2022 , PT , "open_apqc.py" , MINOR , TYPE_NEW_OPT,
+   "Add '-pause_time' to improve loading of multiple QC pages.",
+   "Also make '-hview' work.\n"
+},
+
 { 9, Nov , 2022 , PT , "3dNetCorr" , MINOR , TYPE_NEW_OPT,
    "New opt: '-weight_corr ..' (diff application than '-weight_ts ..').",
    "Calculate weighted Pearson Correlation.  For Dante P.\n"
+},
+
+{ 10, Oct , 2022 , PT , "afni-general" , MINOR , TYPE_ENHANCE,
+   "Add Ubuntu 22.04 quick-install/build scripts.",
+   "Provide platform-specific setup in other_builds.\n"
 },
 
 { 5, Oct , 2022 , PT , "apqc_make_tcsh.py" , MAJOR , TYPE_ENHANCE,
@@ -174,9 +1213,24 @@ afni_history_struct ptaylor_history[] = {
    "Adds a 'whereami' table to the output dir.\n"
 },
 
+{ 8, Sep , 2022 , PT , "open_apqc.py" , MINOR , TYPE_NEW_OPT,
+   "Add controls for opening pages in new browser tabs/windows.",
+   "Provide more choice when reviewing groups of QC pages.\n"
+},
+
+{ 6, Sep , 2022 , PT , "open_apqc.py" , MINOR , TYPE_ENHANCE,
+   "Add more options and working multi-server/browser launching.",
+   "Expand control of opening multiple APQC pages.\n"
+},
+
 { 1, Sep , 2022 , PT , "3dBrickStat" , MICRO , TYPE_BUG_FIX,
    "Fix bug: when using '-min' with '-positive' (or sim) and no mask.",
    "Tended to return 0 (now fixed).  Thanks for mentioning, Xiaowei!\n"
+},
+
+{ 31, Aug , 2022 , PT , "gen_ss_review_table.py" , MINOR , TYPE_ENHANCE,
+   "Tighten text/JSON processing and add JSON input support.",
+   "Includes '-infiles_json' and related QC-summary reading support.\n"
 },
 
 { 30, Aug , 2022 , PT , "abids_json_tool.py" , MINOR , TYPE_NEW_OPT,
@@ -224,6 +1278,11 @@ afni_history_struct ptaylor_history[] = {
    "Adds in functionality from driving AFNI GUI.\n"
 },
 
+{ 8, Aug , 2022 , PT , "open_apqc.py" , MINOR , TYPE_ENHANCE,
+   "Support multiple APQC index.html paths.",
+   "Start adding multi-page handling to the QC browser/server program.\n"
+},
+
 { 27, July , 2022 , PT , "apqc_make_tcsh.py" , MICRO , TYPE_BUG_FIX,
    "In mecho block when using m_tedana on Mac OS: fix copying tedana QC HTML.",
    "Swap cp -> rsync, because Mac OS cp opts are diff than on Linux.\n"
@@ -233,6 +1292,31 @@ afni_history_struct ptaylor_history[] = {
    "Expand output precision and scale of calculability.",
    "Program used to run into trouble for large stat (bc of bc); now better.\n"
 },
+{ 4, July , 2022 , PT , "SUMA" , MINOR , TYPE_ENHANCE,
+   "Add Viridis, GoogleTurbo, Inferno, Magma and Plasma colorbars.",
+   "Make these continuous color maps available in SUMA.\n"
+},
+
+{ 21, June , 2022 , PT , "afni-general" , MICRO , TYPE_BUG_FIX,
+   "Update a CI dependency URL from git+git to git+https.",
+   "Address a new CircleCI installation error.\n"
+},
+
+{ 20, Mar , 2022 , PT , "lib_format_cmd_str.py" , MINOR , TYPE_ENHANCE,
+   "Allow splitting command arguments at specified options.",
+   "Support AP command formatting and more flexible argument grouping.\n"
+},
+
+{ 9, Feb , 2022 , PT , "3dedgedog" , MINOR , TYPE_BUG_FIX,
+   "Fully pad blur edges.",
+   "Correct blur-edge padding in the DOG workflow.\n"
+},
+
+{ 1, Feb , 2022 , PT , "afni-general" , MICRO , TYPE_BUG_FIX,
+   "Adjust curl installation in the development Docker image.",
+   "Address the Python 3.6-related dependency issue.\n"
+},
+
 { 22, Jan , 2022 , PT , "3dDepthMap" , MICRO , TYPE_GENERAL,
    "Add functionality to '-rimify RIM' opt.",
    "A negative RIM value now leads to creating an anti-rim (or core) ROI.\n"
@@ -380,6 +1464,69 @@ afni_history_struct ptaylor_history[] = {
 { 3, Feb , 2022 , PT , "@chauffeur_afni" , MICRO , TYPE_NEW_OPT,
    "Two new opts, using existing AFNI env vars",
    "Now have '-left_is_left ..' and '-left_is_posterior ..'.\n"
+},
+
+{ 14, Jan , 2022 , PT , "lib_format_cmd_str.py" , MINOR , TYPE_ENHANCE,
+   "Add a library for formatting multiline command strings.",
+   "Support readable command presentation and later shared formatting use.\n"
+},
+
+{ 27, Dec , 2021 , PT , "afni-general" , MICRO , TYPE_MODIFY,
+   "Display help on stdout for additional older programs.",
+   "Use printf instead of fprintf(stderr); includes balloon.\n"
+},
+
+{ 21, Dec , 2021 , PT , "3dEulerDist" , MINOR , TYPE_BUG_FIX,
+   "Correct index ranges in the recent speed improvement.",
+   "Fix a bug introduced while accelerating distance-transform processing.\n"
+},
+
+{ 20, Dec , 2021 , PT , "SUMA" , MINOR , TYPE_BUG_FIX,
+   "Fix the 'a' key to toggle axes in clipping-plane mode.",
+   "Restore the axes toggle while using clipping planes.\n"
+},
+
+{ 11, Dec , 2021 , PT , "afni-general" , MINOR , TYPE_BUG_FIX,
+   "Include distance-transform and DOG support in build rules.",
+   "Add thd_euler_dist and thd_edge_dog objects/headers to\n"
+   "Makefile.INCLUDE.\n"
+},
+
+{ 20, Oct , 2021 , PT , "SUMA" , MINOR , TYPE_ENHANCE,
+   "Update clipping-plane functionality in SUMA.",
+   NULL
+},
+
+{ 23, Sep , 2021 , PT , "epi_b0_correct.py" , MINOR , TYPE_BUG_FIX,
+   "Actually check for the '-epi_pe_bwpp' option.",
+   "Restore processing of the requested phase-encoding bandwidth\n"
+   "information.\n"
+},
+
+{ 8, July , 2021 , PT , "SUMA" , MAJOR , TYPE_ENHANCE,
+   "Add clipping-plane functionality in SUMA.",
+   NULL
+},
+
+{ 28, June , 2021 , PT , "afni-general" , MINOR , TYPE_ENHANCE,
+   "Improve OpenMP behavior in CMake builds.",
+   "Update OpenMP configuration in CMake builds.\n"
+},
+
+{ 25, June , 2021 , PT , "afni" , MINOR , TYPE_BUG_FIX,
+   "Use N-1 as the INT_CMAP value for Glasbey colorbars.",
+   "Correct the colorbar integer-range setting in pbar.c.\n"
+},
+
+{ 25, June , 2021 , PT , "afni" , MINOR , TYPE_MODIFY,
+   "Update integer color-map range settings.",
+   "Includes resetting GUI INT_CMAP settings while keeping Glasbey\n"
+   "additions.\n"
+},
+
+{ 22, Feb , 2021 , PT , "SUMA" , MINOR , TYPE_BUG_FIX,
+   "Fix two comparisons that should have been assignments.",
+   "Address clang warnings about unused equality comparisons.\n"
 },
 
 { 1, Feb , 2021 , PT , "3dedge3" , MINOR , TYPE_NEW_OPT,
@@ -852,11 +1999,6 @@ afni_history_struct ptaylor_history[] = {
    "Demo authors: RC Reynolds, SJ Gotts, AW Gilmore, DR Glen, PA Taylor.\n"
 },
 
-{ 18, June , 2021 , PT , "@Install_SURFLAYERS_DEMO1" , MINOR , TYPE_GENERAL,
-   "Created by Sam Torrisi.  Help added, temp placeholder data now in place.",
-   "Will add full demo data soon...\n"
-},
-
 { 15, June , 2021 , PT , "@radial_correlate" , MINOR , TYPE_BUG_FIX,
    "Minor bug fix (never hit?), and avoid single line 'if' conds.",
    "Latter to avoid badness in some (older?) tcsh versions.\n"
@@ -967,11 +2109,6 @@ afni_history_struct ptaylor_history[] = {
    "To avoid badness in some (older?) tcsh versions.\n"
 },
 
-{ 15, June , 2021 , PT , "@AddEdge" , MINOR , TYPE_GENERAL,
-   "Avoid single line 'if' conds.",
-   "To avoid badness in some (older?) tcsh versions.\n"
-},
-
 { 15, June , 2021 , PT , "@ExamineGenFeatDists" , MINOR , TYPE_GENERAL,
    "Avoid single line 'if' conds.",
    "To avoid badness in some (older?) tcsh versions.\n"
@@ -988,16 +2125,6 @@ afni_history_struct ptaylor_history[] = {
 },
 
 { 15, June , 2021 , PT , "@MakeLabelTable" , MINOR , TYPE_GENERAL,
-   "Avoid single line 'if' conds.",
-   "To avoid badness in some (older?) tcsh versions.\n"
-},
-
-{ 15, June , 2021 , PT , "@SUMA_Make_Spec_FS" , MINOR , TYPE_GENERAL,
-   "Avoid single line 'if' conds.",
-   "To avoid badness in some (older?) tcsh versions.\n"
-},
-
-{ 15, June , 2021 , PT , "@SUMA_Make_Spec_SF" , MINOR , TYPE_GENERAL,
    "Avoid single line 'if' conds.",
    "To avoid badness in some (older?) tcsh versions.\n"
 },
@@ -1037,22 +2164,12 @@ afni_history_struct ptaylor_history[] = {
    "To avoid badness in some (older?) tcsh versions.\n"
 },
 
-{ 15, June , 2021 , PT , "@fix_FSsphere" , MINOR , TYPE_GENERAL,
-   "Avoid single line 'if' conds.",
-   "To avoid badness in some (older?) tcsh versions.\n"
-},
-
 { 15, June , 2021 , PT , "@move.to.series.dirs" , MINOR , TYPE_GENERAL,
    "Avoid single line 'if' conds.",
    "To avoid badness in some (older?) tcsh versions.\n"
 },
 
 { 15, June , 2021 , PT , "@snapshot_volreg" , MINOR , TYPE_GENERAL,
-   "Avoid single line 'if' conds.",
-   "To avoid badness in some (older?) tcsh versions.\n"
-},
-
-{ 15, June , 2021 , PT , "@update.afni.binaries" , MINOR , TYPE_GENERAL,
    "Avoid single line 'if' conds.",
    "To avoid badness in some (older?) tcsh versions.\n"
 },
@@ -1642,9 +2759,19 @@ afni_history_struct ptaylor_history[] = {
    "Now user can specify table coords with this opt.\n"
 },
 
+{ 2, Dec , 2020 , PT , "3dinfo" , MINOR , TYPE_BUG_FIX,
+   "Clarify and correct orientation-refit reporting.",
+   "Update the orientation-related implementation and output.\n"
+},
+
 { 1, Dec , 2020 , PT , "@SSwarper" , MINOR , TYPE_NEW_OPT,
    "Tweaked default temp 'junk' filename to avoid low-probability badness ",
    "New opt '-tmp_name_nice' for, well, read opt name. Improved help, too.\n"
+},
+
+{ 23, Nov , 2020 , PT , "3dinfo" , MINOR , TYPE_NEW_OPT,
+   "Add '-perm_to_orient'.",
+   "Report the permutation needed for a requested orientation.\n"
 },
 
 { 12, Nov , 2020 , PT , "fat_proc_connec_vis" , MICRO , TYPE_GENERAL,
@@ -1660,6 +2787,11 @@ afni_history_struct ptaylor_history[] = {
 { 6, Nov , 2020 , PT , "adjunct_tort_plot_dp_align" , MINOR , TYPE_NEW_PROG,
    "Script (tcsh) to translate TORTOISE-DIFFPREP *_transformations.txt files",
    "Wraps new adjunct_tort_read_dp_align.py and 1dplot* to make plots.\n"
+},
+
+{ 4, Nov , 2020 , PT , "3dinfo" , MINOR , TYPE_NEW_OPT,
+   "Add sform reporting and reorientation options.",
+   "Introduce '-sform', '-sform_oneline' and '-sform_reorient'.\n"
 },
 
 { 2, Nov , 2020 , PT , "1dplot.py" , MINOR , TYPE_GENERAL,
@@ -1800,6 +2932,26 @@ afni_history_struct ptaylor_history[] = {
 { 30, July , 2020 , PT , "apqc_make_tcsh.py" , MINOR , TYPE_GENERAL,
    "Make easier to find template in case data has moved around.",
    "Also use wildcard to clean intermed file, in case auto GZIP is on.\n"
+},
+
+{ 28, June , 2020 , PT , "afni_base.py" , MINOR , TYPE_ENHANCE,
+   "Add glob listing that accommodates AFNI dataset selectors.",
+   "Support file expansion without losing subbrick-selection syntax.\n"
+},
+
+{ 9, June , 2020 , PT , "fat_mat_tableize.py" , MAJOR , TYPE_ENHANCE,
+   "Expand matrix-table and CSV merging functionality.",
+   "Update supporting lib_mat2d routines for tabulation.\n"
+},
+
+{ 5, June , 2020 , PT , "lib_csv.py" , MINOR , TYPE_ENHANCE,
+   "Add shared CSV-reading functions.",
+   "Support FAT-MVM and other statistical/table-processing workflows.\n"
+},
+
+{ 17, Oct , 2019 , PT , "afni-general" , MINOR , TYPE_BUG_FIX,
+   "Avoid automatically purging/overwriting R during Ubuntu setup.",
+   "Update the @add_rcran_ubuntu installation helpers.\n"
 },
 
 { 27, July , 2019 , PT , "3dDWUncert" , MINOR , TYPE_GENERAL,
@@ -2607,6 +3759,17 @@ afni_history_struct ptaylor_history[] = {
    "Will oppositize the voxel_order for the TRK file.\n"
 },
 
+{ 28, May , 2019 , PT , "afni" , MINOR , TYPE_ENHANCE,
+   "Add Glasbey ROI colorbars to AFNI and SUMA.",
+   "Provide 256-, 512-, 1024- and 2048-color maps for categorical ROI\n"
+   "displays.\n"
+},
+
+{ 28, May , 2019 , PT , "afni" , MINOR , TYPE_NEW_ENV,
+   "Set AFNI_AUTORANGE_PERC to 95 in the example afnirc.",
+   "Configure percentile-based autoranging for non-ROI overlays.\n"
+},
+
 { 23, May , 2019 , PT , "apqc_make_tcsh.py" , MINOR , TYPE_BUG_FIX,
    "Would not run in python2, because of subprocess.run() call (only py3).",
    "Now updated to using afni_base.py functions to execute shell cmds.\n"
@@ -2675,6 +3838,11 @@ afni_history_struct ptaylor_history[] = {
 { 15, Mar , 2019 , PT , "@chauffeur_afni" , MINOR , TYPE_BUG_FIX,
    "Better behavioring of -box_focux_slices when ulay and refbox grids differ.",
    "Now checking grid similarity and resampling refbox if needbe.\n"
+},
+
+{ 8, Mar , 2019 , PT , "afni-general" , MAJOR , TYPE_ENHANCE,
+   "Support NIfTI qform/sform code 5, NIFTI_XFORM_TEMPLATE_OTHER.",
+   "Read/write general standard-template spaces, with D Glen.\n"
 },
 
 { 6, Mar , 2019 , PT , "3dDWUncert" , MICRO , TYPE_GENERAL,
@@ -2805,6 +3973,12 @@ afni_history_struct ptaylor_history[] = {
 { 19, Dec , 2018 , PT , "@djunct_montage_coordinator" , MAJOR , TYPE_BUG_FIX,
    "This montage coordinator was noooot picking the right vol to focus on.",
    "That should be fixed via magical incantations now.\n"
+},
+
+{ 19, Dec , 2018 , PT , "afni" , MINOR , TYPE_NEW_ENV,
+   "Make nearest-neighbor interpolation the default for image zooming.",
+   "AFNI_IMAGE_ZOOM_NN defaults to YES; users can still request\n"
+   "interpolation.\n"
 },
 
 { 5, Dec , 2018 , PT , "@chauffeur_afni" , MICRO , TYPE_GENERAL,
@@ -3187,6 +4361,11 @@ afni_history_struct ptaylor_history[] = {
    "This will be more in line with TORTOISE (and AFNI DICOM-coor default).\n"
 },
 
+{ 5, Mar , 2018 , PT , "@Install_FATCAT_DEMO2" , MINOR , TYPE_NEW_PROG,
+   "Add an installer for FATCAT_DEMO2.",
+   "Download/install the newer FATCAT processing demonstration.\n"
+},
+
 { 22, Feb , 2018 , PT , "@chauffeur_afni" , MINOR , TYPE_NEW_OPT,
    "Can now apply p-to-stat calcs for thresholding.",
    "User gives p-value, which gets made to appropriate stat for thresh.\n"
@@ -3205,6 +4384,11 @@ afni_history_struct ptaylor_history[] = {
 { 6, Feb , 2018 , PT , "fat_proc_axialize_anat" , MINOR , TYPE_NEW_OPT,
    "Can put a ceiling on the final output volume: -do_ceil_out.",
    "Reduce impact of tiny spikes (often at fringe) later on.\n"
+},
+
+{ 5, Feb , 2018 , PT , "3dZipperZapper" , MINOR , TYPE_ENHANCE,
+   "Add correlation-based bad-slice detection.",
+   "Extend the within-volume slice-artifact checks.\n"
 },
 
 { 1, Feb , 2018 , PT , "@GradFlipTest" , MINOR , TYPE_MODIFY,
@@ -3227,6 +4411,11 @@ afni_history_struct ptaylor_history[] = {
    "Minor change, does not affect alignment/output.\n"
 },
 
+{ 11, Jan , 2018 , PT , "3dZipperZapper" , MAJOR , TYPE_NEW_PROG,
+   "Add a program to find slice artifacts within volumes.",
+   "Developed from 3dIntraVolMot; flag dropout/brightness abnormalities.\n"
+},
+
 { 22, Dec , 2017 , PT , "fat_proc_connec_vis" , MINOR , TYPE_NEW_OPT,
    "Can output the intermediate tstat or tcat files of ROI maps.",
    "Might be useful in subsequent volumetric analyses.\n"
@@ -3235,6 +4424,11 @@ afni_history_struct ptaylor_history[] = {
 { 20, Dec , 2017 , PT , "fat_proc_connec_vis" , MINOR , TYPE_MODIFY,
    "Changing the way that outputting is specified.",
    "Make making a separate directory the default output; new opt for files.\n"
+},
+
+{ 27, Nov , 2017 , PT , "@chauffeur_afni" , MINOR , TYPE_BUG_FIX,
+   "Correct slice-spacing selection for montages.",
+   "Use '-delta_slices' to specify spacing in the three view directions.\n"
 },
 
 { 29, Sep , 2017 , PT , "@chauffeur_afni" , MINOR , TYPE_MODIFY,
@@ -3362,6 +4556,11 @@ afni_history_struct ptaylor_history[] = {
    "More useful/less lossy if scripting. New '-wdir *' opt, too.\n"
 },
 
+{ 10, July , 2017 , PT , "fat_procs" , MAJOR , TYPE_NEW_PROG,
+   "Add the FATCAT processing script suite.",
+   "DWI conversion, selection, filtering, tensor fitting, mapping and QC.\n"
+},
+
 { 3, Jul , 2017 , PT , "@chauffeur_afni" , MINOR , TYPE_NEW_OPT,
    "Some new subbrick-setting optioning.",
    "For utilizing 'SET_SUBBRICKS i j k' functionality in driving afni.\n"
@@ -3390,6 +4589,11 @@ afni_history_struct ptaylor_history[] = {
 { 5, Jun , 2017 , PT , "3dTrackID" , MICRO , TYPE_GENERAL,
    "Allow longer path names input for some things.",
    "Paths to dti_in inputs can now be longer (300 chars).\n"
+},
+
+{ 2, June , 2017 , PT , "@chauffeur_afni" , MINOR , TYPE_NEW_OPT,
+   "Add '-func_resam' to control overlay resampling.",
+   "Default to nearest-neighbor interpolation for overlays.\n"
 },
 
 { 30, May , 2017 , PT , "3dANOVA3" , MICRO , TYPE_GENERAL,
@@ -3457,6 +4661,11 @@ afni_history_struct ptaylor_history[] = {
    "Count and report null time series, and possibly fail if too many.\n"
 },
 
+{ 23, Apr , 2017 , PT , "@djunct_select_str.py" , MINOR , TYPE_NEW_PROG,
+   "Convert unwanted subbrick indices into a selector of wanted ones.",
+   "Supporting helper for FATCAT processing scripts.\n"
+},
+
 { 30, Mar , 2017 , PT , "lib_fat_funcs.py" , MICRO , TYPE_BUG_FIX,
    "An error message in func called by fat_mvm_scripter.py was wrong.",
    "Fixed an indexing mistake which gave wrong ROI list-- thanks, E. Grodin!\n"
@@ -3470,6 +4679,11 @@ afni_history_struct ptaylor_history[] = {
 { 20, Mar , 2017 , PT , "@SUMA_renumber_FS" , MICRO , TYPE_MODIFY,
    "Changed an ls -> find, to search for either *.nii or *.nii.gz better.",
    "Necessary in case of problematic users (you know who you are!).\n"
+},
+
+{ 19, Feb , 2017 , PT , "@djunct_calc_mont_dims.py" , MINOR , TYPE_NEW_PROG,
+   "Add a helper to choose montage dimensions.",
+   "Also add @djunct_dwi_imager for DWI visualization.\n"
 },
 
 { 9, Feb , 2017 , PT , "@GradFlipTest" , MICRO , TYPE_BUG_FIX,
@@ -3757,6 +4971,11 @@ afni_history_struct ptaylor_history[] = {
    "They might just be annoying.\n"
 },
 
+{ 27, June , 2015 , PT , "fat_mat_sel.py" , MINOR , TYPE_ENHANCE,
+   "Add a colorbar with a gap at the bottom for matrix plots.",
+   "Provide another display choice for FATCAT matrix results.\n"
+},
+
 { 21, May , 2015 , PT , "fat_mvm_scripter.py" , MINOR , TYPE_BUG_FIX,
    "Minor bug fixed for inputting sublist of ROIs.",
    "Short option for doing so worked, but not the long one; fixed now.\n"
@@ -3812,6 +5031,16 @@ afni_history_struct ptaylor_history[] = {
    "Labelling wasn't correct when nvox < n_refset_roi.\n"
 },
 
+{ 13, Jan , 2015 , PT , "fat_mat_sel.py" , MINOR , TYPE_ENHANCE,
+   "Add another colorbar for matrix plotting.",
+   "Extend the available matrix-visualization color choices.\n"
+},
+
+{ 10, Jan , 2015 , PT , "fat_mvm_review.py" , MINOR , TYPE_ENHANCE,
+   "Collect results across input files in a combined ANOVAE table.",
+   "Improve screen/file output and include the input file identification.\n"
+},
+
 { 7, Jan , 2015 , PT , "3dNetCorr" , MINOR , TYPE_NEW_OPT,
    "Switch to output nifti files.",
    "For corr map or Z map files.\n"
@@ -3825,6 +5054,11 @@ afni_history_struct ptaylor_history[] = {
 { 7, Jan , 2015 , PT , "3dTrackID" , MINOR , TYPE_NEW_OPT,
    "Switch to output nifti files.",
    "For PAIRMAP, INDIMAP and -dump_rois output.\n"
+},
+
+{ 6, Jan , 2015 , PT , "fat_mvm_review.py" , MAJOR , TYPE_NEW_PROG,
+   "Add a program to review FATCAT-related 3dMVM results.",
+   "Summarize model results, with supporting functions in lib_fat_funcs.py.\n"
 },
 
 { 21, Dec , 2014 , PT , "3dTrackID" , MINOR , TYPE_GENERAL,
@@ -3948,7 +5182,6 @@ afni_history_struct ptaylor_history[] = {
    "Helpfile micro correction.",
    "Need parentheses around a couple entries.\n"
 },
-
 
 { 29, Apr , 2014 , PT , "3dROIMaker" , MINOR , TYPE_NEW_OPT,
    "Freedom in neighbor defs; also can keep just N peak values per ROI.",
@@ -4193,6 +5426,5 @@ afni_history_struct ptaylor_history[] = {
    "with the 2^(ROI number) labelling system within subbrick outputs.\n"
  },
 
- 
  { 99,99,99, NULL,NULL, 99,99, NULL,NULL}  /** the end (do not delete) **/
 } ;

@@ -23,6 +23,8 @@
                          if the user has input "-in_rois ...".  Will now
                          be 2 cols instead of 1:
                             ROI_label ReHo_val
+   + updated, Dec, 2026: autocompress potentially censored inputs, to remove
+                         all-zero volumes
 */
 
 
@@ -73,10 +75,19 @@ void usage_ReHo(int detail)
 "         only makes a small difference in value, but the computational time\n"
 "         still isn't that bad).\n"
 "\n"
+"   + UPDATE, 2026-12-03: Automatic censoring of insets added.\n"
+"         This program previously assumed that the inset data were either \n"
+"         uncensored or previously compressed to remove all-zero volumes.\n"
+"         To simplify using this program, it will now remove any all-zero\n"
+"         volumes automatically before processing. For small censoring\n"
+"         fractions, this likely does not matter much, but for larger\n"
+"         fractions this could make a more notable difference.\n"
+"\n"
 "* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *\n"
 "\n"
 "  + COMMAND:  3dReHo -prefix PREFIX -inset FILE {-nneigh 7|19|27}    \\\n"
-"                 {-chi_sq}  {-mask MASK}  {-in_rois INROIS} \n"
+"                 {-chi_sq}  {-mask MASK}  {-in_rois INROIS}          \\\n"
+"                 {-do_write_censor_file} \n"
 "\n"
 "* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *\n"
 "\n"
@@ -85,6 +96,10 @@ void usage_ReHo(int detail)
 "    -inset  FILE    :time series file. \n\n"
 "    -chi_sq         :switch to output Friedman chi-sq value per voxel\n"
 "                     as a subbrick.\n"
+"    -do_write_censor_file :write a record of the censoring/compression\n"
+"                     used into a single column 1D file, PREFIX_censor.1D.\n"
+"                     There is one row per volume in the inset data:\n"
+"                     1 = retained, 0 = all-zero volume removed.\n"
 "    -mask   MASK    :can include a whole brain mask within which to\n"
 "                     calculate ReHo. Otherwise, data should be masked\n"
 "                     already.\n"
@@ -191,18 +206,27 @@ int main(int argc, char *argv[]) {
   THD_3dim_dataset *outsetREHO=NULL;
   THD_3dim_dataset *MASK=NULL;
   THD_3dim_dataset *ROIS=NULL;
-  char *prefix="REHO" ;
+  char *prefix=NULL;
   char in_name[THD_MAX_NAME];
   char out_pref[THD_MAX_NAME];
   char in_mask[THD_MAX_NAME];
   char in_rois[THD_MAX_NAME];
   char out_rois[THD_MAX_NAME];
+  char pref_censor[THD_MAX_NAME];
+
+  /* navigate censoring */
+  THD_3dim_dataset *insetTIME_CEN=NULL;
+  int *cen_arr=NULL;
+  int ncen=0;
+  int tmp=0;
+  int DO_WRITE_CENSOR_FILE=0;
 
   FILE *fout0;
   float **INDEX; // hold ranks
   int ***mskd; // define mask of where time series are nonzero
   float *KW,*chisq; // value of Kendall's W and Friedman's chi-sq of it
-  int *Nties; // record number of ties per voxel time course (as t^3-t)
+  double *Nties; /* record number of ties per voxel time course (as t^3-t);
+                    using doubles in case there are a very large number */
   int CHI_ON = 0; // default to not output chi-sq
   int HAVE_MASK=0;
   int HAVE_ROIS=0;
@@ -254,15 +278,27 @@ int main(int argc, char *argv[]) {
       iarg++ ; continue ;
     }
 
-    if( strcmp(argv[iarg],"-prefix") == 0 ){
-      iarg++ ; if( iarg >= argc ) 
-                 ERROR_exit("Need argument after '-prefix'");
-      prefix = strdup(argv[iarg]) ;
-      if( !THD_filename_ok(prefix) ) 
-        ERROR_exit("Illegal name after '-prefix'");
+    if( strcmp(argv[iarg],"-do_write_censor_file") == 0 ) {
+      DO_WRITE_CENSOR_FILE=1;
       iarg++ ; continue ;
     }
-	 
+
+    if( strcmp(argv[iarg],"-prefix") == 0 ) {
+       iarg++; if( iarg >= argc )
+                  ERROR_exit("Need argument after '-prefix'");
+
+       free(prefix);  /* also handles repeated -prefix options */
+       prefix = strdup(argv[iarg]);
+       if( prefix == NULL )
+          ERROR_exit("Could not allocate prefix.");
+
+       if( !THD_filename_ok(prefix) )
+          ERROR_exit("Illegal name after '-prefix'");
+
+       iarg++;
+       continue;
+    }
+
     if( strcmp(argv[iarg],"-inset") == 0 ){
       iarg++ ; if( iarg >= argc ) 
                  ERROR_exit("Need argument after '-input'");
@@ -270,17 +306,11 @@ int main(int argc, char *argv[]) {
       sprintf(in_name,"%s", argv[iarg]); 
       insetTIME = THD_open_dataset(in_name) ;
       if( insetTIME == NULL )
-        ERROR_exit("Can't open time series dataset '%s'.",in_name);
-
-      Dim = (int *)calloc(4,sizeof(int));
-      DSET_load(insetTIME); CHECK_LOAD_ERROR(insetTIME);
-      Nvox = DSET_NVOX(insetTIME) ;
-      Dim[0] = DSET_NX(insetTIME); Dim[1] = DSET_NY(insetTIME); 
-      Dim[2] = DSET_NZ(insetTIME); Dim[3]= DSET_NVALS(insetTIME); 
+         ERROR_exit("Can't open time series dataset '%s'.",in_name);
+      /* ... and information now extracted, below */
 
       iarg++ ; continue ;
     }
-
 
     if( strcmp(argv[iarg],"-mask") == 0 ){
       iarg++ ; if( iarg >= argc ) 
@@ -417,11 +447,6 @@ int main(int argc, char *argv[]) {
       iarg++ ; continue ;
     }
 
-
-
-
-
-
     ERROR_message("Bad option '%s'\n",argv[iarg]) ;
     suggest_best_prog_option(argv[0], argv[iarg]);
     exit(1);
@@ -432,6 +457,65 @@ int main(int argc, char *argv[]) {
     exit(1);
   }
 	
+  Dim = (int *)calloc(4,sizeof(int));
+
+  // in case no prefix was input
+  if( prefix == NULL ) {
+     prefix = strdup("REHO");
+     if( prefix == NULL )
+        ERROR_exit("Could not allocate default prefix.");
+  }
+
+  if( DO_WRITE_CENSOR_FILE ) {
+     tmp = snprintf(pref_censor,sizeof(pref_censor),"%s_censor.1D",prefix);
+     if( (tmp < 0) || ((size_t)tmp >= sizeof(pref_censor)) )
+        ERROR_exit("Censor output filename is too long.");
+     if( !THD_ok_overwrite() && THD_is_ondisk(pref_censor) )
+        ERROR_exit("Can't overwrite existing censor file '%s'",pref_censor);
+  }
+
+  /* read in and check the inset; then compress it, in case censoring was
+     applied and not already filtered/compressed */
+  if (insetTIME ) {     
+     DSET_load(insetTIME); CHECK_LOAD_ERROR(insetTIME);
+     if( !ISVALID_DSET(insetTIME) )
+        ERROR_exit("Invalid inset.");
+
+     // we will record any censoring found in cen_arr (1=uncen, 0=cen)
+     ncen    = DSET_NVALS(insetTIME);
+     cen_arr = (int *)calloc((size_t) ncen, sizeof(int));
+     if( cen_arr == NULL )
+        ERROR_exit("Could not allocate cen_arr.");
+
+     // do the compression, after which we just use insetTIME_CEN
+     tmp = THD_copy_nonzero_volumes(insetTIME, &insetTIME_CEN,
+                                    cen_arr, ncen);
+     if( tmp ) {
+        free(cen_arr);
+        ERROR_exit("Could not copy nonzero volumes from insetTIME.");
+     }
+
+     Nvox = DSET_NVOX(insetTIME_CEN) ;
+     Dim[0] = DSET_NX(insetTIME_CEN); Dim[1] = DSET_NY(insetTIME_CEN);
+     Dim[2] = DSET_NZ(insetTIME_CEN); Dim[3] = DSET_NVALS(insetTIME_CEN);
+
+     if( Dim[3] < 2 )
+        ERROR_exit("Need at least two nonzero volumes for ReHo.");
+
+     INFO_message("Censor check retained %d of %d volumes.", Dim[3], ncen);
+
+     // free original inset, and just use insetTIME_CEN
+     if( insetTIME != NULL ) {
+        DSET_delete(insetTIME);  /* release dataset contents */
+        free(insetTIME);         /* release dataset structure */
+        insetTIME = NULL;
+     }
+  } else{
+     ERROR_message("No input dataset provided with '-inset ..'");
+    exit(1);
+  }
+
+
   if( (HAVE_ROIS>0) && (Nvox != DSET_NVOX(ROIS)) ) {
     ERROR_message("Data sets of `-inset' and `in_rois' have different numbers of voxels per brik!\n");
     exit(1);
@@ -496,7 +580,7 @@ int main(int argc, char *argv[]) {
     for ( j = 0 ; j < Dim[1] ; j++ ) 
       mskd[i][j] = (int *) calloc( Dim[2], sizeof(int) );
 
-  Nties = (int *)calloc(Nvox,sizeof(int)); 
+  Nties = (double *)calloc(Nvox, sizeof(double)); 
 
   // this statement will never be executed if allocation fails above
   if( (HOOD_SHAPE == NULL) || (mskd == NULL) || (KW == NULL) 
@@ -531,7 +615,7 @@ int main(int argc, char *argv[]) {
            checksum = 0.;
            for( m=0 ; m<Dim[3] ; m++ ) 
               // [PT: May 27, 2017] fixed index 0 -> m
-              checksum+= fabs(THD_get_voxel(insetTIME,idx,m));
+              checksum+= fabs(THD_get_voxel(insetTIME_CEN, idx, m));
            if( checksum > EPS_V ) 
               mskd[i][j][k] = 1;
         }
@@ -661,7 +745,7 @@ int main(int argc, char *argv[]) {
     for( j=0 ; j<Dim[1] ; j++ ) 
       for( i=0 ; i<Dim[0] ; i++ ) {
         if( mskd[i][j][k] ) {
-          DUM = CalcRanksForReHo(INDEX[idx],idx,insetTIME,Nties,Dim[3]);
+          DUM = CalcRanksForReHo(INDEX[idx],idx,insetTIME_CEN,Nties,Dim[3]);
         }
         idx++;
       }
@@ -677,7 +761,7 @@ int main(int argc, char *argv[]) {
           m = FindVoxHood(LIST_OF_NEIGHS,HOOD_SHAPE,here,Dim,mskd,Vneigh,ndof);
           KW[idx] = ReHoIt(LIST_OF_NEIGHS,INDEX,Nties,Dim,
                            ndof);
-          chisq[idx] = ndof[0]*(Dim[3]-1)* KW[idx];
+          chisq[idx] = ndof[0]*(Dim[3]-1.0)* KW[idx];
         }
         idx+=1;
       }
@@ -692,7 +776,7 @@ int main(int argc, char *argv[]) {
         //ROI_LABELS_REF[i][j+1], ndof[0]);
         ROI_KW[i][j] = ReHoIt(ROI_LISTS[i][j],INDEX,Nties,Dim,
                               ndof);
-        ROI_chisq[i][j] = ndof[0]*(Dim[3]-1)* ROI_KW[i][j];
+        ROI_chisq[i][j] = ndof[0]*(Dim[3]-1.0)* ROI_KW[i][j];
       }
   }
   
@@ -702,7 +786,7 @@ int main(int argc, char *argv[]) {
   // **************************************************************
   // **************************************************************
 	
-  outsetREHO = EDIT_empty_copy( insetTIME ) ; 
+  outsetREHO = EDIT_empty_copy( insetTIME_CEN ) ; 
 
   EDIT_dset_items( outsetREHO,
                    ADN_datum_all , MRI_float , 
@@ -716,14 +800,33 @@ int main(int argc, char *argv[]) {
                DSET_HEADNAME(outsetREHO));
   EDIT_substitute_brick(outsetREHO, 0, MRI_float, KW); 
   KW=NULL;
-  if(CHI_ON)
+  if(CHI_ON){
     EDIT_substitute_brick(outsetREHO, 1, MRI_float, chisq); 
-  chisq=NULL;
+    chisq=NULL;
+  }
   EDIT_BRICK_LABEL(outsetREHO,0,"ReHo");      
   if(CHI_ON) 
     EDIT_BRICK_LABEL(outsetREHO,1,"frchisq");      
   THD_load_statistics(outsetREHO);
   tross_Make_History("3dReHo", argc, argv, outsetREHO);
+
+  if( DO_WRITE_CENSOR_FILE ) {
+     fout1 = fopen_maybe(pref_censor);
+     if( fout1 == NULL )
+        ERROR_exit("Could not open censor file '%s'",pref_censor);
+
+     for( n=0 ; n<ncen ; n++ )
+        fprintf(fout1,"%d\n",cen_arr[n]);
+
+     if( (fflush(fout1) != 0) || ferror(fout1) ) {
+        fclose_maybe(fout1);
+        ERROR_exit("Could not write censor file '%s'",pref_censor);
+     }
+     fclose_maybe(fout1);
+     fout1=NULL;
+     INFO_message("Wrote censor file: %s",pref_censor);
+  }
+
   THD_write_3dim_dataset(NULL, NULL, outsetREHO, True);
 
   if(HAVE_ROIS>0) {
@@ -776,9 +879,17 @@ int main(int argc, char *argv[]) {
   //                    Freeing
   // ************************************************************
   // ************************************************************
-	
-  DSET_delete(insetTIME); 
-  free(insetTIME);
+
+  if( insetTIME_CEN != NULL ) {
+     DSET_delete(insetTIME_CEN);  /* release dataset contents */
+     free(insetTIME_CEN);         /* release dataset structure */
+     insetTIME_CEN = NULL;
+  }
+
+  if( cen_arr ) {
+     free(cen_arr);
+     cen_arr = NULL;
+  }
 
   DSET_delete(outsetREHO);
   DSET_delete(MASK);

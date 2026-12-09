@@ -200,7 +200,8 @@ THD_simmat * THD_rsa_second_order_rdm( THD_rsa_rdm_workspace *ws,
      for( qq=0 ; qq<nval ; qq++ ) ws->distance[qq]=1.0f-ws->triangle[qq] ;
      feature=ws->distance ;
    }
-   out=THD_simmat_from_features(ws->nsubject,ws->ntriangle,feature,outer_metric) ;
+   /* 2026.12.8: constant subject RDMs cannot define outer correlations. */
+   out=THD_rsa_condition_rdm_checked(ws->nsubject,ws->ntriangle,feature,outer_metric,0) ;
    if( out==NULL ) thd_rsa_error(err,errlen,
                                  "cannot construct a finite second-order RDM") ;
    return out ;
@@ -259,24 +260,31 @@ float THD_rsa_fisher_corr(int m, float *a, float *b, int metric,
    return atanhf(r);
 }
 
-/* Check the condition patterns themselves, since angle metrics otherwise
-   turn a constant/zero-norm pattern into finite, misleading RDM entries. */
-THD_simmat *THD_rsa_condition_rdm_checked(int nc,int nv,float *pat,int metric,int center)
+/* 2026.12.8: validate each feature vector before correlation/cosine turns an
+   undefined value into a finite zero. Euclidean distances need no variation. */
+static int rsa_features_valid( int nc, int nv, const float *pat, int metric )
 {
-   int c,v;
-   if(nc<2 || nv<2 || !pat || metric<SIM_PEARSON || metric>SIM_EUCLID) return NULL;
-   if(center && metric!=SIM_EUCLID &&
-      !THD_rsa_center_condition_patterns(nc,nv,pat,NULL,0)) return NULL;
+   int c,v ;
+   if(nc<2 || nv<2 || !pat || metric<SIM_PEARSON || metric>SIM_EUCLID) return 0;
    for(c=0;c<nc;c++) {
      float lo=FLT_MAX,hi=-FLT_MAX; double norm=0.0;
      for(v=0;v<nv;v++) {
        float x=pat[(size_t)c*nv+v];
-       if(!isfinite(x)) return NULL;
+       if(!isfinite(x)) return 0;
        if(x<lo) lo=x; if(x>hi) hi=x; norm+=(double)x*x;
      }
-     if((metric==SIM_PEARSON || metric==SIM_SPEARMAN) && !(hi>lo)) return NULL;
-     if(metric==SIM_COSINE && !(norm>0.0)) return NULL;
+     if((metric==SIM_PEARSON || metric==SIM_SPEARMAN) && !(hi>lo)) return 0;
+     if(metric==SIM_COSINE && !(norm>0.0)) return 0;
    }
+   return 1 ;
+}
+
+/* Center in place when requested; return NULL for undefined feature metrics. */
+THD_simmat *THD_rsa_condition_rdm_checked(int nc,int nv,float *pat,int metric,int center)
+{
+   if(center && metric!=SIM_EUCLID &&
+      !THD_rsa_center_condition_patterns(nc,nv,pat,NULL,0)) return NULL;
+   if( !rsa_features_valid(nc,nv,pat,metric) ) return NULL ;
    return THD_rsa_condition_rdm(nc,nv,pat,metric,0,NULL,0);
 }
 
@@ -298,7 +306,9 @@ float THD_rsa_repeat_stability( int nrepeat, int ntriangle, float *triangles,
 /* Fitted RDM mixtures and synchronized RSA inference. */
 struct THD_rsa_fitws {
    int maxtrain , maxtest , ncomp ;
-   float *y , *pred , *xflat , **x , *xmean , *xsd , *w , *foldw ;
+   float *y , *xflat , **x , *w , *foldw ;
+   double *xmean, *xsd, *gram, *rhs, *coef ;
+   int nonconverged ;
    float *ty , *tpred ;
 };
 
@@ -320,23 +330,26 @@ THD_rsa_fitws * THD_rsa_fitws_new( int rdm_over, int nsub, int nitem, int ncomp 
    train=(rdm_over==THD_RSA_SUBJECTS)?(long long)(nsub-1)*(nsub-2)/2:(nsub-1)*ntri;
    test=(rdm_over==THD_RSA_SUBJECTS)?nsub-1:ntri;
    if(train<1 || train>INT_MAX || test>INT_MAX ||
-      (size_t)ncomp>SIZE_MAX/sizeof(float)/(size_t)train) return NULL;
+      (size_t)ncomp>SIZE_MAX/sizeof(float)/(size_t)train ||
+      (size_t)ncomp>SIZE_MAX/sizeof(double)/(size_t)ncomp) return NULL;
    fw=(THD_rsa_fitws *)calloc(1,sizeof(*fw));
    if(!fw) return NULL;
    fw->maxtrain=(int)train; fw->maxtest=(int)test;
    fw->ncomp=ncomp ;
    fw->y=(float *)malloc(sizeof(float)*fw->maxtrain) ;
-   fw->pred=(float *)malloc(sizeof(float)*fw->maxtrain) ;
    fw->xflat=(float *)malloc(sizeof(float)*(size_t)ncomp*fw->maxtrain) ;
    fw->x=(float **)malloc(sizeof(float *)*ncomp) ;
-   fw->xmean=(float *)malloc(sizeof(float)*ncomp) ;
-   fw->xsd=(float *)malloc(sizeof(float)*ncomp) ;
+   fw->xmean=(double *)malloc(sizeof(double)*ncomp) ;
+   fw->xsd=(double *)malloc(sizeof(double)*ncomp) ;
+   fw->gram=(double *)malloc(sizeof(double)*(size_t)ncomp*ncomp) ;
+   fw->rhs=(double *)malloc(sizeof(double)*ncomp) ;
+   fw->coef=(double *)malloc(sizeof(double)*ncomp) ;
    fw->w=(float *)malloc(sizeof(float)*ncomp) ;
    fw->foldw=(float *)malloc(sizeof(float)*ncomp) ;
    fw->ty=(float *)malloc(sizeof(float)*fw->maxtest) ;
    fw->tpred=(float *)malloc(sizeof(float)*fw->maxtest) ;
-   if(!fw->y || !fw->pred || !fw->xflat || !fw->x || !fw->xmean ||
-      !fw->xsd || !fw->w || !fw->foldw || !fw->ty || !fw->tpred){
+   if(!fw->y || !fw->xflat || !fw->x || !fw->xmean ||
+      !fw->gram || !fw->rhs || !fw->coef || !fw->xsd || !fw->w || !fw->foldw || !fw->ty || !fw->tpred){
       THD_rsa_fitws_free(fw); return NULL;
    }
    for( cc=0 ; cc<ncomp ; cc++ ) fw->x[cc]=fw->xflat+(size_t)cc*fw->maxtrain ;
@@ -346,10 +359,15 @@ THD_rsa_fitws * THD_rsa_fitws_new( int rdm_over, int nsub, int nitem, int ncomp 
 void THD_rsa_fitws_free( THD_rsa_fitws *fw )
 {
    if( fw==NULL ) return ;
-   free(fw->y) ; free(fw->pred) ; free(fw->xflat) ; free(fw->x) ;
+   free(fw->y) ; free(fw->xflat) ; free(fw->x) ;
    free(fw->xmean) ; free(fw->xsd) ; free(fw->w) ; free(fw->foldw) ;
+   free(fw->gram) ; free(fw->rhs) ; free(fw->coef) ;
    free(fw->ty) ; free(fw->tpred) ; free(fw) ;
 }
+
+/* Number of unconverged folds in the most recent CV call, including nulls. */
+int THD_rsa_fitws_nonconverged( const THD_rsa_fitws *fw )
+{ return fw ? fw->nonconverged : 0 ; }
 
 static float rsa_fit_pearson( int n, float *a, float *b )
 {
@@ -364,43 +382,81 @@ static float rsa_fit_pearson( int n, float *a, float *b )
    return (float)(ab/sqrt(aa*bb)) ;
 }
 
+/* Scale for a relative degeneracy threshold; no floor in physical units. */
+static double rsa_fit_maxabs( int n, const float *v )
+{
+   double mx=0.0 ; int ii ;
+   for( ii=0 ; ii<n ; ii++ ) if( fabs((double)v[ii])>mx ) mx=fabs((double)v[ii]) ;
+   return mx ;
+}
+
 /*! Fit standardized nonnegative ridge regression by cyclic coordinate descent.
     lambda is scaled by the number of training dyads, so its meaning is stable
-    across ROI type and sample size.  Returns 0 for a degenerate fold. */
+    across ROI type and sample size. Returns 0 for a degenerate or unconverged
+    fold; nonconvergence is also recorded in the workspace. */
 static int rsa_fit_nnls_ridge( int m, int p, float ridge, THD_rsa_fitws *fw )
 {
+   const int max_sweeps=100000 ;
+   const double kkt_rtol=1.0e-10 ;
    int ii,cc,it ; double ym=0.0,ys=0.0 ;
    for( ii=0 ; ii<m ; ii++ ) ym+=fw->y[ii] ;
    ym/=m ;
    for( ii=0 ; ii<m ; ii++ ){ double d=fw->y[ii]-ym ; ys+=d*d ; }
-   ys=sqrt(ys/m) ; if( !(ys>1.0e-12) ) return 0 ;
+   /* Standardization must not depend on the physical units of the RDM.
+      Allow small real variance but reject constants and summation roundoff. */
+   ys=sqrt(ys/m) ;
+   if( !(ys>64.0*DBL_EPSILON*rsa_fit_maxabs(m,fw->y)) ) return 0 ;
    for( ii=0 ; ii<m ; ii++ ) fw->y[ii]=(float)((fw->y[ii]-ym)/ys) ;
-   memset(fw->pred,0,sizeof(float)*m) ; memset(fw->w,0,sizeof(float)*p) ;
+   memset(fw->w,0,sizeof(float)*p) ;
    for( cc=0 ; cc<p ; cc++ ){
      double xm=0.0,xs=0.0 ;
      for( ii=0 ; ii<m ; ii++ ) xm+=fw->x[cc][ii] ;
      xm/=m ;
      for( ii=0 ; ii<m ; ii++ ){ double d=fw->x[cc][ii]-xm ; xs+=d*d ; }
-     xs=sqrt(xs/m) ; if( !(xs>1.0e-12) ) return 0 ;
-     fw->xmean[cc]=(float)xm ; fw->xsd[cc]=(float)xs ;
+     xs=sqrt(xs/m) ;
+     if( !(xs>64.0*DBL_EPSILON*rsa_fit_maxabs(m,fw->x[cc])) ) return 0 ;
+     fw->xmean[cc]=xm ; fw->xsd[cc]=xs ;
      for( ii=0 ; ii<m ; ii++ ) fw->x[cc][ii]=(fw->x[cc][ii]-fw->xmean[cc])/fw->xsd[cc] ;
    }
-   for( it=0 ; it<1000 ; it++ ){
-     float maxchg=0.0f ;
-     for( cc=0 ; cc<p ; cc++ ){
-       double rho=0.0,den=(double)ridge*m ; float old=fw->w[cc],nw ;
-       for( ii=0 ; ii<m ; ii++ ){
-         double x=fw->x[cc][ii] ;
-         rho += x*(fw->y[ii]-fw->pred[ii]+x*old) ; den += x*x ;
-       }
-       nw=(rho>0.0 && den>0.0) ? (float)(rho/den) : 0.0f ;
-       if( fabsf(nw-old)>maxchg ) maxchg=fabsf(nw-old) ;
-       if( nw!=old ) for( ii=0 ; ii<m ; ii++ ) fw->pred[ii]+=fw->x[cc][ii]*(nw-old) ;
-       fw->w[cc]=nw ;
+   /* 2026.12.8: solve in double on the small Gram matrix. A small coordinate
+      step is not convergence when components are collinear; require the KKT
+      conditions of nonnegative ridge least squares instead. Normalize by m
+      so ridge and the gradient tolerance do not depend on dyad count. */
+   for( cc=0 ; cc<p ; cc++ ){
+     int jj ; double h=0.0 ;
+     for( ii=0 ; ii<m ; ii++ ) h+=(double)fw->x[cc][ii]*fw->y[ii] ;
+     fw->rhs[cc]=h/m ; fw->coef[cc]=0.0 ;
+     for( jj=0 ; jj<=cc ; jj++ ){
+       double g=0.0 ;
+       for( ii=0 ; ii<m ; ii++ ) g+=(double)fw->x[cc][ii]*fw->x[jj][ii] ;
+       g=g/m + (jj==cc ? ridge : 0.0) ;
+       fw->gram[(size_t)cc*p+jj]=fw->gram[(size_t)jj*p+cc]=g ;
      }
-     if( maxchg<1.0e-6f ) break ;
    }
-   return 1 ;
+   for( it=0 ; it<max_sweeps ; it++ ){
+     double violation=0.0, scale=1.0 ; int jj ;
+     for( cc=0 ; cc<p ; cc++ ){
+       double rho=fw->rhs[cc] ;
+       for( jj=0 ; jj<p ; jj++ ) if( jj!=cc )
+         rho-=fw->gram[(size_t)cc*p+jj]*fw->coef[jj] ;
+       fw->coef[cc]=fmax(0.0,rho/fw->gram[(size_t)cc*p+cc]) ;
+     }
+     for( cc=0 ; cc<p ; cc++ ){
+       double grad= -fw->rhs[cc], residual ;
+       for( jj=0 ; jj<p ; jj++ ) grad+=fw->gram[(size_t)cc*p+jj]*fw->coef[jj] ;
+       residual=fw->coef[cc]>0.0 ? fabs(grad) : fmax(0.0,-grad) ;
+       if( !isfinite(residual) ) break ;
+       if( residual>violation ) violation=residual ;
+       if( fabs(fw->rhs[cc])>scale ) scale=fabs(fw->rhs[cc]) ;
+     }
+     if( cc==p && violation<=kkt_rtol*scale ){
+       for( cc=0 ; cc<p ; cc++ ) fw->w[cc]=(float)fw->coef[cc] ;
+       return 1 ;
+     }
+   }
+   fw->nonconverged++ ;
+   memset(fw->w,0,sizeof(float)*p) ;
+   return 0 ;
 }
 
 /*! Subject-generalizing CV accuracy for one fitted component model.  perm maps
@@ -539,6 +595,7 @@ float THD_rsa_fit_cv( int rdm_over, int nsub, int nitem,
                          THD_rsa_condfold *cf, THD_rsa_fitws *fw, float *meanw,
                          float *foldz, unsigned char *valid )
 {
+   if( fw ) fw->nonconverged=0 ;
    if( cf!=NULL )
      return rsa_fit_subject_condition_cv(nsub,nitem,srdm,fm,mv,perm,cf,fw,meanw,
                                          foldz,valid) ;
@@ -908,14 +965,21 @@ int THD_rsa_boot_isrsa_regress( THD_simmat *neural, int nmod,
      }
      if( m < 3 ) continue ;
      if( joint ){
-       THD_tri_regress(m,y,ncol,x,cmp,ws,beta) ;
+       /* 2026.12.8: an unidentifiable resample cannot supply a zero beta. */
+       if( !THD_tri_regress(m,y,ncol,x,cmp,ws,beta) ){
+         for( mm=0 ; mm<nmod ; mm++ ) blo[mm][loc]=bhi[mm][loc]=NAN ;
+         return -1 ;
+       }
        for( mm=0 ; mm < nmod ; mm++ )
          coef[(size_t)mm*rset->nresample+ndraw]=beta[mm] ;
      } else {
        for( oo=0 ; oo < nort ; oo++ ) xfit[1+oo]=x[nmod+oo] ;
        for( mm=0 ; mm < nmod ; mm++ ){
          xfit[0]=x[mm] ;
-         THD_tri_regress(m,y,1+nort,xfit,cmp,ws,beta) ;
+         if( !THD_tri_regress(m,y,1+nort,xfit,cmp,ws,beta) ){
+           for( mm=0 ; mm<nmod ; mm++ ) blo[mm][loc]=bhi[mm][loc]=NAN ;
+           return -1 ;
+         }
          coef[(size_t)mm*rset->nresample+ndraw]=beta[0] ;
        }
      }
@@ -959,15 +1023,20 @@ int THD_rsa_boot_isrsa_commonality( THD_simmat *neural, THD_simmat *model_a,
        m++ ;
      }
      if( m < 3 ) continue ;
-     THD_tri_commonality(m,y,a,b,cmp,ws,comp) ;
+     /* 2026.12.8: a dependent bootstrap design has no unique-effect CI. */
+     if( THD_tri_commonality(m,y,a,b,cmp,ws,comp) ){
+       for( cc=0 ; cc<THD_NCOMMON ; cc++ )
+         blo[qbase+cc][loc]=bhi[qbase+cc][loc]=NAN ;
+       return -1 ;
+     }
      for( cc=0 ; cc < THD_NCOMMON ; cc++ )
        draw[(size_t)cc*rset->nresample+ndraw]=comp[cc] ;
      ndraw++ ;
    }
    if( ndraw < 1 ){
      for( cc=0 ; cc < THD_NCOMMON ; cc++ )
-       blo[qbase+cc][loc]=bhi[qbase+cc][loc]=0.0f ;
-     return 0 ;
+       blo[qbase+cc][loc]=bhi[qbase+cc][loc]=NAN ;
+     return -1 ;
    }
    for( cc=0 ; cc < THD_NCOMMON ; cc++ ){
      float *v=draw+(size_t)cc*rset->nresample ;
@@ -999,14 +1068,19 @@ int THD_rsa_boot_isrsa_commonality3( THD_simmat *neural, THD_simmat *model_a,
        b[m]=model_b->mat[ia*n+ib] ; c[m]=model_c->mat[ia*n+ib] ; m++ ;
      }
      if( m<3 ) continue ;
-     THD_tri_commonality3(m,y,a,b,c,cmp,ws,comp) ;
+     /* 2026.12.8: a dependent bootstrap design has no unique-effect CI. */
+     if( THD_tri_commonality3(m,y,a,b,c,cmp,ws,comp) ){
+       for( cc=0 ; cc<THD_NCOMMON3 ; cc++ )
+         blo[qbase+cc][loc]=bhi[qbase+cc][loc]=NAN ;
+       return -1 ;
+     }
      for( cc=0 ; cc<THD_NCOMMON3 ; cc++ )
        draw[(size_t)cc*rset->nresample+ndraw]=comp[cc] ;
      ndraw++ ;
    }
    if( ndraw<1 ){
-     for( cc=0 ; cc<THD_NCOMMON3 ; cc++ ) blo[qbase+cc][loc]=bhi[qbase+cc][loc]=0.0f ;
-     return 0 ;
+     for( cc=0 ; cc<THD_NCOMMON3 ; cc++ ) blo[qbase+cc][loc]=bhi[qbase+cc][loc]=NAN ;
+     return -1 ;
    }
    for( cc=0 ; cc<THD_NCOMMON3 ; cc++ ){
      float *v=draw+(size_t)cc*rset->nresample ;
@@ -1016,78 +1090,91 @@ int THD_rsa_boot_isrsa_commonality3( THD_simmat *neural, THD_simmat *model_a,
    return ndraw ;
 }
 
+typedef struct {
+   THD_rsa_cond_resample *cb;
+   THD_resample_set *gr;
+   int *gof,*gsz,*gitem,*seen;
+} rsa_cond_resample_work;
+
+/* Construction borrows the owner's state; every allocation remains reachable
+   by the wrapper on failure, and only a complete result is handed to callers. */
+static int rsa_cond_resample_fill(int ncond, int ng, const int *gidx,
+                                 int nresample, long seed,
+                                 rsa_cond_resample_work *w, char *err, size_t errlen)
+{
+   int ii,gg,bb,total=0;
+   w->gsz=(int *)calloc(ng,sizeof(int)) ; w->gof=(int *)calloc(ng+1,sizeof(int)) ;
+   w->gitem=(int *)malloc(sizeof(int)*ncond) ;
+   if( w->gsz == NULL || w->gof == NULL || w->gitem == NULL ) return 0 ;
+   for( ii=0 ; ii < ncond ; ii++ ) w->gsz[gidx[ii]]++ ;
+   for( gg=0 ; gg < ng ; gg++ ){
+     if(!w->gsz[gg]){ thd_rsa_error(err,errlen,"empty condition group"); return 0; }
+     w->gof[gg+1]=w->gof[gg]+w->gsz[gg];
+   }
+   memset(w->gsz,0,sizeof(int)*ng) ;
+   for( ii=0 ; ii < ncond ; ii++ ){
+     gg=gidx[ii] ; w->gitem[w->gof[gg]+w->gsz[gg]++]=ii ;
+   }
+
+   w->gr=THD_resample_set_build(ng,nresample,seed) ; if( w->gr == NULL ) return 0 ;
+   w->cb=(THD_rsa_cond_resample *)calloc(1,sizeof(THD_rsa_cond_resample)) ;
+   if( w->cb == NULL ) return 0 ;
+   w->cb->nresample=nresample ; w->cb->ncond=ncond ; w->cb->ngroup=ng ;
+   w->cb->nitem=(int *)calloc(nresample,sizeof(int)) ;
+   w->cb->offset=(int *)calloc(nresample+1,sizeof(int)) ;
+   w->cb->valid=(unsigned char *)calloc(nresample,sizeof(unsigned char)) ;
+   if( w->cb->nitem == NULL || w->cb->offset == NULL || w->cb->valid == NULL ) return 0 ;
+   for( bb=0 ; bb < nresample ; bb++ ){
+     long long ni=0; int *sel=w->gr->index+(size_t)bb*ng ;
+     for( gg=0 ; gg < ng ; gg++ ) ni += w->gsz[sel[gg]] ;
+
+     if( (long long)w->cb->offset[bb]+ni > INT_MAX ){
+       thd_rsa_error(err,errlen,"condition-bootstrap index set is too large") ; return 0 ;
+     }
+     if( ni > w->cb->maxitem ) w->cb->maxitem=(int)ni ;
+     w->cb->nitem[bb]=(int)ni ; w->cb->offset[bb+1]=w->cb->offset[bb]+(int)ni ;
+   }
+   total=w->cb->offset[nresample] ;
+   w->cb->index=(int *)malloc(sizeof(int)*(size_t)total) ; w->seen=(int *)malloc(sizeof(int)*ncond) ;
+   if( w->cb->index == NULL || w->seen == NULL ) return 0 ;
+   for( bb=0 ; bb < nresample ; bb++ ){
+     int *sel=w->gr->index+(size_t)bb*ng, pos=w->cb->offset[bb], nu=0 ;
+     memset(w->seen,0,sizeof(int)*ncond) ;
+     for( ii=0 ; ii < ng ; ii++ ){
+       int sg=sel[ii], jj ;
+       for( jj=w->gof[sg] ; jj < w->gof[sg+1] ; jj++ ){
+         int cc=w->gitem[jj] ; w->cb->index[pos++]=cc ;
+         if( !w->seen[cc] ){ w->seen[cc]=1 ; nu++ ; }
+       }
+     }
+     if( nu >= 3 ){ w->cb->valid[bb]=1 ; w->cb->nvalid++ ; }
+   }
+   { long long mt=(long long)w->cb->maxitem*(w->cb->maxitem-1)/2 ;
+     if( mt > INT_MAX ){
+       thd_rsa_error(err,errlen,"condition bootstrap sample is too large (%d positions)",
+                     w->cb->maxitem) ; return 0 ;
+     }
+     w->cb->maxtri=(int)mt ; }
+   if( w->cb->nvalid < 10 ){
+     thd_rsa_error(err,errlen,"only %d condition-bootstrap draws retained 3 distinct\n"
+                   "       conditions; need at least 10 usable draws",w->cb->nvalid) ;
+     return 0 ;
+   }
+
+   return 1;
+}
+
 THD_rsa_cond_resample * THD_rsa_cond_resample_build(int ncond, int ng, const int *gidx, int nresample, long seed, char *err, size_t errlen)
 {
-   THD_rsa_cond_resample *cb=NULL; THD_resample_set *gr=NULL;
-   int *gof=NULL,*gsz=NULL,*gitem=NULL,*seen=NULL;
-   int ii,gg,bb,total=0;
+   rsa_cond_resample_work w={0}; int ii,ok;
    thd_rsa_error(err,errlen,"cannot allocate condition bootstrap");
    if(ncond<3 || ng<3 || ng>ncond || !gidx || nresample<10 || nresample==INT_MAX){ thd_rsa_error(err,errlen,"invalid condition resampling dimensions"); return NULL; }
    for(ii=0;ii<ncond;ii++) if(gidx[ii]<0 || gidx[ii]>=ng){ thd_rsa_error(err,errlen,"invalid condition group index"); return NULL; }
-   gsz=(int *)calloc(ng,sizeof(int)) ; gof=(int *)calloc(ng+1,sizeof(int)) ;
-   gitem=(int *)malloc(sizeof(int)*ncond) ;
-   if( gsz == NULL || gof == NULL || gitem == NULL ) goto bad ;
-   for( ii=0 ; ii < ncond ; ii++ ) gsz[gidx[ii]]++ ;
-   for( gg=0 ; gg < ng ; gg++ ){
-     if(!gsz[gg]){ thd_rsa_error(err,errlen,"empty condition group"); goto bad; }
-     gof[gg+1]=gof[gg]+gsz[gg];
-   }
-   memset(gsz,0,sizeof(int)*ng) ;
-   for( ii=0 ; ii < ncond ; ii++ ){
-     gg=gidx[ii] ; gitem[gof[gg]+gsz[gg]++]=ii ;
-   }
-
-   gr=THD_resample_set_build(ng,nresample,seed) ; if( gr == NULL ) goto bad ;
-   cb=(THD_rsa_cond_resample *)calloc(1,sizeof(THD_rsa_cond_resample)) ;
-   if( cb == NULL ) goto bad ;
-   cb->nresample=nresample ; cb->ncond=ncond ; cb->ngroup=ng ;
-   cb->nitem=(int *)calloc(nresample,sizeof(int)) ;
-   cb->offset=(int *)calloc(nresample+1,sizeof(int)) ;
-   cb->valid=(unsigned char *)calloc(nresample,sizeof(unsigned char)) ;
-   if( cb->nitem == NULL || cb->offset == NULL || cb->valid == NULL ) goto bad ;
-   for( bb=0 ; bb < nresample ; bb++ ){
-     long long ni=0; int *sel=gr->index+(size_t)bb*ng ;
-     for( gg=0 ; gg < ng ; gg++ ) ni += gsz[sel[gg]] ;
-
-     if( (long long)cb->offset[bb]+ni > INT_MAX ){
-       thd_rsa_error(err,errlen,"condition-bootstrap index set is too large") ; goto bad ;
-     }
-     if( ni > cb->maxitem ) cb->maxitem=(int)ni ;
-     cb->nitem[bb]=(int)ni ; cb->offset[bb+1]=cb->offset[bb]+(int)ni ;
-   }
-   total=cb->offset[nresample] ;
-   cb->index=(int *)malloc(sizeof(int)*(size_t)total) ; seen=(int *)malloc(sizeof(int)*ncond) ;
-   if( cb->index == NULL || seen == NULL ) goto bad ;
-   for( bb=0 ; bb < nresample ; bb++ ){
-     int *sel=gr->index+(size_t)bb*ng, pos=cb->offset[bb], nu=0 ;
-     memset(seen,0,sizeof(int)*ncond) ;
-     for( ii=0 ; ii < ng ; ii++ ){
-       int sg=sel[ii], jj ;
-       for( jj=gof[sg] ; jj < gof[sg+1] ; jj++ ){
-         int cc=gitem[jj] ; cb->index[pos++]=cc ;
-         if( !seen[cc] ){ seen[cc]=1 ; nu++ ; }
-       }
-     }
-     if( nu >= 3 ){ cb->valid[bb]=1 ; cb->nvalid++ ; }
-   }
-   { long long mt=(long long)cb->maxitem*(cb->maxitem-1)/2 ;
-     if( mt > INT_MAX ){
-       thd_rsa_error(err,errlen,"condition bootstrap sample is too large (%d positions)",
-                     cb->maxitem) ; goto bad ;
-     }
-     cb->maxtri=(int)mt ; }
-   if( cb->nvalid < 10 ){
-     thd_rsa_error(err,errlen,"only %d condition-bootstrap draws retained 3 distinct\n"
-                   "       conditions; need at least 10 usable draws",cb->nvalid) ;
-     goto bad ;
-   }
-
-   THD_resample_set_free(gr) ; free(gof) ; free(gsz) ; free(gitem) ; free(seen) ;
-   return cb ;
-bad:
-   if( gr != NULL ) THD_resample_set_free(gr) ;
-   THD_rsa_cond_resample_free(cb) ; free(gof) ; free(gsz) ; free(gitem) ; free(seen) ;
-   return NULL ;
+   ok=rsa_cond_resample_fill(ncond,ng,gidx,nresample,seed,&w,err,errlen);
+   THD_resample_set_free(w.gr);
+   free(w.gof); free(w.gsz); free(w.gitem); free(w.seen);
+   if(!ok){THD_rsa_cond_resample_free(w.cb);return NULL;}
+   return w.cb;
 }
 
 /*! One fixed or run-specific subject model against run-specific neural
@@ -1102,7 +1189,7 @@ void THD_rsa_runresolved_mantel(
    float *meanstat, float *meanp, float *meanz,
    float *rnull, float *mnull, int *nge,
    int ncon, float *cweight, float *cstat, float *cpval, float *czscr,
-   float *cnull, int *cnge, float *csum )
+   float *cnull, int *cnge, double *csum )
 {
    int ru,pk,cc,np=(pset!=NULL)?pset->nperm:0,m=ws->m ;
    float *mt=ws->yfit ; double sm=0.0 ;
@@ -1119,7 +1206,7 @@ void THD_rsa_runresolved_mantel(
    *meanz=atanhf(fmaxf(-0.999329f,fminf(0.999329f,*meanstat))) ;
    for( cc=0 ; cc<ncon ; cc++ ){
      double cv=0.0 ;
-     for( ru=0 ; ru<nrun ; ru++ ) cv+=cweight[(size_t)cc*nrun+ru]*rstat[ru] ;
+     for( ru=0 ; ru<nrun ; ru++ ) cv+=(double)cweight[(size_t)cc*nrun+ru]*rstat[ru] ;
      cstat[cc]=(float)cv; cpval[cc]=-1.0f; czscr[cc]=cstat[cc] ;
    }
    if( np<=0 ) return ;
@@ -1128,12 +1215,12 @@ void THD_rsa_runresolved_mantel(
      for( pk=0 ; pk<np ; pk++ ){
        THD_simmat *pm=(run_model!=NULL)?run_model[0]:model ;
        int *perm=pset->perm+(size_t)pk*pm->n ; double av=0.0 ;
-       if( ncon>0 ) memset(csum,0,sizeof(float)*ncon) ;
+       if( ncon>0 ) memset(csum,0,sizeof(double)*ncon) ;
        for( ru=0 ; ru<nrun ; ru++ ){
          THD_simmat_to_tri_perm(run_model!=NULL?run_model[ru]:model,perm,ws->yperm) ;
          float v=THD_tri_corr(m,ntri+(size_t)ru*m,ws->yperm,cmp,ws->sc1,ws->sc2) ;
          av+=v ;
-         for( cc=0 ; cc<ncon ; cc++ ) csum[cc]+=cweight[(size_t)cc*nrun+ru]*v ;
+         for( cc=0 ; cc<ncon ; cc++ ) csum[cc]+=(double)cweight[(size_t)cc*nrun+ru]*v ;
          if( fabsf(v)>=fabsf(rstat[ru]) ) nge[ru]++ ;
          if( rnull!=NULL ) rnull[(size_t)ru*np+pk]=fabsf(v) ;
        }
@@ -1141,8 +1228,10 @@ void THD_rsa_runresolved_mantel(
          if( fabsf(v)>=fabsf(*meanstat) ) mge++ ;
          if( mnull!=NULL ) mnull[pk]=fabsf(v) ; }
        for( cc=0 ; cc<ncon ; cc++ ){
-         if( fabsf(csum[cc])>=fabsf(cstat[cc]) ) cnge[cc]++ ;
-         if( cnull!=NULL ) cnull[(size_t)cc*np+pk]=fabsf(csum[cc]) ;
+         /* 2026.12.8: identical accumulation and exact identity for FWE too. */
+         float v=(pk==0) ? cstat[cc] : (float)csum[cc] ;
+         if( fabsf(v)>=fabsf(cstat[cc]) ) cnge[cc]++ ;
+         if( cnull!=NULL ) cnull[(size_t)cc*np+pk]=fabsf(v) ;
        }
      }
      for( ru=0 ; ru<nrun ; ru++ ){
@@ -1179,72 +1268,73 @@ int THD_rsa_runresolved_regress(
    float *pv=(float *)calloc(nmod,sizeof(float)) ;
    float *sn=(np>0)?(float *)calloc((size_t)nmod*np,sizeof(float)):NULL ;
 
-   if(!mv || !bb || !pr || !pv || (np>0 && !sn)){ err=1; goto done; }
+   err=(!mv || !bb || !pr || !pv || (np>0 && !sn));
+   if( !err ){
 
-   memset(mbeta,0,sizeof(float)*nmod); memset(mpr,0,sizeof(float)*nmod) ;
-   if( np>0 && mnull!=NULL ) memset(mnull,0,sizeof(float)*(size_t)nmod*np) ;
-   if( ncon>0 ){
-     memset(cbeta,0,sizeof(float)*(size_t)nmod*ncon) ;
-     memset(cpr,0,sizeof(float)*(size_t)nmod*ncon) ;
-     if( np>0 && cnull!=NULL )
-       memset(cnull,0,sizeof(float)*(size_t)nmod*ncon*np) ;
-   }
+     memset(mbeta,0,sizeof(float)*nmod); memset(mpr,0,sizeof(float)*nmod) ;
+     if( np>0 && mnull!=NULL ) memset(mnull,0,sizeof(float)*(size_t)nmod*np) ;
+     if( ncon>0 ){
+       memset(cbeta,0,sizeof(float)*(size_t)nmod*ncon) ;
+       memset(cpr,0,sizeof(float)*(size_t)nmod*ncon) ;
+       if( np>0 && cnull!=NULL )
+         memset(cnull,0,sizeof(float)*(size_t)nmod*ncon*np) ;
+     }
 
-   for( ru=0 ; ru<nrun ; ru++ ){
-     for( mm=0 ; mm<nmod ; mm++ )
-       mv[mm]=(mod[mm].run_mat!=NULL)?mod[mm].run_mat[ru]:mod[mm].mat ;
-     err=THD_rdm_regress_signed(neural[ru],nmod,mv,0,NULL,cmp,pset,ws,
-                                bb,pr,(np>0)?pv:NULL,sn) ;
-     if( err ) break ;
-     for( mm=0 ; mm<nmod ; mm++ ){
-       size_t ix=(size_t)mm*nrun+ru ;
-       rbeta[ix]=bb[mm]; rpr[ix]=pr[mm]; rpval[ix]=(np>0)?pv[mm]:-1.0f ;
-       rzscr[ix]=(np>0)?THD_perm_signed_z(rpval[ix],rbeta[ix],PERM_TAIL_TWO)
-                       :rbeta[ix] ;
-       mbeta[mm]+=bb[mm]/nrun ; mpr[mm]+=pr[mm]/nrun ;
-       for( cc=0 ; cc<ncon ; cc++ ){
-         size_t ci=(size_t)mm*ncon+cc ; float w=cweight[(size_t)cc*nrun+ru] ;
-         cbeta[ci]+=w*bb[mm]; cpr[ci]+=w*pr[mm] ;
-       }
-       for( pk=0 ; pk<np ; pk++ ){
-         float v=sn[(size_t)mm*np+pk] ;
-         if( rnull!=NULL ){
-           float av=fabsf(v),ao=fabsf(bb[mm]) ;
-           if( fabsf(av-ao)<=64.0f*FLT_EPSILON*(1.0f+ao) ) av=ao ;
-           rnull[((size_t)mm*nrun+ru)*np+pk]=av ;
+     for( ru=0 ; ru<nrun ; ru++ ){
+       for( mm=0 ; mm<nmod ; mm++ )
+         mv[mm]=(mod[mm].run_mat!=NULL)?mod[mm].run_mat[ru]:mod[mm].mat ;
+       err=THD_rdm_regress_signed(neural[ru],nmod,mv,0,NULL,cmp,pset,ws,
+                                  bb,pr,(np>0)?pv:NULL,sn) ;
+       if( err ) break ;
+       for( mm=0 ; mm<nmod ; mm++ ){
+         size_t ix=(size_t)mm*nrun+ru ;
+         rbeta[ix]=bb[mm]; rpr[ix]=pr[mm]; rpval[ix]=(np>0)?pv[mm]:-1.0f ;
+         rzscr[ix]=(np>0)?THD_perm_signed_z(rpval[ix],rbeta[ix],PERM_TAIL_TWO)
+                         :rbeta[ix] ;
+         mbeta[mm]+=bb[mm]/nrun ; mpr[mm]+=pr[mm]/nrun ;
+         for( cc=0 ; cc<ncon ; cc++ ){
+           size_t ci=(size_t)mm*ncon+cc ; float w=cweight[(size_t)cc*nrun+ru] ;
+           cbeta[ci]+=w*bb[mm]; cpr[ci]+=w*pr[mm] ;
          }
-         if( mnull!=NULL ) mnull[(size_t)mm*np+pk]+=v/nrun ;
-         if( cnull!=NULL ) for( cc=0 ; cc<ncon ; cc++ )
-           cnull[((size_t)mm*ncon+cc)*np+pk]
-             +=cweight[(size_t)cc*nrun+ru]*v ;
+         for( pk=0 ; pk<np ; pk++ ){
+           float v=sn[(size_t)mm*np+pk] ;
+           if( rnull!=NULL ){
+             float av=fabsf(v),ao=fabsf(bb[mm]) ;
+             if( fabsf(av-ao)<=64.0f*FLT_EPSILON*(1.0f+ao) ) av=ao ;
+             rnull[((size_t)mm*nrun+ru)*np+pk]=av ;
+           }
+           if( mnull!=NULL ) mnull[(size_t)mm*np+pk]+=v/nrun ;
+           if( cnull!=NULL ) for( cc=0 ; cc<ncon ; cc++ )
+             cnull[((size_t)mm*ncon+cc)*np+pk]
+               +=cweight[(size_t)cc*nrun+ru]*v ;
+         }
        }
      }
-   }
 
-   if( !err ) for( mm=0 ; mm<nmod ; mm++ ){
-     int nge=0 ; float ao=fabsf(mbeta[mm]),tol=64.0f*FLT_EPSILON*(1.0f+ao) ;
-     if( np>0 ) for( pk=0 ; pk<np ; pk++ ){
-       float v=mnull[(size_t)mm*np+pk] ;
-       float av=fabsf(v); if(fabsf(av-ao)<=tol)av=ao ;
-       if( av>=ao ) nge++ ; mnull[(size_t)mm*np+pk]=av ;
-     }
-     mpval[mm]=(np>0)?(float)nge/np:-1.0f ;
-     mzscr[mm]=(np>0)?THD_perm_signed_z(mpval[mm],mbeta[mm],PERM_TAIL_TWO)
-                     :mbeta[mm] ;
-     for( cc=0 ; cc<ncon ; cc++ ){
-       size_t ci=(size_t)mm*ncon+cc ; nge=0 ;
-       ao=fabsf(cbeta[ci]); tol=64.0f*FLT_EPSILON*(1.0f+ao) ;
+     if( !err ) for( mm=0 ; mm<nmod ; mm++ ){
+       int nge=0 ; float ao=fabsf(mbeta[mm]),tol=64.0f*FLT_EPSILON*(1.0f+ao) ;
        if( np>0 ) for( pk=0 ; pk<np ; pk++ ){
-         float v=cnull[ci*np+pk] ;
+         float v=mnull[(size_t)mm*np+pk] ;
          float av=fabsf(v); if(fabsf(av-ao)<=tol)av=ao ;
-         if( av>=ao ) nge++ ; cnull[ci*np+pk]=av ;
+         if( av>=ao ) nge++ ; mnull[(size_t)mm*np+pk]=av ;
        }
-       cpval[ci]=(np>0)?(float)nge/np:-1.0f ;
-       czscr[ci]=(np>0)?THD_perm_signed_z(cpval[ci],cbeta[ci],PERM_TAIL_TWO)
-                       :cbeta[ci] ;
+       mpval[mm]=(np>0)?(float)nge/np:-1.0f ;
+       mzscr[mm]=(np>0)?THD_perm_signed_z(mpval[mm],mbeta[mm],PERM_TAIL_TWO)
+                       :mbeta[mm] ;
+       for( cc=0 ; cc<ncon ; cc++ ){
+         size_t ci=(size_t)mm*ncon+cc ; nge=0 ;
+         ao=fabsf(cbeta[ci]); tol=64.0f*FLT_EPSILON*(1.0f+ao) ;
+         if( np>0 ) for( pk=0 ; pk<np ; pk++ ){
+           float v=cnull[ci*np+pk] ;
+           float av=fabsf(v); if(fabsf(av-ao)<=tol)av=ao ;
+           if( av>=ao ) nge++ ; cnull[ci*np+pk]=av ;
+         }
+         cpval[ci]=(np>0)?(float)nge/np:-1.0f ;
+         czscr[ci]=(np>0)?THD_perm_signed_z(cpval[ci],cbeta[ci],PERM_TAIL_TWO)
+                         :cbeta[ci] ;
+       }
      }
    }
-done:
    free(mv); free(bb); free(pr); free(pv); if(sn!=NULL)free(sn) ;
    return err ;
 }
@@ -1288,6 +1378,7 @@ int THD_rsa_phase_draw( THD_phase_set *pset, int iphase, THD_rsa_complex *spec,
      for( tt=0 ; tt<nt ; tt++ )
        series[(size_t)jj*nt+tt]=work[tt].r/(float)nt ;
    }
+   if( !rsa_features_valid(nsub,nt,series,metric) ) return 1 ;
    return THD_simmat_fill_from_features(sm,nt,series,metric,sc1,sc2) ;
 }
 
@@ -1301,7 +1392,7 @@ int THD_rsa_phase_draw( THD_phase_set *pset, int iphase, THD_rsa_complex *spec,
     Identity slot 0 and all temporal surrogates feed the same primary and paired
     contrast families.  Regression designs retain their pseudoinverse across
     draws, so neither temporal null reintroduces one SVD per draw. */
-void THD_rsa_temporal_infer( THD_simmat *neural, int nmod,
+int THD_rsa_temporal_infer( THD_simmat *neural, int nmod,
                                  THD_simmat **model, int nort,
                                  THD_simmat **orts, int joint,
                                  int ncon, const THD_rsa_contrast *con, float *Fmain,
@@ -1315,7 +1406,7 @@ void THD_rsa_temporal_infer( THD_simmat *neural, int nmod,
 {
    int ss,mm,cc,oo,nsub=tset?tset->nobs:phset->nobs ;
    int nt=tset?tset->ntime:phset->ntime,ndraw=tset?tset->nshift:phset->nphase ;
-   int m=THD_NTRI(nsub) ;
+   int m=THD_NTRI(nsub), status=0 ;
    int ncol=nmod+nort, *nge=NULL, *cnge=NULL ;
    float *xflat=NULL, **x=NULL, *ytri=NULL, *rmod=NULL, *btmp=NULL ;
    THD_tri_design **design=NULL ;
@@ -1333,119 +1424,141 @@ void THD_rsa_temporal_infer( THD_simmat *neural, int nmod,
        (tset != NULL && THD_simmat_lag_table(nsub,nt,Fmain,neu_metric,
                                              tw->need,tw->lagtab,tw->prep,tw->norm)) ||
        (phset != NULL && THD_rsa_phase_prepare(nsub,nt,Fmain,tw->phspec)) ){
+     status=1 ;
+   } else {
+
      for( mm=0 ; mm<nmod ; mm++ ){
-       stat[mm]=effect[mm]=zscr[mm]=0.0f ; pval[mm]=1.0f ;
+       x[mm]=xflat+(size_t)mm*m ; THD_simmat_to_tri(model[mm],x[mm]) ;
+     }
+     for( oo=0 ; oo<nort ; oo++ ){
+       x[nmod+oo]=xflat+(size_t)(nmod+oo)*m ;
+       THD_simmat_to_tri(orts[oo],x[nmod+oo]) ;
+     }
+     for( mm=0 ; mm<nmod ; mm++ ) stat[mm]=effect[mm]=0.0f ;
+
+     /* The observed effect and partial-r reporting columns keep exactly the
+        established label-null regression definitions; only their test null is
+        replaced below. */
+     if( joint ){
+       status=THD_rdm_regress(neural,nmod,model,nort,orts,cmp,NULL,ws,
+                              stat,effect,NULL,NULL)!=0 ;
+       if( !status ){
+         design[0]=THD_tri_design_new(m,ncol,x,cmp,ws) ;
+         status=(design[0]==NULL) ;
+       }
+     } else if( nort > 0 ){
+       float *xf[1+nort] ;
+       for( oo=0 ; oo<nort ; oo++ ) xf[1+oo]=x[nmod+oo] ;
+       for( mm=0 ; mm<nmod && !status ; mm++ ){
+         float bt[1],pt[1] ; xf[0]=x[mm] ;
+         if( THD_rdm_regress(neural,1,model+mm,nort,orts,cmp,NULL,ws,
+                             bt,pt,NULL,NULL) ){
+           status=1 ; break ;
+         }
+         stat[mm]=bt[0] ; effect[mm]=pt[0] ;
+         design[mm]=THD_tri_design_new(m,1+nort,xf,cmp,ws) ;
+         status=(design[mm]==NULL) ;
+       }
+     } else {
+       THD_simmat_to_tri(neural,ytri) ;
+       for( mm=0 ; mm<nmod ; mm++ ){
+         stat[mm]=THD_tri_corr(m,ytri,x[mm],cmp,ws->sc1,ws->sc2) ;
+         effect[mm]=stat[mm] ;
+       }
+     }
+
+   }
+
+   /* 2026.12.8: only valid observed fits enter inference; failures fall
+      through to output invalidation and the shared scratch release below. */
+   if( !status ){
+     THD_simmat_to_tri(neural,ytri) ;
+     if( ncon > 0 ){
+       for( mm=0 ; mm<nmod ; mm++ )
+         rmod[mm]=THD_tri_corr(m,ytri,x[mm],cmp,ws->sc1,ws->sc2) ;
+       for( cc=0 ; cc<ncon ; cc++ )
+         cstat[cc]=rmod[con[cc].ia]-rmod[con[cc].ib] ;
+     }
+
+     tw->nullmat->is_dist=(neu_metric == SIM_EUCLID) ;
+     for( ss=0 ; ss<ndraw ; ss++ ){
+       THD_simmat *sn=neural ;
+       if( ss > 0 ){
+         if( tset != NULL ){
+           int *off=tset->offset+(size_t)ss*nsub ;
+           THD_simmat_from_lag_table(tw->nullmat,nt,tw->lagtab,off) ;
+         } else if( THD_rsa_phase_draw(phset,ss,tw->phspec,tw->phwork,tw->phseries,tw->nullmat,
+                                   neu_metric,tw->phsc1,tw->phsc2) ){
+           /* 2026.12.8: a failed surrogate is not a zero-valued null draw. */
+           status=1 ; break ;
+         }
+         sn=tw->nullmat ;
+       }
+       THD_simmat_to_tri(sn,ytri) ;
+
+       if( joint ){
+         if( !THD_tri_design_apply(design[0],ytri,ws,btmp) ){
+           status=1 ; break ;
+         }
+         for( mm=0 ; mm<nmod ; mm++ ){
+           float av=fabsf(ss==0 ? stat[mm] : btmp[mm]) ;
+           if( nullabs ) nullabs[(size_t)mm*ndraw+ss]=av ;
+           if( av >= fabsf(stat[mm]) ) nge[mm]++ ;
+         }
+       } else if( nort > 0 ){
+         for( mm=0 ; mm<nmod ; mm++ ){
+           float av ;
+           if( !THD_tri_design_apply(design[mm],ytri,ws,btmp) ){
+             status=1 ; break ;
+           }
+           av=fabsf(ss==0 ? stat[mm] : btmp[0]) ;
+           if( nullabs ) nullabs[(size_t)mm*ndraw+ss]=av ;
+           if( av >= fabsf(stat[mm]) ) nge[mm]++ ;
+         }
+       }
+
+       if( status ) break ;
+       if( (!joint && nort==0) || ncon>0 ){
+         for( mm=0 ; mm<nmod ; mm++ )
+           rmod[mm]=THD_tri_corr(m,ytri,x[mm],cmp,ws->sc1,ws->sc2) ;
+       }
+       if( !joint && nort==0 ) for( mm=0 ; mm<nmod ; mm++ ){
+         float av=fabsf(rmod[mm]) ;
+         if( nullabs ) nullabs[(size_t)mm*ndraw+ss]=av ;
+         if( av >= fabsf(stat[mm]) ) nge[mm]++ ;
+       }
+       for( cc=0 ; cc<ncon ; cc++ ){
+         float dv=rmod[con[cc].ia]-rmod[con[cc].ib], av=fabsf(dv) ;
+         if( cnullabs ) cnullabs[(size_t)cc*ndraw+ss]=av ;
+         if( av >= fabsf(cstat[cc]) ) cnge[cc]++ ;
+       }
+     }
+
+   }
+
+   if( !status ){
+     for( mm=0 ; mm<nmod ; mm++ ){
+       pval[mm]=(float)nge[mm]/(float)ndraw ;
+       zscr[mm]=THD_p_to_z(pval[mm],stat[mm]) ;
+     }
+     for( cc=0 ; cc<ncon ; cc++ ){
+       cpval[cc]=(float)cnge[cc]/(float)ndraw ;
+       czscr[cc]=THD_p_to_z(cpval[cc],cstat[cc]) ;
+     }
+
+   }
+
+   /* 2026.12.8: clear all partial nulls on failure before releasing scratch. */
+   if( status ){
+     for( mm=0 ; mm<nmod ; mm++ ){
+       stat[mm]=effect[mm]=NAN ; zscr[mm]=0.0f ; pval[mm]=1.0f ;
        if( nullabs ) memset(nullabs+(size_t)mm*ndraw,0,sizeof(float)*ndraw) ;
      }
      for( cc=0 ; cc<ncon ; cc++ ){
-       cstat[cc]=czscr[cc]=0.0f ; cpval[cc]=1.0f ;
+       cstat[cc]=NAN ; czscr[cc]=0.0f ; cpval[cc]=1.0f ;
        if( cnullabs ) memset(cnullabs+(size_t)cc*ndraw,0,sizeof(float)*ndraw) ;
      }
-     goto TS_DONE ;
    }
-
-   for( mm=0 ; mm<nmod ; mm++ ){
-     x[mm]=xflat+(size_t)mm*m ; THD_simmat_to_tri(model[mm],x[mm]) ;
-   }
-   for( oo=0 ; oo<nort ; oo++ ){
-     x[nmod+oo]=xflat+(size_t)(nmod+oo)*m ;
-     THD_simmat_to_tri(orts[oo],x[nmod+oo]) ;
-   }
-   for( mm=0 ; mm<nmod ; mm++ ) stat[mm]=effect[mm]=0.0f ;
-
-   /* The observed effect and partial-r reporting columns keep exactly the
-      established label-null regression definitions; only their test null is
-      replaced below. */
-   if( joint ){
-     THD_rdm_regress(neural,nmod,model,nort,orts,cmp,NULL,ws,
-                     stat,effect,NULL,NULL) ;
-     design[0]=THD_tri_design_new(m,ncol,x,cmp,ws) ;
-   } else if( nort > 0 ){
-     float *xf[1+nort] ;
-     for( oo=0 ; oo<nort ; oo++ ) xf[1+oo]=x[nmod+oo] ;
-     for( mm=0 ; mm<nmod ; mm++ ){
-       float bt[1],pt[1] ; xf[0]=x[mm] ;
-       THD_rdm_regress(neural,1,model+mm,nort,orts,cmp,NULL,ws,
-                       bt,pt,NULL,NULL) ;
-       stat[mm]=bt[0] ; effect[mm]=pt[0] ;
-       design[mm]=THD_tri_design_new(m,1+nort,xf,cmp,ws) ;
-     }
-   } else {
-     THD_simmat_to_tri(neural,ytri) ;
-     for( mm=0 ; mm<nmod ; mm++ ){
-       stat[mm]=THD_tri_corr(m,ytri,x[mm],cmp,ws->sc1,ws->sc2) ;
-       effect[mm]=stat[mm] ;
-     }
-   }
-
-   THD_simmat_to_tri(neural,ytri) ;
-   if( ncon > 0 ){
-     for( mm=0 ; mm<nmod ; mm++ )
-       rmod[mm]=THD_tri_corr(m,ytri,x[mm],cmp,ws->sc1,ws->sc2) ;
-     for( cc=0 ; cc<ncon ; cc++ )
-       cstat[cc]=rmod[con[cc].ia]-rmod[con[cc].ib] ;
-   }
-
-   tw->nullmat->is_dist=(neu_metric == SIM_EUCLID) ;
-   for( ss=0 ; ss<ndraw ; ss++ ){
-     THD_simmat *sn=neural ;
-     if( ss > 0 ){
-       if( tset != NULL ){
-         int *off=tset->offset+(size_t)ss*nsub ;
-         THD_simmat_from_lag_table(tw->nullmat,nt,tw->lagtab,off) ;
-       } else if( THD_rsa_phase_draw(phset,ss,tw->phspec,tw->phwork,tw->phseries,tw->nullmat,
-                                 neu_metric,tw->phsc1,tw->phsc2) ){
-         memset(tw->nullmat->mat,0,sizeof(float)*(size_t)nsub*nsub) ;
-       }
-       sn=tw->nullmat ;
-     }
-     THD_simmat_to_tri(sn,ytri) ;
-
-     if( joint ){
-       if( design[0] != NULL ) THD_tri_design_apply(design[0],ytri,ws,btmp) ;
-       else memset(btmp,0,sizeof(float)*ncol) ;
-       for( mm=0 ; mm<nmod ; mm++ ){
-         float av=fabsf(btmp[mm]) ;
-         if( nullabs ) nullabs[(size_t)mm*ndraw+ss]=av ;
-         if( av >= fabsf(stat[mm]) ) nge[mm]++ ;
-       }
-     } else if( nort > 0 ){
-       for( mm=0 ; mm<nmod ; mm++ ){
-         float av ;
-         if( design[mm] != NULL ) THD_tri_design_apply(design[mm],ytri,ws,btmp) ;
-         else btmp[0]=0.0f ;
-         av=fabsf(btmp[0]) ;
-         if( nullabs ) nullabs[(size_t)mm*ndraw+ss]=av ;
-         if( av >= fabsf(stat[mm]) ) nge[mm]++ ;
-       }
-     }
-
-     if( (!joint && nort==0) || ncon>0 ){
-       for( mm=0 ; mm<nmod ; mm++ )
-         rmod[mm]=THD_tri_corr(m,ytri,x[mm],cmp,ws->sc1,ws->sc2) ;
-     }
-     if( !joint && nort==0 ) for( mm=0 ; mm<nmod ; mm++ ){
-       float av=fabsf(rmod[mm]) ;
-       if( nullabs ) nullabs[(size_t)mm*ndraw+ss]=av ;
-       if( av >= fabsf(stat[mm]) ) nge[mm]++ ;
-     }
-     for( cc=0 ; cc<ncon ; cc++ ){
-       float dv=rmod[con[cc].ia]-rmod[con[cc].ib], av=fabsf(dv) ;
-       if( cnullabs ) cnullabs[(size_t)cc*ndraw+ss]=av ;
-       if( av >= fabsf(cstat[cc]) ) cnge[cc]++ ;
-     }
-   }
-
-   for( mm=0 ; mm<nmod ; mm++ ){
-     pval[mm]=(float)nge[mm]/(float)ndraw ;
-     zscr[mm]=THD_p_to_z(pval[mm],stat[mm]) ;
-   }
-   for( cc=0 ; cc<ncon ; cc++ ){
-     cpval[cc]=(float)cnge[cc]/(float)ndraw ;
-     czscr[cc]=THD_p_to_z(cpval[cc],cstat[cc]) ;
-   }
-
-TS_DONE:
    if( design != NULL ){
      int nd=joint ? 1 : nmod ;
      for( mm=0 ; mm<nd ; mm++ ) THD_tri_design_free(design[mm]) ;
@@ -1458,4 +1571,5 @@ TS_DONE:
    if( ytri  ) free(ytri) ;
    if( rmod  ) free(rmod) ;
    if( btmp  ) free(btmp) ;
+   return status ;
 }

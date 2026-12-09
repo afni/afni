@@ -2,6 +2,7 @@
 #define _THD_MVPA_HEADER_
 
 #include "thd_crossval.h"
+#include "thd_regression.h"
 #include "thd_permute.h"
 
 /*----------------------------------------------------------------------------
@@ -56,7 +57,8 @@ typedef struct THD_logistic_model THD_logistic_model;
    lambda/2 * sum of squared weights; intercepts are unpenalized. Class IDs
    are 0..K-1 and every training class must be present. Deterministic L-BFGS
    starts from zero weights / empirical-prior intercepts. Fits require a
-   verified maximum absolute gradient <= tolerance (1e-12..1e-2).
+   verified max absolute gradient <= tolerance*min(1,lambda)/max_i(1+||x_i||1).
+   tolerance is in 1e-12..1e-2; diagnostics retain the unscaled gradient.
    No allocations during fit/predict; exact argmax ties use lowest class ID.
    Failed fits invalidate the model. Decision outputs are logits, not odds. */
 extern THD_logistic_model *THD_logistic_alloc(int max_sample,int max_feature,
@@ -77,10 +79,13 @@ typedef struct THD_nuisance THD_nuisance;
 /* Native one-vs-rest linear squared-hinge SVM. Each binary problem minimizes
    .5*(||weight||^2+intercept^2) + C*sum(max(0,1-y*decision)^2).
    Intercept is penalized (constant feature = 1); no class weighting.
-   Cyclic dual coordinate descent starts from zero and verifies max absolute
-   projected dual gradient <= tolerance, or fails without a usable model.
-   Tolerance is in [1e-12,1e-2]. Identical-pattern fits use an exact scalar reduction. No allocations during fit/predict. Raw argmax
-   decisions are not probabilities; exact ties select the lowest class ID. */
+   Fits start from zero: primal Newton-CG for n>p+1, cyclic dual coordinate
+   descent otherwise. Both verify max absolute projected dual gradient <=
+   tolerance, or fail without a usable model. max_iterations bounds Newton
+   updates or dual sweeps per class. Tolerance is in [1e-12,1e-2].
+   Identical-pattern fits use an exact scalar reduction. No allocations during
+   fit/predict. Raw argmax decisions are not probabilities; exact ties select
+   the lowest class ID. */
 extern THD_svm_model *THD_svm_alloc(int max_sample,int max_feature,int nclass,
    char *err,int nerr);
 extern int THD_svm_fit(THD_svm_model *m,const float *x,const int *classes,
@@ -181,36 +186,6 @@ extern THD_mvpa_pair_result *THD_mvpa_compare_predictions(
    const THD_mvpa_pair_row *a,int na,const THD_mvpa_pair_row *b,int nb,
    int classification,int nclass,char *err,int nerr);
 extern void THD_mvpa_pair_result_free(THD_mvpa_pair_result *result);
-
-#define THD_RIDGE_AUTO   0
-#define THD_RIDGE_PRIMAL 1
-#define THD_RIDGE_DUAL   2
-
-typedef struct THD_ridge_workspace THD_ridge_workspace ;
-
-/* Compact row-major matrices; positive lambda penalizes slopes only. Fit
-   learns predictor/response means from training rows. AUTO factors the smaller
-   of X'X and XX'. Factor capacity is min(max_sample,max_feature); a forced
-   form must fit that capacity. Repeated fits/predictions allocate no buffers. */
-extern THD_ridge_workspace *THD_ridge_alloc(int max_sample, int max_feature,
-                                           int max_output, char *err, int nerr);
-extern int THD_ridge_fit(THD_ridge_workspace *w, const float *x, const float *y,
-                         int n, int p, int q, double lambda, int form,
-                         char *err, int nerr);
-/* One positive penalty per response. Means are shared; responses with equal
-   penalties share a factorization. Up to q factors, no extra fit allocations.
-   Coefficient/prediction layout and intercept convention match THD_ridge_fit. */
-extern int THD_ridge_fit_response_lambda(THD_ridge_workspace *w,
-   const float *x,const float *y,int n,int p,int q,const double *lambda,int form,
-   char *err,int nerr);
-extern int THD_ridge_predict(const THD_ridge_workspace *w, const float *x,
-                             int n, float *prediction, char *err, int nerr);
-/* Export slopes [feature][response] and unpenalized intercept [response]
-   in the exact predictor space supplied to fit: y = intercept + X*coef.
-   Caller provides p*q and q doubles. No preprocessing inversion is implied. */
-extern int THD_ridge_coefficients(const THD_ridge_workspace *w,
-   double *coef, double *intercept, char *err, int nerr);
-extern void THD_ridge_free(THD_ridge_workspace *w);
 
 /* Descriptive all-sample ridge refit, independent of CV, spatial extraction,
    and output formats. x[n][p], y[n][q] are compact row-major matrices; groups
@@ -323,44 +298,6 @@ typedef struct {
    elastic net and SVR fit each response independently; PLS fits them jointly.
    All arrays below are owned except the configuration passed to the setter,
    which is copied. Configure once, LAST, after selection/PCA/objective. */
-#define THD_REG_ELASTIC_NET 1
-#define THD_REG_BANDED_RIDGE 2
-#define THD_REG_PLS 3
-#define THD_REG_SVR 4
-typedef struct {
-   int method,ncandidate,ngroup,nfeature,max_iterations;
-   double tolerance;
-   const double *parameter; /* [candidate][2], alpha/rho, components/0, C/epsilon */
-   const int *feature_group; /* banded only, [nfeature], IDs 0..ngroup-1 */
-   const double *group_penalty; /* banded only, [candidate][ngroup] */
-} THD_regression_config;
-typedef struct THD_regression THD_regression;
-typedef struct {
-   int iterations,components,nonzero;
-   double residual,objective;
-} THD_regression_diagnostic;
-/* EN: SSE/(2n)+alpha*rho*|b|_1+alpha*(1-rho)*||b||^2/2,
-   training-centered X/Y, unpenalized intercept, absolute max KKT tolerance.
-   Banded: SSE+sum_g lambda_g*||b_g||^2, unpenalized intercept; no group-size
-   normalization; exact primal/linear-kernel solve, positive group penalties.
-   PLS: centered, response-unscaled NIPALS regression deflation (PLS1/PLS2),
-   unit predictor weights; power-iteration change <= tolerance; clips to
-   min(n-1,p) and exhausted covariance. Response domain = one supplied fit.
-   SVR: .5*(||b||^2+intercept^2)+C*sum(max(0,abs(y-Xb-intercept)-epsilon)^2),
-   uncentered supplied X/Y, penalized intercept; signed dual coordinate descent,
-   absolute max dual KKT tolerance. epsilon is in original response units.
-   Failed fits invalidate predictions; all repeated fits reuse allocated scratch. */
-extern THD_regression *THD_regression_alloc(int n,int p,int q,
-   const THD_regression_config *config,char *err,int nerr);
-extern int THD_regression_fit(THD_regression *m,const float *x,const float *y,
-   int n,int p,int q,int candidate,char *err,int nerr);
-extern int THD_regression_predict(const THD_regression *m,const float *x,int n,
-   float *out,char *err,int nerr);
-extern int THD_regression_coefficients(const THD_regression *m,double *coef,
-   double *intercept,char *err,int nerr);
-extern const THD_regression_diagnostic *THD_regression_diagnostics(const THD_regression *m);
-extern void THD_regression_free(THD_regression *m);
-
 typedef struct {
    const THD_foldplan *plan;
    int max_feature, max_output, preprocess;
@@ -431,7 +368,10 @@ extern int THD_mvpa_ridge_enable_patterns(THD_mvpa_ridge_workspace *w,char *err,
    folds fixed and refitting preprocessing, tuning, and models for each slot.
    permuted needs nsample*(shuffle_predictors?p:q) floats. null_score is
    [permutation][aggregate?1:q] in original metric units; undefined scores are
-   NAN. Aggregate is the mean over defined response scores, as in encoding.
+   NAN, except constant predictions against varying tested truth have zero
+   Pearson/Spearman inference scores in ALL slots, including identity.
+   Descriptive scores retain NaN. Aggregate is the mean over defined response
+   scores, including these zeros; constant truth remains excluded in encoding.
    Slot zero must be identity. Observed predictions/tuning are restored. */
 extern int THD_mvpa_run_ridge_permutations(THD_mvpa_ridge_workspace *w,
    const float *x, int p, const float *y, int q, const int *group_id,

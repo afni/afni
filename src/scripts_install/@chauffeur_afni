@@ -430,6 +430,9 @@ set impref  = "image_file"       # prefix of output; other things added
 set odir    = "."                # default output directory is "here"
 
 set my_cbar = "Plasma"           # colorbar, if necessary
+set RGB_OLAY = 0                 # selected OLay brick stores its own colors
+set OLAY_HAS_RGB = 0             # preserve mixed datatypes during warping
+set USER_CBAR = 0                # distinguish -cbar from its default
 set bufac   = "2"                # blowup factor
 set frange  = "0"                # either this (autorange), or user puts in
 set USER_FRANGE = 0              # internal toggle only
@@ -519,6 +522,7 @@ set do_quit = "QUITT"            # quick-quit; not subject to change
 # tmp dir, in case under- and overlays are in separate dirs
 set tmp_code = `3dnewid -fun11`  # should be essentially unique hash
 set tmp_dir  = "__tmp_chauf_${tmp_code}"
+set wdir     = ""
 set DO_CLEAN = 1
 set my_clean = "-no_clean"
 set read_dir = ""
@@ -627,6 +631,7 @@ while ( $ac <= $#argv )
         if ( $ac >= $#argv ) goto FAIL_MISSING_ARG
         @ ac += 1
         set my_cbar = "$argv[$ac]"
+        set USER_CBAR = 1
 
     else if ( "$argv[$ac]" == "-blowup" ) then
         if ( $ac >= $#argv ) goto FAIL_MISSING_ARG
@@ -1208,6 +1213,13 @@ while ( $ac <= $#argv )
     else if ( "$argv[$ac]" == "-dry_run" ) then
         set DO_DRY_RUN = 1
 
+    # allow user to control temp work dir, like if saving and wanting 
+    # to use it; cannot contain path info
+    else if ( "$argv[$ac]" == "-wdir" ) then
+        if ( $ac >= $#argv ) goto FAIL_MISSING_ARG
+        @ ac += 1
+        set wdir = "$argv[$ac]"
+
     else
         echo "** unexpected option #$ac = '$argv[$ac]'"
         exit 2
@@ -1409,8 +1421,37 @@ if ( "${clust_cmd}" != "" ) then
     endif
 endif
 
+# Detect the selected OLay datatype before any data conversion.
+if ( "$olay" != "" ) then
+    set rgb_index = "${subbb[2]}"
+    if ( `adjunct_is_label.py "$rgb_index"` ) then
+        set rgb_index = `3dinfo -label2index "$rgb_index" "$olay"`
+        if ( "$rgb_index" == "" ) then
+            echo "** ERROR: Could not resolve OLay subbrick label: ${subbb[2]}"
+            goto BAD_EXIT
+        endif
+    endif
+    if ( $rgb_index < 0 ) set rgb_index = 0
+    set rgb_type = `3dinfo -datum "${olay}[${rgb_index}]"`
+    if ( "$rgb_type" == "" ) goto BAD_EXIT
+    set rgb_view = `3dinfo -av_space "$olay" | tr -d '+'`
+    set rgb_types = `3dinfo -datum "$olay"`
+    if ( "$rgb_types" =~ *rgb* ) set OLAY_HAS_RGB = 1
+    if ( "$rgb_type" == "rgb" ) then
+        set RGB_OLAY = 1
+        if ( $USER_CBAR ) then
+            echo "*+ WARNING: RGB OLay stores its own colors; ignoring -cbar ${my_cbar:q}"
+        endif
+        if ( $SAVE_PBAR ) then
+            echo "++ RGB OLay: skipping scalar colorbar image and metadata."
+            set SAVE_PBAR = 0
+            set com_pbar_str = "DO_NOTHING"
+        endif
+    endif
+endif
+
 # [PT: Apr 23, 2020] 
-if ( ${USER_CSCALE} ) then
+if ( ${USER_CSCALE} && ! $RGB_OLAY ) then
     echo "++ Using user-specified colorscale:"
     if ( "${cscale_fname}" == "" ) then
         echo "** ERROR: need colorscale file name"
@@ -1444,6 +1485,25 @@ if ( "${ftype}" != "MPEG" ) then
     setenv AFNI_IMSAVE_WARNINGS NO
 endif
 
+# check possible user-provided temp workdir name (e.g., if one wants
+# to save+use it later); reassign tmp_dir if user did and it is valid
+if ( "${wdir}" =~ */* ) then
+    echo "** ERROR: use-entered wdir cannot contain path info:"
+    echo "   ${wdir}"
+    goto BAD_EXIT
+else if ("${wdir}" != "" ) then
+    set tmp_dir = "${wdir}"
+
+    # ... and then make sure it doesn't exist already, which could
+    # lead to confusion in the code/output
+    if ( -e "${odir}/${tmp_dir}" ) then
+        echo "** ERROR: user-entered wdir exists in odir:"
+        echo "   ${odir}/${tmp_dir}"
+        echo "   Must be renamed/removed before proceeding"
+        goto BAD_EXIT
+    endif
+endif
+
 # -------------------- make temp working dir
 
 # [PT: Sept 12, 2019] if output dir doesn't exist, make it
@@ -1470,12 +1530,19 @@ if ( "${USE_ANY_OBLIQUITY}" == "ALL" ) then
     set ulay =  ${read_dir}/ulay_deob.nii 
 
     if ( "${olay}" != "" ) then
+        set olay_deob = "${read_dir}/olay_deob.nii"
+        if ( $OLAY_HAS_RGB ) then
+            # RGB type only exists in BRIK/HEAD format
+            set olay_deob = "${read_dir}/olay_deob+${rgb_view}"
+        endif
+
         3dWarp \
             -deoblique                        \
             -${obl_resam_olay}                \
-            -prefix ${read_dir}/olay_deob.nii \
+            -prefix "${olay_deob}" \
             "${olay}"
-        set olay =  ${read_dir}/olay_deob.nii 
+        if ( $status ) goto BAD_EXIT
+        set olay = "${olay_deob}" 
     endif
 
     if ( "${REFBOX_IS_DSET}" == 1 ) then
@@ -1527,12 +1594,19 @@ else if ( "${USE_ANY_OBLIQUITY}" == "o2u" || \
         goto BAD_EXIT
     endif
 
+    set olay_obl2u = "${read_dir}/olay_obl2u.nii"
+    if ( $OLAY_HAS_RGB ) then
+        # saving RGB in BRIK/HEAD format
+        set olay_obl2u = "${read_dir}/olay_obl2u+${rgb_view}"
+    endif
+
     3dWarp                                 \
         -card2oblique "${ulay}"            \
         -${obl_resam_olay}                 \
-        -prefix ${read_dir}/olay_obl2u.nii \
+        -prefix "${olay_obl2u}" \
         "${olay}"
-    set olay =  ${read_dir}/olay_obl2u.nii 
+    if ( $status ) goto BAD_EXIT
+    set olay = "${olay_obl2u}" 
 
     if ( "${REFBOX_IS_DSET}" == 1 ) then
         # in case sep refbox is entered
@@ -1626,13 +1700,14 @@ if ( $MODE_4D == 1 ) then
     # the program will add '_u' and '_o' to the output names for the
     # ulay and olay, respectively
     echo "++ Start slicing ..."
-    @djunct_4d_slices_to_3d_vol                        \
-        -ulay "$ulay"                                  \
-        "$m4d_olay[1]" "$m4d_olay[2]"                  \
-        -prefix "$read_dir/$spre4d"                    \
-        "$my_clean"                                    \
-        "$m4d_loc[1]" "$m4d_loc[2]"                    \
+    @djunct_4d_slices_to_3d_vol                                             \
+        -ulay   "$ulay"                                                     \
+        "$m4d_olay[1]" "$m4d_olay[2]"                                       \
+        -prefix "$read_dir/$spre4d"                                         \
+        "$my_clean"                                                         \
+        "$m4d_loc[1]" "$m4d_loc[2]"                                         \
         "$m4d_loc[3]" "$m4d_loc[4]"
+    if ( $status ) goto BAD_EXIT
     echo "++ ... End slicing."
         
     # SAGITTAL is the first item in $ppord and $pord, so is always
@@ -1800,7 +1875,13 @@ EOF
     set nline = `cat "${odir}/${impref}_clust_rep.txt" | wc -l`
     if ( `echo "${nline} < 2" | bc` ) then
         # no clusters found, make empty dset of 0s; olay might have '[' char
-        if ( `echo "${olay}" | grep -c "\["` ) then
+        if ( $RGB_OLAY ) then
+            3dcalc                                     \
+                -a       "${olay}[${subbb[3]}]"        \
+                -expr    '0*a'                         \
+                -prefix  "${read_dir}/olay_clust.nii"  \
+                -datum   byte
+        else if ( `echo "${olay}" | grep -c "\["` ) then
             # copy as 0s and then get 0th vol
             3dcalc                                     \
                 -a       "${olay}"                     \
@@ -1850,21 +1931,35 @@ EOF
         -prefix ${read_dir}/olay_clust_reset_thr.nii                \
         -float
 
-    # idat: unchanged
-    3dcalc                                                          \
-        -a      "${olay}[${subbb[2]}"                               \
-        -expr   "a"                                                 \
-        -prefix ${read_dir}/olay_clust_reset_dat.nii                \
-        -float
-
-    # concat idat and ithr, which becomes new OLAY
-    3dTcat                                                        \
-        -prefix ${read_dir}/olay_clust_reset_CAT.nii              \
-        ${read_dir}/olay_clust_reset_dat.nii                      \
-        ${read_dir}/olay_clust_reset_thr.nii 
+    # idat: preserve RGB and use an AFNI bucket for mixed RGB/float bricks.
+    if ( $RGB_OLAY ) then
+        3dbucket                                             \
+            -prefix "${read_dir}/olay_clust_reset_dat"       \
+            "${olay}[${subbb[2]}]"
+        if ( $status ) goto BAD_EXIT
+        3dbucket                                             \
+            -prefix "${read_dir}/olay_clust_reset_CAT"       \
+            "${read_dir}/olay_clust_reset_dat+${rgb_view}"   \
+            "${read_dir}/olay_clust_reset_thr.nii"
+        if ( $status ) goto BAD_EXIT
+        set olay = "${read_dir}/olay_clust_reset_CAT+${rgb_view}"
+    else
+        # idat: unchanged
+        3dcalc                                                          \
+            -a      "${olay}[${subbb[2]}"                               \
+            -expr   "a"                                                 \
+            -prefix ${read_dir}/olay_clust_reset_dat.nii                \
+            -float
+    
+        # concat idat and ithr, which becomes new OLAY
+        3dTcat                                                        \
+            -prefix ${read_dir}/olay_clust_reset_CAT.nii              \
+            ${read_dir}/olay_clust_reset_dat.nii                      \
+            ${read_dir}/olay_clust_reset_thr.nii
+        set olay = ${read_dir}/olay_clust_reset_CAT.nii
+    endif
 
     # reset the subbrick selectors appropriately, too
-    set olay = ${read_dir}/olay_clust_reset_CAT.nii
     set subbb = ( $subbb[1] 0 1 )
 
 endif
@@ -1880,6 +1975,14 @@ foreach rrr ( ${all_reps} )  ### the BIG loop starts
         set ulay = ${upre4d}_${rrr}.nii.gz
         if ( "$opre4d" != "" ) then
             set olay = ${opre4d}_${rrr}.nii.gz
+            if ( $RGB_OLAY ) then
+                set rgb_type = `3dinfo -datum "${olay}[0]"`
+                if ( "$rgb_type" != "rgb" ) then
+                    echo "** ERROR: 4D RGB preparation did not retain RGB data."
+                    goto BAD_EXIT
+                endif
+                set rgb_view = `3dinfo -av_space "$olay" | tr -d '+'`
+            endif
         endif
 
         # this calc pad was calc'ed earlier and passed along with each
@@ -2108,15 +2211,23 @@ foreach rrr ( ${all_reps} )  ### the BIG loop starts
         set read_olay = "$read_ulay"
         set Dim  = `3dinfo -n4 "$ulay"`
     else
-        set read_olay = tmp_olay.nii
+        if ( $RGB_OLAY ) then
+            set read_olay = "tmp_olay_rgb+${rgb_view}"
+            3dcopy -overwrite "$olay" "$read_dir/$read_olay"
+            if ( $status ) goto BAD_EXIT
+        else
+            set read_olay = tmp_olay.nii
+    
+            3dcalc                                    \
+                -a "$olay"                            \
+                -expr 'a'                             \
+                -prefix $read_dir/$read_olay          \
+                -overwrite
+        endif
 
-        3dcalc                                    \
-            -a "$olay"                            \
-            -expr 'a'                             \
-            -prefix $read_dir/$read_olay          \
-            -overwrite
-
-        if ( $USER_FRANGE == 1 ) then
+        if ( $RGB_OLAY ) then
+            set frange = 0
+        else if ( $USER_FRANGE == 1 ) then
             # just a number, no translation necessary even in MODE_4D case
             echo "++ User-entered function range value value (${frange})"
         else
@@ -2175,6 +2286,13 @@ foreach rrr ( ${all_reps} )  ### the BIG loop starts
             echo "++ For olay, the ${frange_perc}%ile value leads to"
             echo "   --> upper range value: $frange"
         endif
+    endif
+
+    set com_cbar_str   = "SET_PBAR_ALL ${pbar_sign}${ncolors} $topval ${my_cbar:q}"
+    set com_frange_str = "SET_FUNC_RANGE ${frange}"
+    if ( $RGB_OLAY ) then
+        set com_cbar_str   = "DO_NOTHING"
+        set com_frange_str = "DO_NOTHING"
     endif
 
     # Calculate numbers of slices in each direction, if not given by user.
@@ -2447,6 +2565,8 @@ echo "set topval       = "\""${topval}"\"""  >> $oechocmd
 echo "set my_cbar      = "\""${my_cbar:q}"\"""  >> $oechocmd
 echo "set XXX_NPANE    = "\""${XXX_NPANE}"\"""  >> $oechocmd
 echo "set com_pbar_str = "\""${com_pbar_str}"\"""  >> $oechocmd
+echo "set com_cbar_str = "\""${com_cbar_str}"\"""  >> $oechocmd
+echo "set com_frange_str = "\""${com_frange_str}"\"""  >> $oechocmd
 echo "set subbb        = ( ${subbb} )"  >> $oechocmd
 echo "set com_ulay_str = "\""${com_ulay_str}"\"""  >> $oechocmd
 echo "set frange       = "\""${frange}"\"""  >> $oechocmd
@@ -2489,11 +2609,11 @@ afni -q  ${XXX_NPANE} -noplugins -no_detach  -echo_edu                \\\
      -com "$OW ${ppord[$rrr]}image opacity=${opac} ${butpress}        \\\
             mont=${mx}x${my}:${gapord[3]}:${mgap}:${mcolor}           \\\
             crop=${acropx[1]}:${acropx[2]},${acropy[1]}:${acropy[2]}" \\\
-     -com "SET_PBAR_ALL    ${pbar_sign}${ncolors} $topval ${my_cbar:q}" \\\
+     -com "$com_cbar_str" \\\
      -com "$com_pbar_str"                                             \\\
      -com "SET_SUBBRICKS   ${subbb}"                                  \\\
      -com "$com_ulay_str"                                             \\\
-     -com "SET_FUNC_RANGE  ${frange}"                                 \\\
+     -com "$com_frange_str"                                 \\\
      -com "SET_THRESHNEW   $thrnew $thrflag"                          \\\
      -com "SET_FUNC_ALPHA  $olay_alpha"                               \\\
      -com "SET_FUNC_BOXED  $olay_boxed"                               \\\
@@ -2521,11 +2641,11 @@ endif
              -com "$OW ${ppord[$rrr]}image opacity=${opac} ${butpress}      \
                     mont=${mx}x${my}:${gapord[3]}:${mgap}:${mcolor}         \
                     crop=${acropx[1]}:${acropx[2]},${acropy[1]}:${acropy[2]}" \
-             -com "SET_PBAR_ALL    ${pbar_sign}${ncolors} $topval ${my_cbar:q}" \
+             -com "$com_cbar_str" \
              -com "$com_pbar_str"                                           \
              -com "SET_SUBBRICKS   ${subbb}"                                \
              -com "$com_ulay_str"                                           \
-             -com "SET_FUNC_RANGE  ${frange}"                               \
+             -com "$com_frange_str"                               \
              -com "SET_THRESHNEW   $thrnew $thrflag"                        \
              -com "SET_FUNC_ALPHA  $olay_alpha"                             \
              -com "SET_FUNC_BOXED  $olay_boxed"                             \
@@ -2642,6 +2762,8 @@ set topval       = "${topval}"
 set my_cbar      = "${my_cbar:q}"  
 set XXX_NPANE    = "${XXX_NPANE}"  
 set com_pbar_str = "${com_pbar_str}"  
+set com_cbar_str = "${com_cbar_str}"
+set com_frange_str = "${com_frange_str}"
 set subbb        = ( ${subbb} )
 set com_ulay_str = "${com_ulay_str}"  
 set frange       = "${frange}"  
@@ -2702,11 +2824,11 @@ afni -q  \${XXX_NPANE} -noplugins -no_detach  -echo_edu               \
     -com "\$OW axialimage    opacity=\${opac} \${butpress}              \
            mont=\${mx}x\${my}:\${gapord[3]}:\${mgap}:\${mcolor}           \
            crop=\${acropx[1]}:\${acropx[2]},\${acropy[1]}:\${acropy[2]}" \
-    -com "SET_PBAR_ALL    \${pbar_sign}\${ncolors} \$topval \${my_cbar:q}"   \
+    -com "\$com_cbar_str"   \
     -com "\$com_pbar_str"  \
     -com "SET_SUBBRICKS   \${subbb}"                                  \
     -com "\$com_ulay_str"                                             \
-    -com "SET_FUNC_RANGE  \${frange}"                                 \
+    -com "\$com_frange_str"                                 \
     -com "SET_THRESHNEW   \$thrnew $thrflag"                          \
     -com "SET_FUNC_ALPHA  \$olay_alpha"                               \
     -com "SET_FUNC_BOXED  \$olay_boxed"                               \
@@ -2761,11 +2883,11 @@ EOF
     -com "$OW sagittalimage opacity=${opac} mont=${mx}x${my}:${gapord[1]}:${mgap}:${mcolor} crop=${scropx[1]}:${scropx[2]},${scropy[1]}:${scropy[2]} ${butpress}" \
     -com "$OW coronalimage  opacity=${opac} mont=${mx}x${my}:${gapord[2]}:${mgap}:${mcolor} crop=${ccropx[1]}:${ccropx[2]},${ccropy[1]}:${ccropy[2]} ${butpress}" \
     -com "$OW axialimage    opacity=${opac} mont=${mx}x${my}:${gapord[3]}:${mgap}:${mcolor} crop=${acropx[1]}:${acropx[2]},${acropy[1]}:${acropy[2]} ${butpress}" \
-    -com "SET_PBAR_ALL    ${pbar_sign}${ncolors} $topval ${my_cbar:q}" \
+    -com "$com_cbar_str" \
     -com "$com_pbar_str" \
     -com "SET_SUBBRICKS   ${subbb}" \
     -com "$com_ulay_str" \
-    -com "SET_FUNC_RANGE  ${frange}" \
+    -com "$com_frange_str" \
     -com "SET_THRESHNEW   $thrnew $thrflag" \
     -com "SET_FUNC_ALPHA  $olay_alpha" \
     -com "SET_FUNC_BOXED  $olay_boxed" \
@@ -3048,6 +3170,10 @@ COMMAND OPTIONS ~1~
 -cbar    CCC       :specify a new colorbar, where CCC can be any of the
                     cbars in the standard AFNI list, Matplotlib colornames,
                     or hex values (def: ${my_cbar:q}).
+                    RGB OLay subbricks are detected automatically and retain
+                    their stored colors. If -cbar is also given, it is ignored
+                    with a warning. Scalar colorbar/range work is skipped for
+                    RGB, including -mode_4D and -obliquify workflows.
 
 -colorscale_idx_file CI CF 
                    :another way to specify a colorbar, in this case
@@ -3420,6 +3546,12 @@ COMMAND OPTIONS ~1~
 -dry_run           :run all the parts of the chauffeur *except* making 
                     the images; this is useful if we just want the
                     '-cmd2script ..' script, for example.
+
+-wdir WDIR         :user-specified temporary working directory, which will
+                    be made in outdir, as specified by the prefix. This
+                    can contain no path information, it is just a name.
+                    If not provided, the program creates a temporary one
+                    with lots of random characters.
 
 -no_clean          :by default, the temporary directory of copying
                     files and such is now (as of July 8, 2018)

@@ -17,13 +17,24 @@
   
 
 /*
+  a function to compress censored, 4D datasets, eliminating all-zero volumes:
+  go through 4D dataset A, find volumes that are not uniformly zero, and copy
+  assemble that potentially smaller set to populate 4D dataset B.
+  The 1D int array, cen_arr, must have the same length as A (ncen is the
+  length of cen_arr, and must match the number of time points in A), and
+  will be populated with a 1 when a volume is kept and 0 if censored.
+
+  Return 0 on success, 1 on error.
+*/
+int THD_copy_nonzero_volumes(THD_3dim_dataset *A, THD_3dim_dataset **B,
+                             int *cen_arr, int ncen);
+
+/*
   need to change time series values to ranks, per voxel, and also
   calculate any ties that may occur
 */
-//int CalcRanksForReHo(float **IND, THD_3dim_dataset *T, int *NTIE,
-//							int ***MASK,int *DIM);
-int CalcRanksForReHo(float *IND, int idx, THD_3dim_dataset *T, int *NTIE,
-							int TDIM);
+int CalcRanksForReHo(float *IND, int idx, THD_3dim_dataset *T, 
+                     double *NTIE, int TDIM);
 
 /*
   average time series of an ROI
@@ -55,7 +66,7 @@ int FindVoxHood(int *LIST, int **HS,
 	name says it all: take in LIST of vox and their RANKS&TIEDs, and 
 	calc reho.
 */
-float ReHoIt(int *LIST, float **RANKS, int *TIED, int *DIM, 
+float ReHoIt(int *LIST, float **RANKS, double *TIED, int *DIM, 
 				 int *realHOOD);
 
 int WB_netw_corr(int Do_r, 

@@ -161,6 +161,10 @@ separate, to be more general.
 
 Used for RVT, HR, etc.
 
+Also store available pre-scan information (negative-time TR-grid indices)
+separately, for response-function convolution before cropping to the EPI
+time range in the final outputs.
+
 Parameters
 ----------
 pcobj : pcalc_obj class
@@ -203,8 +207,16 @@ is_ok : int
     all_ind = find_vol_slice_times(tvals, samp_delt, 0.0, 0,
                                    vol_nv, vol_tr, verb=verb)
 
-    # done, store
+    # keep pre-scan samples on the same TR grid, separately
+    npre = max(0, int(np.floor(-tvals[0] / vol_tr)))
+    pre_ind = []
+    if npre :
+        pre_ind = find_vol_slice_times(tvals, samp_delt, -npre*vol_tr, 0,
+                                       npre, vol_tr, verb=verb)
+
+    # done, store both EPI-time and pre-scan time indices
     tsobj.list_slice_sel_volbase = all_ind
+    tsobj.list_slice_sel_volbase_pre = pre_ind
 
     return 0
 
@@ -641,6 +653,61 @@ is_ok : int
                                               pcobj=pcobj,
                                               verb=verb)
 
+
+    if label == 'resp' :
+        # this branch checks for features involving both peaks+troughs,
+        # e.g., non-alternating vertex types
+
+        # --------------
+        count+= 1
+        lab_title = 'Non-alternating vertex filter, 1'
+        lab_short = 'nonalt_filt_vertices'
+        if verb :   ab.IP('({}) {}'.format(label, lab_title))
+        is_fail, peaks, troughs = lpp.filterNonaltVertices(peaks,
+                                                          troughs,
+                                                          tsobj.ts_orig,
+                                                          verb=verb)
+        if is_fail :  return BAD_RETURN
+        if check_empty_list(peaks, count, lab_title, label) :
+            return BAD_RETURN
+        if check_empty_list(troughs, count, lab_title, label) :
+            return BAD_RETURN
+
+        if pcobj.img_verb > 1 :
+            fname, title = make_str_ts_peak_trough(label, count,
+                                                   lab_title, lab_short,
+                                                   prefix=prefix, odir=imdir)
+            lpplt.makefig_tsobj_peaks_troughs(tsobj, peaks=peaks,
+                                              troughs=troughs,
+                                              title=title, fname=fname,
+                                              pcobj=pcobj,
+                                              verb=verb)
+
+        # --------------
+        count+= 1
+        lab_title = 'Non-alternating vertex filter, 2'
+        lab_short = 'nonalt_filt_vertices2'
+        if verb :   ab.IP('({}) {}'.format(label, lab_title))
+        is_fail, peaks, troughs = lpp.filterNonaltVertices2(peaks,
+                                                           troughs,
+                                                           tsobj.ts_orig,
+                                                           verb=verb)
+        if is_fail :  return BAD_RETURN
+        if check_empty_list(peaks, count, lab_title, label) :
+            return BAD_RETURN
+        if check_empty_list(troughs, count, lab_title, label) :
+            return BAD_RETURN
+
+        if pcobj.img_verb > 1 :
+            fname, title = make_str_ts_peak_trough(label, count,
+                                                   lab_title, lab_short,
+                                                   prefix=prefix, odir=imdir)
+            lpplt.makefig_tsobj_peaks_troughs(tsobj, peaks=peaks,
+                                              troughs=troughs,
+                                              title=title, fname=fname,
+                                              pcobj=pcobj,
+                                              verb=verb)
+
 ###### [PT: Nov 22, 2023] Disable this for now.  Too many datasets
 ###### have too many gaps and instances of large variability for doing
 ###### this *without* also checking for a local bump on which a trough
@@ -739,7 +806,7 @@ is_ok : int
         lab_title+= ' and troughs'
         lab_short+= '_troughs'
         if verb :   ab.IP('({}) {}'.format(label, lab_title))
-        if pcobj.img_verb > 0 :
+        if pcobj.img_verb > 0 or tsobj.do_interact :
             # [PT] *** should we output to imdir here?
             fname, title = make_str_ts_peak_trough(label, count, 
                                                    lab_title, lab_short,
@@ -760,7 +827,7 @@ is_ok : int
             troughs = copy.deepcopy(tsobj.troughs)
     else:
         if verb :   ab.IP('({}) {}'.format(label, lab_title))
-        if pcobj.img_verb > 0 :
+        if pcobj.img_verb > 0 or tsobj.do_interact :
             fname, title = make_str_ts_peak_trough(label, count, 
                                                    lab_title, lab_short, 
                                                    prefix=prefix, 
@@ -942,7 +1009,8 @@ is_ok : int
 
     elif label == 'resp' :
         #phases = lpph.calc_phases_M2(tsobj, verb=verb)  # older method
-        phases = lpph.calc_phases_M3(tsobj, verb=verb)
+        phases = lpph.calc_phases_M3(tsobj, verb=verb,
+                                     sign_mode=tsobj.retro_sign_mode)
         if check_empty_list(phases, count, lab_title, label) :  return 1
 
         if pcobj.img_verb > 1 :
@@ -1093,7 +1161,7 @@ intervals to estimate 'instantaneous period'.
 
     return 0
 
-def calc_time_series_hr(pcobj, label=None, win=6, verb=0):
+def calc_time_series_hr(pcobj, label=None, win=6, verb=0, mode="full"):
     """Calculate average heart rate (HR), as described in:
 
     ``Influence of heart rate on the BOLD signal: The cardiac response
@@ -1106,7 +1174,17 @@ This is a fairly straightforward calc that doesn't require pre-calc on
 the card time series level.  It just uses the time series and card
 inter-peak intervals to estimate 'heart rate'.  We calculate the mean
 interpeak interval in a win of time (units: s) around a given TR. The
-result is multiplied by 60, to have units of beats per minute.
+peak count per time interval (in s) is multiplied by 60, to have result
+of beats per minute.
+
+mode='full' includes fractional intervals crossing the window boundaries
+(what seems to be most reasonable, and hence default behavior). 
+mode='no_frac' uses only intervals with both peaks inside the window, 
+returning failure if fewer than two peaks are present.
+
+Pre-scan HR is stored separately for convolution. Pre-scan windows that
+cannot be estimated use the MRI-range mean HR; MRI-range checks are 
+unchanged.
 
     """
 
@@ -1114,6 +1192,11 @@ result is multiplied by 60, to have units of beats per minute.
 
     check_label_all(label)
     check_label_hr(label)       # a practical HR reality, at present
+
+    if mode not in ['full', 'no_frac'] :
+        ab.EP1("HR estimation mode must be 'full' or 'no_frac', not: {}"
+               "".format(mode))
+        return 1
 
     # the specific card/resp/etc. obj we use here (NB: not copying
     # obj, just dual-labelling for simplifying function calls while
@@ -1138,7 +1221,8 @@ result is multiplied by 60, to have units of beats per minute.
     # lists of ints on the physio grid
     peaks  = tsobj.peaks                   # indices of peaks
     npeaks = len(peaks)
-    all_tr = tsobj.list_slice_sel_volbase  # indices of EPI TR locs
+    npre   = len(tsobj.list_slice_sel_volbase_pre)
+    all_tr = tsobj.list_slice_sel_volbase_pre + tsobj.list_slice_sel_volbase
     ntr    = len(all_tr)
 
     if verb > 1 :
@@ -1181,16 +1265,30 @@ result is multiplied by 60, to have units of beats per minute.
 
         # ... and verify that at least one peak exists in the current window.
         if min_p >= npeaks or peaks[min_p] >= top :
+            # the nan values are temporary markers (which are resolved later)
+            if ii < npre :
+                hr_ave.append(np.nan)
+                continue
             print("** ERROR: could not find a peak in HR window")
             print("   (bot, top) = ({}, {})".format(bot, top))
             print("   npeaks: {}, [{}]th TR, all_tr[ii]: {}"
-                  "".format(npeaks, ii, all_tr[ii]))
+                  "".format(npeaks, ii-npre, all_tr[ii]))
             sys.exit(3)
 
         # Find last peak in the [bot, top) window.
         max_p = min_p
         while max_p < npeaks-1 and peaks[max_p + 1] < top :
             max_p+= 1
+
+        if mode == 'no_frac' and max_p == min_p :
+            # again, the nan values are markers only (resolved later)
+            if ii < npre :
+                hr_ave.append(np.nan)
+                continue
+            ab.EP1("HR mode 'no_frac' requires at least two peaks in "
+                   "window at TR {} (indices {}..{})"
+                   "".format(ii-npre, bot, top))
+            return 1
 
         # Part 1 of average: count num of peaks in this interval, and
         # their first peak-to-last peak time duration; time_ival will
@@ -1202,7 +1300,7 @@ result is multiplied by 60, to have units of beats per minute.
         # interval on left side of window; this means stepping back
         # one index in peaks, and calculating relative fraction of
         # peak-to-peak interval within the current window
-        if min_p > 0 and peaks[min_p] > bot :
+        if mode == 'full' and min_p > 0 and peaks[min_p] > bot :
             numer = float(peaks[min_p] - bot)
             denom = float(peaks[min_p] - peaks[min_p - 1])
             if denom <= 0 or numer <= 0:
@@ -1222,7 +1320,7 @@ result is multiplied by 60, to have units of beats per minute.
         # interval on right side of window; this means stepping
         # forward one index in peaks, and calculating relative
         # fraction of peak-to-peak interval within the current window
-        if max_p < npeaks-1 and peaks[max_p] < top :
+        if mode == 'full' and max_p < npeaks-1 and peaks[max_p] < top :
             numer = float(top - peaks[max_p])
             denom = float(peaks[max_p + 1] - peaks[max_p])
             if denom <= 0 or numer <= 0:
@@ -1245,7 +1343,7 @@ result is multiplied by 60, to have units of beats per minute.
                   "".format(peak_count))
             if verb > 7 :
                 print("   [{}]th TR, win bot, top, time_ival are: {}, {}, {}"
-                      "".format(ii, bot, top, time_ival))
+                      "".format(ii-npre, bot, top, time_ival))
 
         # scale the time interval to have units of physical time
         time_ival*= delt
@@ -1260,7 +1358,7 @@ result is multiplied by 60, to have units of beats per minute.
             if ii == 0 :
                 ab.IP("(card) ave HR per TR")
             print("   [{:4d}] peak_count = {:0.3f}, time_ival = {:0.3f} "
-                  "hr = {:0.3f}".format(ii, peak_count, time_ival,
+                  "hr = {:0.3f}".format(ii-npre, peak_count, time_ival,
                                               hr))
 
         # append this average, and multiply by 60 to be beats per min
@@ -1268,6 +1366,17 @@ result is multiplied by 60, to have units of beats per minute.
 
     # after going through EPI time series, convert to array
     hr_ave = np.array(hr_ave, dtype=float)
+
+    # retain pre-scan HR separately; use mean HR for unavailable windows;
+    # resolve any nans from above pre-scan considerations
+    hr_pre = hr_ave[:npre].copy()
+    hr_ave = hr_ave[npre:]
+    valid_pre = np.isfinite(hr_pre)
+    if np.any(valid_pre) :
+        hr_pre[np.logical_not(valid_pre)] = np.mean(hr_ave)
+    else:
+        hr_pre = np.zeros(0, dtype=float)
+    tsobj.hr_ts_pre = hr_pre
 
     # actual RVT (only plotted as regressor, later)
     count    += 1
@@ -1341,6 +1450,37 @@ Eq. 1 of Glover et al., 2000.
     return 0
 
 
+def scale_regressor(tsobj, x, regress_type, do_scale=True, ref=None):
+    """Center and divide x by 2*MAD; original = shift + scaled*scale.
+
+Optional ref supplies the samples used to estimate the factors. For RVT,
+these are the unshifted EPI-time samples; x retains the full physio grid
+so subsequent shifts can use the original timing and padding behavior.
+    """
+
+    shift = 0.0
+    scale = 1.0
+    if do_scale :
+        if ref is None :
+            ref = x
+        shift = float(np.median(ref))
+        is_fail, scale = lpo.calc_MAD(ref)
+        if is_fail :
+            ab.EP("Could not calculate MAD for {} regressor".format(regress_type))
+        scale *= 2.0
+        if scale == 0.0 :
+            ab.WP("Zero MAD for {} regressor; using scale 1".format(regress_type))
+            scale = 1.0
+        y = (x - shift) / scale
+    else:
+        y = x
+
+    tsobj.regress_shift[regress_type] = shift
+    tsobj.regress_scale[regress_type] = scale
+
+    return y
+
+
 def calc_regress_rvt(pcobj, label=None, verb=0):
     """Calculate RVT regressors, as described in Birn et al.,
 2006.  Apply shifts here.
@@ -1369,14 +1509,16 @@ def calc_regress_rvt(pcobj, label=None, verb=0):
     # shifts here are made by shifting a copy of the underlying
     # tvalues array, and then selecting the same MRI-snapshot points.
 
-    # the primary, unshifted RVT regressor
-    ###rvt_regr = tsobj.rvt_ts[tsobj.list_slice_sel_volbase]
+    # scale a copy before shifts, retaining raw RVT for RRF convolution
+    rvt_sca = scale_regressor(tsobj, tsobj.rvt_ts, 'rvt',
+                              do_scale=pcobj.do_scale_regress,
+                              ref=tsobj.rvt_ts[tsobj.list_slice_sel_volbase])
 
     for ii in range(nshift):
         # make shifted regressors
         lab = 'rvt{:02d}'.format(ii)
         shift = shift_list[ii]
-        regress_dict_rvt[lab] = get_shifted_rvt(tsobj.rvt_ts,
+        regress_dict_rvt[lab] = get_shifted_rvt(rvt_sca,
                                                 tsobj.samp_freq,
                                                 tsobj.list_slice_sel_volbase,
                                                 shift)
@@ -1465,10 +1607,32 @@ y : np.ndarray
 # ==========================================================================
 
 def calc_regress_rvtrrf(pcobj, label=None, verb=0):
-    """Calculate regressor that is the result of convolving the RVT
+    """Calculate regressor(s) that are the result of convolving the RVT
 regressor with an empirical RRF function, as described in Birn et al.,
-2008.  This (perhaps obviously) depends on having RVT already
+2008, and also of creating a set of shifted copies (see Fig 5 of that Birn
+et al. paper).  This (perhaps obviously) depends on having RVT already
 calculated...
+
+Apply shifts on the original RVT grid before RRF convolution, retaining
+the existing physiological sampling resolution and available pre/post-
+scan data.  Use the unshifted EPI-time RVTRRF to center and scale every
+copy consistently.  RVT must already have been calculated.
+
+Parameters
+----------
+pcobj : pcalc_obj
+    Processing object with RVT samples, volume sampling indices, TR,
+    rvtrrf_shift_list in seconds and the regressor-scaling setting.
+label : str
+    Physiological data label; currently only 'resp' is supported.
+verb : int
+    Verbosity level.
+
+Returns
+-------
+is_fail : int
+    0 for success.  Store one EPI-length regressor per requested shift in
+    tsobj.regress_dict_rvtrrf, with keys rvtrrf00, rvtrrf01, and so on.
 
     """
 
@@ -1485,20 +1649,45 @@ calculated...
     prefix = pcobj.prefix
 
     regress_dict_rvtrrf = {}
+    shift_list = pcobj.rvtrrf_shift_list
+    nshift = len(shift_list)
 
-    # the primary, unshifted RVT regressor
+    if verb :
+        msg = 'The {} RVTRRF shift values are: '.format(nshift)
+        msg+= '{}'.format(shift_list)
+        ab.IP(msg)
+
+    # include pre-scan RVT on the same TR grid
+    npre = len(tsobj.list_slice_sel_volbase_pre)
+    all_ind = (tsobj.list_slice_sel_volbase_pre +
+               tsobj.list_slice_sel_volbase)
     rvt_regr = get_shifted_rvt(tsobj.rvt_ts,
                                tsobj.samp_freq,
-                               tsobj.list_slice_sel_volbase,
+                               all_ind,
                                0)
 
-    # convolve RVT with RRF
+    # Estimate common factors from the unshifted EPI-time response.
     rvtrrf_reg = lpcon.convolve_with_kernel(rvt_regr, delt=pcobj.vol_tr,
                                             kernel='rrf_birn08')
-    
-    # add to dict
-    lab = 'rvtrrf'
-    regress_dict_rvtrrf[lab]  = rvtrrf_reg
+    rvtrrf_sca = scale_regressor(tsobj, rvtrrf_reg, 'rvtrrf',
+                                 do_scale=pcobj.do_scale_regress,
+                                 ref=rvtrrf_reg[npre:])
+
+    for ii in range(nshift):
+        lab = 'rvtrrf{:02d}'.format(ii)
+        shift = shift_list[ii]
+        if shift == 0 :
+            regress_dict_rvtrrf[lab] = rvtrrf_sca[npre:].copy()
+        else:
+            rvt_regr = get_shifted_rvt(tsobj.rvt_ts, tsobj.samp_freq,
+                                       all_ind, shift)
+            rvtrrf_reg = lpcon.convolve_with_kernel(rvt_regr,
+                                                    delt=pcobj.vol_tr,
+                                                    kernel='rrf_birn08')
+            regress_dict_rvtrrf[lab] = \
+                ((rvtrrf_reg[npre:]-tsobj.regress_shift['rvtrrf']) /
+                 tsobj.regress_scale['rvtrrf'])
+
     tsobj.regress_dict_rvtrrf = regress_dict_rvtrrf
 
     # make lineplot image of the RVTRRF regressors
@@ -1521,7 +1710,8 @@ This is a fairly straightforward calc that doesn't require pre-calc on
 the card time series level.  It just uses the time series and card
 inter-peak intervals to estimate 'heart rate'.  We calculate the mean
 interpeak interval in a win of time (units: s) around a given TR. The
-result is multiplied by 60, to have units of beats per minute.
+peak count per time interval (in s) is multiplied by 60, to have result
+of beats per minute.
 
     """
 
@@ -1539,16 +1729,22 @@ result is multiplied by 60, to have units of beats per minute.
 
     regress_dict_hrcrf = {}
 
-    # the average HR time series is already at the locations of EPI TRs
-    hr_regr = tsobj.hr_ts
+    # include pre-scan HR on the same TR grid
+    npre = len(tsobj.hr_ts_pre)
+    hr_regr = np.concatenate((tsobj.hr_ts_pre, tsobj.hr_ts))
 
     # convolve RVT with RRF
     hrcrf_reg = lpcon.convolve_with_kernel(hr_regr, delt=pcobj.vol_tr,
                                            kernel='crf_chang09')
+    # trim back pre-scan time points
+    hrcrf_reg = hrcrf_reg[npre:]
+    # center/scale regressor
+    hrcrf_sca = scale_regressor(tsobj, hrcrf_reg, 'hrcrf',
+                                do_scale=pcobj.do_scale_regress)
     
     # add to dict
     lab = 'hrcrf'
-    regress_dict_hrcrf[lab]  = hrcrf_reg
+    regress_dict_hrcrf[lab]  = hrcrf_sca
     tsobj.regress_dict_hrcrf = regress_dict_hrcrf
 
     # make lineplot image of the HRCRF regressors

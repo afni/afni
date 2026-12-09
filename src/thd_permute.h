@@ -1,3 +1,13 @@
+/*
+PJM Wants you to know && How to read this file:
+
+Construct permutation and bootstrap draws, support permutation GLMs,
+and accumulate empirical-null results for shared inference workflows.
+
+Current program consumers: 3dRSA, 3dMVPA, 3dInSync, 3dSRM, 1dTrdm.
+Start with the types and contracts below; implementations are in thd_permute.c.
+Callers must choose valid exchangeability assumptions and correction families.
+*/
 #ifndef THD_PERMUTE_HEADER_
 #define THD_PERMUTE_HEADER_
 
@@ -371,6 +381,8 @@ extern PERM_result * THD_permute_freedman_lane(
 /*! Permutation test around a caller-supplied statistic.  Same data layout as
     THD_permute_freedman_lane(); sfunc sees each relabeled data vector. */
 
+/* 2026.12.8: an element with nonfinite observed or null statistics gets
+   stat/effect=NaN, p=1, z=0 and contributes to no max-null slots. */
 extern PERM_result * THD_permute_generic(
                         float **data, int nobs, int nelem, unsigned char *mask,
                         PERM_set *pset, PERM_statfunc sfunc, void *sdata,

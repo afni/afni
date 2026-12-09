@@ -48,15 +48,19 @@ from afnipy import lib_physio_opts    as lpo
 # ===========================================================================
 
 def main():
+    """Process physiological data and write the requested outputs.
 
-    return 0
+Parameters
+----------
+None
 
+Returns
+-------
+is_fail : int
+    0 after successful processing. Fatal errors may raise SystemExit
+    or another exception before returning.
 
-
-
-# ================================ main =====================================
-
-if __name__ == "__main__":
+    """
 
     # ----------------------- proc cmd line opts ----------------------------
 
@@ -174,7 +178,9 @@ if __name__ == "__main__":
     # HR time series estimation (just for card; and on EPI ts grid)
     label = 'card'
     if pcobj.data[label] and pcobj.do_calc_hr :
-        is_fail = lpf.calc_time_series_hr( pcobj, label=label, verb=verb )
+        is_fail = lpf.calc_time_series_hr( pcobj, label=label,
+                                           mode=pcobj.data[label].hrcrf_mode,
+                                           verb=verb )
         if is_fail :
             ab.EP("HR estimation failure: {}".format(label))
 
@@ -242,3 +248,21 @@ if __name__ == "__main__":
 
     ab.IP("DONE.  Goodbye.")
 
+    return 0
+
+
+# ================================ main =====================================
+
+if __name__ == "__main__":
+    try:
+        is_fail = main()
+    except KeyboardInterrupt:
+        print("\n** ERROR: physio_calc.py interrupted", file=sys.stderr)
+        is_fail = 130
+    except Exception as err:
+        msg = "** ERROR: physio_calc.py failed: "
+        msg+= "{}: {}".format(type(err).__name__, err)
+        print(msg, file=sys.stderr)
+        raise
+
+    sys.exit(is_fail)

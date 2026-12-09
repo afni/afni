@@ -49,6 +49,7 @@ g_help_dict = {
     'all_volbase_resp'   : DEF.all_volbase_resp,
     'all_volbase_card'   : DEF.all_volbase_card,
     'DEF_rvt_shift_list' : DEF.DEF_rvt_shift_list,
+    'DEF_rvtrrf_shift_list' : DEF.DEF_rvtrrf_shift_list,
 }
 
 g_help_string = """
@@ -74,9 +75,9 @@ estimating physiological regressors to be applied in FMRI analysis:
   response function: the temporal dynamics of fMRI signal fluctuations
   related to changes in respiration. Neuroimage 40(2):644-654.
 
-  Chang C, Glover GH (2009). Relationship between respiration,
-  end-tidal CO2, and BOLD signals in resting-state fMRI. Neuroimage
-  47(4):1381-1393.
+  Chang C, Cunningham JP, Glover GH (2009). Influence of heart rate on
+  the BOLD signal: the cardiac response
+  function. Neuroimage. 44(3):857-69.
 
 This code has been informed by earlier programs that estimated
 RETROICOR and RVT regressors, namely 3dretroicor by Fred Tam,
@@ -178,6 +179,34 @@ off, if preferable.
                        following list:   {all_volbase_card} 
                        (def: {regress_types_card})
 
+  -do_scale_regress DSR :Center and scale any RVT, RVTRRF and HRCRF regressors
+                       by their median and 2*MAD, respectively. This stabilizes
+                       the regressors, since input units can vary a lot. 
+                       RETROICOR regressors are not changed, since they are 
+                       inherently scaled. The applied scale and shift factors
+                       are saved in review.txt. To unscale the data (i.e., have
+                       it in the original units), simply apply saved values:
+                         original = shift + scaled*scale.
+                       Allowed values are: Yes, 1, No, 0
+                       (def: '{do_scale_regress}')
+
+  -retro_sign_mode RSM :Choose how phase direction is estimated for resp data
+                       during RETROICOR calcs.
+                       'extrema' uses peaks and troughs (previous behavior).
+                       'deriv' uses the sign of a sliding quadratic-fit
+                       derivative.
+                       (def: {retro_sign_mode})
+
+  -hrcrf_mode HM      :Choose how HR is estimated for HRCRF regressors.
+                       'full' includes fractional interpeak intervals at the
+                       window boundaries (previous behavior). 'no_frac' uses
+                       only intervals with both peaks inside the window and
+                       requires at least two peaks per window.
+                       While the original paper appears to suggest the no_frac
+                       approach, it seems to make sense to include fractional
+                       bits, too ('full')
+                       (def: {hrcrf_mode})
+
   -rvt_shift_list RSL :Provide one or more values to specify how many and what
                        kinds of shifted copies of RVT are output as
                        regressors. Units are seconds, and including 0 may be
@@ -196,6 +225,27 @@ off, if preferable.
                        which lead to shifts of 0, 1, 2, 3 and 4 sec 
                        (def: {rvt_shift_linspace}, use '-rvt_shift_list')
 
+  -rvtrrf_shift_list RSL
+                      :Provide one or more shifts (seconds) for RVTRRF
+                       regressors, independently of the RVT shifts. Positive
+                       values delay the response; negative values advance it.
+                       Including 0 retains an unshifted copy. Alternative:
+                       '-rvtrrf_shift_linspace ..'
+                       All copies use the unshifted RVTRRF's centering and
+                       scaling factors when '-do_scale_regress Yes'.
+                       Shifts are applied to RVT before RRF convolution,
+                       at the physiological sampling resolution.
+                       (def: {DEF_rvtrrf_shift_list})
+
+  -rvtrrf_shift_linspace A B N
+                      :Alternative to '-rvtrrf_shift_list ..'. Provide start,
+                       stop (inclusive), and a positive integer count N, as
+                       for linspace(start, stop, N). Shifts are in seconds
+                       and can be negative, zero or positive. For example,
+                       -10 10 5 gives -10, -5, 0, 5 and 10 seconds.
+                       RVTRRF must be requested via '-regress_types_resp'.
+                       (def: {rvtrrf_shift_linspace}, use '-rvtrrf_shift_list')
+
   -do_slibase_out DSO: Output the older style of physio output from the
                        RetroTS.py days, namely where all regressors are output
                        in a single slice-based regressor file, *slibase.1D;
@@ -209,8 +259,10 @@ off, if preferable.
   (NB: some of these are now ON by default, because they seem generally
   useful, but they could be turned off):
 
-  -do_fix_nan DFN     :Fix (= replace with interpolation) any NaN values in
-                       the physio time series.
+  -do_fix_nan DFN     :Fix (= replace with interpolation) any NaN (not-a-
+                       number) values in the physio time series. This now
+                       includes fixing +inf and -inf, if those happen to
+                       occur (which they assuredly should _not_).
                        Allowed values are: Yes, 1, No, 0 
                        (def: '{do_fix_nan}')
 
@@ -232,7 +284,7 @@ off, if preferable.
                        interpolated: the time series will be shorter, if any
                        are found) if they appear in the physio time series;
                        this is necessary with some manufacturers' outputs, see
-                       "Notes of input peculiarities," below
+                       "Notes on scanner-related peculiarities," below
 
   -prefilt_max_freq PMF  :Allow for downsampling of the input physio time
                        series, by providing a maximum sampling frequency
@@ -352,6 +404,8 @@ off, if preferable.
 
   -verb V             :Integer values to control verbosity level
                        (def: {verb})
+
+  -show_valid_opts    :show valid options for this program
 
   -disp_all_slice_patterns DSP
                       :Display all allowed slice pattern names?
@@ -548,6 +602,16 @@ QC coloration in plots ~1~
     gray background      : not a QC issue at all, but just highlights
                            regions of physio data/plot that are outside of
                            where the EPI dataset occurs
+
+    green background     : this is one the user draws, by holding down the
+                           Shift key, and the left-clicking and dragging. 
+                           The interval covered will be highlighted in
+                           green. This marks a region where the signal is
+                           not to be trusted, and it will be redrawn with
+                           a simple sinusoid of reasonable period (based on
+                           surrounding data), and peaks+troughs added within
+                           it. This is a way for the user to deal with 
+                           artifactual/bad data. 
   
   In the interactive mode, when the user hits the '5' key, all of the above
   QC properties are recalculated and updated in the plot.
@@ -641,12 +705,26 @@ Outputs in: OUT_DIR/ ~2~
     PREFIX_physio_regress_slice.1D 
       :slice-based regressor file, which can be made up of any of the
        following card and/or resp regressors: retro.  This can be
-       provided to afni_proc.py via '-ricor_regs ..'.
+       provided to afni_proc.py via:
+         -ricor_regs PREFIX_physio_regress_slice.1D
+       NB: when applying these in AP, if you are removing initial time
+       points from the EPI data with '-tcat_remove_first_trs NUM', then
+       should should also remove time points from these slicewise regs
+       with 'ricor_regs_nfirst NUM'.
 
     PREFIX_physio_regress_volume.1D 
       :volume-based regressor file, which can be made up of any of the
        following card and/or resp regressors: rvt, rvtrrf, hrcrf.
-       This can be provided to afni_proc.py via '-********** ..'.
+       This can be provided to afni_proc.py via:
+         -regress_per_run_ortvec physio_vol PREFIX_physio_regress_volume.1D
+
+       Note that by default, these regressors get vertically centered
+       around zero and vertically scaled to around +/-1.  This does not
+       affect the regression results at all, besides helping ensure more
+       numerical stability (sometimes the original units on the physio data
+       are really big or really small). The shift+scale factors are
+       saved in the output *review.txt files (see below); see the 
+       '-do_scale_regress ..' option above for more information.
 
   The following subdirectories contain useful supplementary information:
 
@@ -724,7 +802,7 @@ Outputs in: OUT_DIR/PREFIX_physio_images/ ~2~
 
     PREFIX_card_20_*.svg
     PREFIX_resp_20_*.svg
-      :QC images of intermediate stages in either RVT- or CRF-based
+      :QC images of intermediate stages in either RVT- or HR-based
        estimations
 
 {ddashline}
@@ -997,6 +1075,11 @@ int : int
     # display program version
     if args_dict['ver'] :
         print(DEF.version, flush=True)
+        return 1
+
+    # display program opts
+    if args_dict['show_valid_opts'] :
+        inopts.valid_opts.show('', 1)
         return 1
 
     # slice patterns, from list somewhere
@@ -1290,8 +1373,8 @@ args_dict2 : dict
 reconcile_phys_json_with_args.__doc__ = \
     reconcile_phys_json_with_args.__doc__.format(AJM_str=DEF.AJM_str)
 
-def interpret_rvt_shift_linspace_opts(A, B, C):
-    """Three numbers are used to determine the shifts for RVT when
+def interpret_shift_linspace_opts(A, B, C):
+    """Three numbers determine the shifts for RVT or RVTRRF when
 processing.  These get interpreted as Numpy's linspace(A, B, C).  Verify
 that any entered set (which might come from the user) works fine.
 
@@ -1314,7 +1397,17 @@ shift_list : list
 """
 
     try :
+        # do checks on allowed numbers before trying to interpret...
+        if not all(math.isfinite(val) for val in (A, B, C)) or \
+           int(C) != C or C <= 0 :
+            return True, []
+
+        # the actual work
         shift_list = imitation_linspace_mini(A, B, C)
+
+        # ... and another check for well-behaved numbers
+        if not all(math.isfinite(val) for val in shift_list) :
+            return True, []
     except:
         return True, [] 
     
@@ -1450,7 +1543,7 @@ class InOpts:
                      'respiration prefilter window')
 
         self.add_opt('do_fix_nan', 1, 'yesno',
-                     'interpolate NaN values')
+                     'interpolate NaN (as well as +inf and -inf) values')
 
         self.add_opt('do_fix_null', 1, 'yesno',
                      'interpolate null values')
@@ -1476,11 +1569,26 @@ class InOpts:
         self.add_opt('regress_types_card', -1, 'list',
                      'cardiac regressor types')
 
+        self.add_opt('hrcrf_mode', 1, 'str',
+                     'HRCRF HR estimation mode: full or no_frac')
+
+        self.add_opt('retro_sign_mode', 1, 'str',
+                     'RETROICOR sign mode for phase dir: extrema or deriv')
+
+        self.add_opt('do_scale_regress', 1, 'yesno',
+                     'center and MAD-scale RVT, RVTRRF and HRCRF regressors')
+
         self.add_opt('rvt_shift_list', -1, 'list',
                      'RVT shift values')
 
         self.add_opt('rvt_shift_linspace', 3, 'list',
                      'RVT shift linspace parameters')
+
+        self.add_opt('rvtrrf_shift_list', -1, 'list',
+                     'RVTRRF shift values')
+
+        self.add_opt('rvtrrf_shift_linspace', 3, 'list',
+                     'RVTRRF shift linspace parameters')
 
         self.add_opt('min_bpm_resp', 1, 'float',
                      'minimum respiration rate')
@@ -1532,6 +1640,9 @@ class InOpts:
 
         self.add_opt('verb', 1, 'int',
                      'verbosity level')
+
+        self.add_opt('show_valid_opts', 0, 'flag',
+                     'display all valid options')
 
         self.add_opt('disp_all_slice_patterns', 1, 'yesno',
                      'show valid slice timing patterns')
@@ -2005,41 +2116,47 @@ ndiff : int
 
     return ndiff
 
-def check_multiple_rvt_shift_opts(args_dict):
-    """Can only use at most one '-rvt_shift*' opt.  Simplest to check for
-that at one time.
+def check_multiple_shift_opts(args_dict, regress_type='rvt'):
+    """Allow at most one shift option for the requested regressor type.
+This function makes sure that only one '-rvt_shift*' is used (if any),
+and also (separately) that only one '-rvtrrf_shift*' option is used (if any).
 
 Parameters
 ----------
 args_dict : dict
     The dictionary of arguments and option values.
+regress_type : str
+    Regressor family, 'rvt' (default) or 'rvtrrf'.
+    Each has independent options.
 
 Returns
 -------
-is_bad : int
+is_fail : int
     Value is 1 if badness from arg usage, 0 otherwise.
 
 """
 
-    is_bad = 0
-    count  = 0
-    lopt   = []
+    is_fail = 0
+    count   = 0
+    lopt    = []
 
     # go through and check, building a list
-    for opt in DEF.all_rvt_opt :
+    for opt in getattr(DEF, 'all_{}_opt'.format(regress_type)) :
         if args_dict[opt] :
             lopt.append('-' + opt)
             count+= 1
 
     # bad if more than one opt was used
     if count > 1 :
-        msg = "more than one '-rvt_shift_*' opt was used:\n"
+        msg = "more than one '-{}_shift_*' opt was used:\n"
+        msg = msg.format(regress_type)
         msg+= "{}\n".format(' '.join(lopt))
         msg+= "... but at most only one can be."
         ab.EP1(msg)
-        is_bad = 1
+        is_fail = 1
 
-    return is_bad
+    return is_fail
+
 
 def interpret_args(args_dict):
 
@@ -2112,6 +2229,16 @@ args_dict2 : dict
 
         if IS_BAD :  sys.exit(1)
 
+    if args_dict2['retro_sign_mode'] not in DEF.list_retro_sign_mode :
+        msg = "option '-retro_sign_mode' requires one of: "
+        msg+= "{}".format(DEF.all_retro_sign_mode)
+        ab.EP1(msg)
+        sys.exit(1)
+
+    if args_dict2['hrcrf_mode'] not in ['full', 'no_frac'] :
+        ab.EP1("option '-hrcrf_mode' requires one of: full, no_frac")
+        sys.exit(1)
+
     # for card inputs, which volume-based regressors will be created? 
     # There will always be at least one value in this list
     if args_dict2['regress_types_card'] :
@@ -2161,7 +2288,7 @@ args_dict2 : dict
 
     # for resp inputs, which volume-based regressors will be created? 
     # There will always be at least one value in this list
-    # NB: check this BEFORE the RVT considerations are parsed; it will 
+    # NB: check this BEFORE the time-shift options are parsed; it will
     # control lots of switches for calculations and outputs 
     if args_dict2['regress_types_resp'] :
         IS_BAD = 0
@@ -2219,7 +2346,7 @@ args_dict2 : dict
     # was used, which is bad; then check for any other opts.  When
     # this full conditional is complete, we should have our shift
     # list, one way or another
-    if check_multiple_rvt_shift_opts(args_dict2) :
+    if check_multiple_shift_opts(args_dict2, 'rvt') :
         sys.exit(1)
     elif args_dict2['rvt_shift_list'] != None :
         # RVT branch A: direct list of shifts from user to make into array
@@ -2278,7 +2405,7 @@ args_dict2 : dict
             # These 3 values get interpreted as (start, stop, N);
             # verify that this is a legit expression
             is_fail, all_shift = \
-                interpret_rvt_shift_linspace_opts(lll[0], lll[1], lll[2])
+                interpret_shift_linspace_opts(lll[0], lll[1], lll[2])
             IS_BAD+= is_fail
 
             # copy original params in place
@@ -2296,6 +2423,91 @@ args_dict2 : dict
         # RVT branch D: use default shifts
         L   = DEF.DEF_rvt_shift_list.split()
         args_dict2['rvt_shift_list'] = [float(ll) for ll in L]
+
+    # RVTRRF considerations: several branches here; first check if >1 opt
+    # was used, which is bad; then check for any other opts.  When
+    # this full conditional is complete, we should have our shift
+    # list, one way or another
+    if check_multiple_shift_opts(args_dict2, 'rvtrrf') :
+        sys.exit(1)
+    elif args_dict2['rvtrrf_shift_list'] != None :
+        # RVTRRF branch A: direct list of shifts from user to make into array
+
+        IS_BAD = 0
+
+        if not(args_dict2['do_out_rvtrrf']) :
+            msg = "RVTRRF calcs were turned off in opt proc; "
+            msg+= "you cannot then use -rvtrrf_shift_list"
+            ab.EP1(msg)
+            IS_BAD = 1
+
+        L = args_dict2['rvtrrf_shift_list'].split()
+
+        try:
+            # make list of floats
+            shift_list = [float(ll) for ll in L]
+            if not shift_list or \
+               not all(math.isfinite(val) for val in shift_list) :
+                raise ValueError('shifts must be nonempty and finite')
+            # and copy list of shifts
+            args_dict2['rvtrrf_shift_list'] = copy.deepcopy(shift_list) 
+        except:
+            msg = "interpreting '-rvtrrf_shift_list ..' args: "
+            msg+= "'{}'".format(args_dict2['rvtrrf_shift_list'])
+            ab.EP1(msg)
+            IS_BAD = 1
+
+        if IS_BAD :  sys.exit(1)
+    elif args_dict2['rvtrrf_shift_linspace'] :
+        # RVTRRF branch B: linspace pars from user, list of ints or floats
+
+        IS_BAD = 0
+
+        if not(args_dict2['do_out_rvtrrf']) :
+            msg = "RVTRRF calcs were turned off in opt proc; "
+            msg+= "you cannot then use -rvtrrf_shift_linspace"
+            ab.EP1(msg)
+            IS_BAD = 1
+
+        # make sure -rvtrrf_shift_linspace had 3 entries
+        L = args_dict2['rvtrrf_shift_linspace'].split()
+        if len(L) != 3 :
+            ab.EP1("'-rvtrrf_shift_linspace ..' takes exactly 3 values.")
+            IS_BAD = 1
+
+        try:
+            # first 2 numbers can be int or float, but last must be int
+            lll     = [float(ll) for ll in L]
+            # ... and check about lossyness in converting last val to int
+            if int(lll[-1]) != lll[-1] :
+                msg = "the 3rd number via '-rvtrrf_shift_linspace ..' "
+                msg+= "must be an int: {}".format(L)
+                ab.EP1(msg)
+                IS_BAD = 1
+
+            lll[-1] = int(lll[-1])
+
+            # These 3 values get interpreted as (start, stop, N);
+            # verify that this is a legit expression
+            is_fail, all_shift = \
+                interpret_shift_linspace_opts(lll[0], lll[1], lll[2])
+            IS_BAD+= is_fail
+
+            # copy original params in place
+            args_dict2['rvtrrf_shift_linspace'] = copy.deepcopy(lll) 
+            # and copy arr of shifts
+            args_dict2['rvtrrf_shift_list'] = copy.deepcopy(all_shift) 
+        except:
+            msg = "interpreting '-rvtrrf_shift_linspace ..' args: "
+            msg+= "'{}'".format(args_dict2['rvtrrf_shift_linspace'])
+            ab.EP1(msg)
+            IS_BAD = 1
+
+        if IS_BAD :  sys.exit(1)
+    else:
+        # RVTRRF branch D: use default shifts
+        L   = DEF.DEF_rvtrrf_shift_list.split()
+        args_dict2['rvtrrf_shift_list'] = [float(ll) for ll in L]
 
     if args_dict2['img_figsize'] :
         # Interpret string to be list of floats.

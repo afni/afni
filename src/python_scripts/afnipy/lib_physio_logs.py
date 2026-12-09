@@ -6,6 +6,7 @@ import json
 from   afnipy  import lib_physio_defs    as DEF
 from   afnipy  import lib_physio_util    as lpu
 from   afnipy  import lib_physio_outliers as lpout
+from   afnipy  import lib_physio_interp   as lpinterp
 from   afnipy  import lib_format_cmd_str as lfcs
 from   afnipy  import afni_base          as ab
 
@@ -264,6 +265,48 @@ opts and info stored there.
 
     D[list(D.keys())[-1]] += '\n'  # insert space, attached to last value
 
+    # Count saved fits only; pending green boxes have not changed the data.
+    intervals = getattr(tsobj, 'saved_user_rect_intervals', [])
+    troughs = tsobj.troughs if label == 'resp' else []
+    is_fail, region_num, region_time, peak_num, trough_num = \
+        lpinterp.interp_review_stats(tsobj.tvalues, intervals, tsobj.peaks,
+                                    troughs, tsobj.duration_vol)
+    if is_fail:
+        ab.WP('could not summarize saved interpolation regions')
+    D['interp region num'] = 'NA' if is_fail else str(region_num)
+    D['interp region time (dset span)'] = \
+        'NA' if is_fail else '{:.6f}'.format(region_time)
+    D['interp peak num'] = 'NA' if is_fail else str(peak_num)
+    if label == 'resp':
+        D['interp trough num'] = 'NA' if is_fail else str(trough_num)
+
+    D[list(D.keys())[-1]] += '\n'  # insert space, attached to last value
+
+    # Time shifts are distinct from the centering offsets reported below.
+    if label == 'resp':
+        for reg, do_out, shifts, nreg in [
+                ('rvt', pcobj.do_out_rvt, pcobj.rvt_shift_list,
+                 tsobj.n_regress_rvt),
+                ('rvtrrf', pcobj.do_out_rvtrrf, pcobj.rvtrrf_shift_list,
+                 tsobj.n_regress_rvtrrf)]:
+            if do_out:
+                D[reg + ' regress num'] = str(nreg)
+                D[reg + ' shift list (s)'] = \
+                    ' '.join('{:g}'.format(val) for val in shifts)
+        if pcobj.do_out_rvt or pcobj.do_out_rvtrrf:
+            D[list(D.keys())[-1]] += '\n'
+
+    # info about scaling
+    D['do scale regressors'] = "{:d}".format(int(pcobj.do_scale_regress))
+    for reg, do_out in [('rvt', pcobj.do_out_rvt),
+                        ('rvtrrf', pcobj.do_out_rvtrrf),
+                        ('hrcrf', pcobj.do_out_hrcrf)]:
+        if do_out and reg in tsobj.regress_shift :
+            D[reg + ' shift'] = "{:.8g}".format(tsobj.regress_shift[reg])
+            D[reg + ' scale'] = "{:.8g}".format(tsobj.regress_scale[reg])
+
+    D[list(D.keys())[-1]] += '\n'  # insert space, attached to last value
+
     D['peak num'] = str(tsobj.n_peaks)
     minval, maxval, meanval, stdval = tsobj.stats_ival_mmms("peaks")
     q25, q50, q75 = tsobj.stats_ival_percentiles("peaks") # def: quartiles
@@ -292,21 +335,24 @@ opts and info stored there.
 
     D[list(D.keys())[-1]] += '\n'  # insert space, attached to last value
 
-    # extra check: having <2 peaks is _very_ unexpected, but would cause crash
-    # (warning added, but I don't feel like adding extra, ugly if conditions)
+    # extra check: having <2 peaks is _very_ unexpected, but would cause 
+    # inability to estimate stats (warning added, Nans output)
     npeak = tsobj.stats_count_pt("peaks", min_idx=idxA, max_idx=idxB)
     if npeak < 2 :
-        ab.WP("Less than 2 peaks, extreme case and may cause crashes.")
+        ab.WP("Less than 2 peaks during EPI; no interval statistics.")
 
     # info over subset of MRI dset duration
     D['peak num (dset span)'] = str(tsobj.stats_count_pt("peaks", 
                                                          min_idx=idxA,
                                                          max_idx=idxB))
-    minval, maxval, meanval, stdval = tsobj.stats_ival_mmms("peaks", 
-                                                            min_idx=idxA,
-                                                            max_idx=idxB)
-    q25, q50, q75 = tsobj.stats_ival_percentiles("peaks", min_idx=idxA,
-                                                 max_idx=idxB)
+    if npeak >= 2 :
+        minval, maxval, meanval, stdval = \
+            tsobj.stats_ival_mmms("peaks", min_idx=idxA, max_idx=idxB)
+        q25, q50, q75 = \
+            tsobj.stats_ival_percentiles("peaks", min_idx=idxA, max_idx=idxB)
+    else:
+        minval = maxval = meanval = stdval = float('nan')
+        q25 = q50 = q75 = float('nan')
     D['peak ival min max (dset span)'] = str("{:8.6f} {:8.6f}".format(minval, 
                                                                       maxval))
     D['peak ival mean std (dset span)'] = str("{:8.6f} {:8.6f}".format(meanval,
@@ -363,7 +409,7 @@ opts and info stored there.
         # extra check, as above for <2 peaks, here for <2 troughs
         ntroughs = tsobj.stats_count_pt("troughs", min_idx=idxA, max_idx=idxB)
         if ntroughs < 2 :
-            ab.WP("Less than 2 troughs, extreme case and may cause crashes.")
+            ab.WP("Less than 2 troughs during EPI; no interval statistics.")
 
 
         # info over subset of MRI dset duration
@@ -371,13 +417,16 @@ opts and info stored there.
                                                                min_idx=idxA,
                                                                max_idx=idxB))
         if tsobj.n_troughs :
-            minval, maxval, meanval, stdval = \
-                tsobj.stats_ival_mmms("troughs",
-                                      min_idx=idxA,
-                                      max_idx=idxB)
-            q25, q50, q75 = tsobj.stats_ival_percentiles("troughs", 
-                                                         min_idx=idxA,
-                                                         max_idx=idxB)
+            if ntroughs >= 2 :
+                minval, maxval, meanval, stdval = \
+                    tsobj.stats_ival_mmms("troughs",
+                                          min_idx=idxA, max_idx=idxB)
+                q25, q50, q75 = \
+                    tsobj.stats_ival_percentiles("troughs",
+                                                 min_idx=idxA, max_idx=idxB)
+            else:
+                minval = maxval = meanval = stdval = float('nan')
+                q25 = q50 = q75 = float('nan')
             D['trough ival min max (dset span)'] = \
                 str("{:8.6f} {:8.6f}".format(minval, 
                                              maxval))
@@ -449,6 +498,7 @@ def save_cmd_orig(pcobj, verb=1):
     fff.write(aver_str)
     fff.write(comm_str)
     fff.write(cmd_str)
+    fff.write('\n\n')
     fff.close()
     
     if verb :

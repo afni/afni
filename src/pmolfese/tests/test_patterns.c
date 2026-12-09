@@ -396,10 +396,38 @@ static int run_condition_pattern_test( void )
    return fail;
 }
 
+/* ROI averaging must round after summation, preserving a small signal on
+   a large baseline. Include brick scaling and the zero-censor keep mask. */
+static int roi_mean_precision_test( void )
+{
+   const int nv=30000 ; int ii,fail=0 ; double sum=0.0 ;
+   THD_3dim_dataset *ds=EDIT_empty_copy(NULL) ; THD_ivec3 nxyz ;
+   float *values=(float *)malloc(sizeof(float)*nv),out[2] ;
+   int *indices=(int *)malloc(sizeof(int)*nv) ; intvec vox ;
+   unsigned char keep[2] ;
+   if( !ds || !values || !indices ) return 1 ;
+   LOAD_IVEC3(nxyz,nv,1,1) ;
+   EDIT_dset_items(ds,ADN_nxyz,nxyz,ADN_nvals,2,ADN_type,HEAD_FUNC_TYPE,
+                   ADN_func_type,FUNC_BUCK_TYPE,ADN_none) ;
+   for( ii=0 ; ii<nv ; ii++ ){
+     indices[ii]=ii ; values[ii]=10000.0f+0.125f*(ii%17) ; sum+=values[ii]*0.5f ;
+   }
+   EDIT_substitute_brick(ds,0,MRI_float,values) ; EDIT_BRICK_FACTOR(ds,0,0.5f) ;
+   EDIT_substitute_brick(ds,1,MRI_float,calloc(nv,sizeof(float))) ;
+   vox.nar=nv ; vox.ar=indices ;
+   THD_roi_mean_ts(ds,&vox,-1,out) ;
+   if( out[0]!=(float)(sum/nv) || out[1]!=0.0f ) fail=1 ;
+   THD_roi_mean_ts_zmask(ds,&vox,-1,out,keep) ;
+   if( out[0]!=(float)(sum/nv) || !keep[0] || keep[1] ) fail=1 ;
+   free(indices) ; DSET_delete(ds) ;
+   if( fail ) fprintf(stderr,"FAIL ROI mean double accumulation\n") ;
+   return fail ;
+}
+
 int main( void )
 {
    int fail=parser_test()+paint_test()+sample_extraction_test()+surface_domain_test()
-           +xmat_runset_test()+run_condition_pattern_test() ;
+           +xmat_runset_test()+run_condition_pattern_test()+roi_mean_precision_test() ;
    if( fail ) return 1 ;
    puts("PASS thd_patterns geometry, domains, samples, and Xmat runwise inputs") ;
    return 0 ;

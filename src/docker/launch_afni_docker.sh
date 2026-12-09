@@ -14,7 +14,7 @@ show_cmd=0
 base_img="afni/afni_docker_universal"
 base_tag="latest"
 dock_img=""
-pull="missing"
+pull_var="missing"
 disp=""
 disp_macos="host.docker.internal"
 disp_linux="$DISPLAY" ; disp_linux_help='$DISPLAY' # help file shows literal
@@ -24,11 +24,11 @@ disp_linux="$DISPLAY" ; disp_linux_help='$DISPLAY' # help file shows literal
 show_help() {
 cat << EOF
 
-   ----------------------------------------------------------------------------
+   ---------------------------------------------------------------------------
    $prog ~1~
 
-           Helper script to launch the afni docker on macOS and most Linux 
-           variants. This script does not need any arguments.  
+           Helper script to launch the afni docker on macOS and most Linux
+           variants. This script does not need any arguments.
 
            REQUIREMENTS: ~2~
 
@@ -43,32 +43,32 @@ cat << EOF
 
            NOTES: ~2~
 
-           1. The afni docker will be launched with the current user's home 
-              directory mounted to /home/external in the docker container. 
-              This allows you to access your files from within the docker 
-              container. The Docker program may give you a warning about this,  
+           1. The afni docker will be launched with the current user's home
+              directory mounted to /home/external in the docker container.
+              This allows you to access your files from within the docker
+              container. The Docker program may give you a warning about this,
               but it is safe to ignore.
 
-           2. The docker container will be launched with the current user's 
-              UID and GID. This allows you to create and access files in your 
-              home directory from within the docker container without 
+           2. The docker container will be launched with the current user's
+              UID and GID. This allows you to create and access files in your
+              home directory from within the docker container without
               permission issues.
 
-           3. On some Linux variants, the Docker Desktop may block X11 
-              forwarding. If this happens, you can try the -display option 
-              to set a different display environment variable. However, this 
-              may not work and the using Docker engine instead of the the 
-              Docker Desktop may be the only way to fix this issue. Please 
+           3. On some Linux variants, the Docker Desktop may block X11
+              forwarding. If this happens, you can try the -display option
+              to set a different display environment variable. However, this
+              may not work and the using Docker engine instead of the the
+              Docker Desktop may be the only way to fix this issue. Please
               see the Docker documentation for more information.
 
-           4. On Linux, the user needs to be in the docker group to run 
-              this script. If you are not in the docker group, the script 
+           4. On Linux, the user needs to be in the docker group to run
+              this script. If you are not in the docker group, the script
               will exit with an error. You need administrative privileges
-              to create the docker group and add yourself to the group. 
-              You can create the docker group with the following command: 
+              to create the docker group and add yourself to the group.
+              You can create the docker group with the following command:
                  sudo groupadd docker
-              You can add yourself to the docker group with the following 
-              command: 
+              You can add yourself to the docker group with the following
+              command:
                  sudo usermod -aG docker \$USER
               You need to restart your computer or log out and log back in for 
               the group changes to take effect. Running the script with sudo 
@@ -79,7 +79,7 @@ cat << EOF
               docker container.  If you only type 'exit' or 'Ctrl+d' ONCE, 
               you will be returned to the root shell in the docker container.
 
-   -----------------------------------------------------------------------------
+   ---------------------------------------------------------------------------
    Options: ~1~
 
       -run            : flag to launch the AFNI docker
@@ -87,21 +87,20 @@ cat << EOF
       -tag TAG        : Specify which version of AFNI to run, corresponding
                         to any of the available Docker Hub tagged versions.  
                         The value of TAG can be the full AFNI version
-                        string or simple version number, like:
+                        string, simple version number, or keyword, like:
 
                            AFNI_26.0.01
                            26.0.01
-
-                        or TAG can be a keyword:
-
-                           latest   : pull new docker image to get latest 
-                                      version of AFNI that is distributed, 
-                                      (overwrites any previous AFNI docker
-                                      images)
+                           latest
 
                         If this option is not used, then the AFNI docker
-                        version present on the OS will be used (if none exists,
-                        the latest version will be pulled from Docker Hub)
+                        with the tag "latest" present locally will be used 
+                        (if none exists, the "latest" tag will be pulled 
+                        from Docker Hub)
+
+      -pull           : Always pull the docker image from the Docker Hub.
+                        This will pull the image from Docker Hub and may 
+                        overwrite any local images with the same tag.
 
       -display "DISP" : Use a different display environment variable for
                         testing purposes.
@@ -117,11 +116,18 @@ cat << EOF
                         docker
                         (def : ${base_img})
 
+      -show_tags TYPE : display possible tags to use after '-tag', with newest
+                        at the top.
+
+                        The argument TYPE is one of the following keywords:
+                          USER, ALL
+                        (NB: "ALL" shows some development-specific ones)
+
       -show_cmd       : Display the 'docker run ...' command when launching
 
       -help           : Show this help (also shown if no options provided)
 
-   -----------------------------------------------------------------------------
+   ---------------------------------------------------------------------------
    Examples: ~1~
 
       1. Just launch the afni docker:
@@ -130,13 +136,13 @@ cat << EOF
 
       2. Launch the afni docker and update the local image:
 
-           bash ${prog} -tag latest
+           bash ${prog} -run -tag latest -pull
 
       3. Launch the afni docker and see what the run command is:
 
            bash ${prog} -run -show_cmd
 
-   -----------------------------------------------------------------------------
+   ---------------------------------------------------------------------------
    Justin Rajendra 11/2026
 
 EOF
@@ -144,16 +150,71 @@ exit 0
 }
 
 #################################################
+## display all (well, first 1000) possible tags
+show_tags() {
+
+## build web address for AFNI universal dockerhub repo
+namespace=afni
+repo=afni_docker_universal
+waddr="https://hub.docker.com/v2/namespaces/${namespace}"
+waddr="${waddr}/repositories/${repo}"
+waddr="${waddr}/tags?page_size=1000"
+
+## get list of tags, filter and sort a bit
+all_tag=( `wget -q -O - "${waddr}" \
+          | grep -o '"name": *"[^"]*' | grep -o '[^"]*$' \
+          | sort -r` )
+
+## build relevant lists
+sub_latest=()
+sub_afni=()
+sub_dev=()
+
+for tag in "${all_tag[@]}"; do
+    if [[ "${tag}" == "AFNI_"* ]]; then
+        sub_afni+=("${tag}")
+    elif [[ "${tag}" == "dev_ver_"* ]]; then
+        sub_dev+=("${tag}")
+    elif [[ "${tag}" == "latest" ]]; then
+        sub_latest+=("${tag}")
+    fi
+done
+
+sub_user=( "${sub_latest[@]}" "${sub_afni[@]}" )
+
+## make relevant subset
+if [[ "${tag_type}" == "ALL" ]]; then
+    tag_list=( "${sub_latest[@]}" "${sub_afni[@]}" "${sub_dev[@]}" )
+elif [[ "${tag_type}" == "USER" ]]; then
+    tag_list=( "${sub_latest[@]}" "${sub_afni[@]}" )
+elif [[ "${tag_type}" == "DEV" ]]; then
+    # hidden option, for Justin to user
+    tag_list=( "${sub_dev[@]}" )
+else
+    echo "** ERROR: unrecognized display label: ${tag_type}"
+    echo "   Choose one of:  USER, ALL"
+    exit -1
+fi
+
+## actually display tags
+echo "++ Found ${#tag_list[@]} tags:"
+
+for tag in "${tag_list[@]}"; do
+    echo "   ${tag}"
+done
+
+exit 0
+}   ## end show_tags
+
+#################################################
 ## get arguments or show help
 
-# no args -> show help and exit
-
+## no args -> show help and exit
 if [ "$#" = "0" ]; then
     show_help
 fi
 
-# proc args
-
+## proc args
 argv=("")
 for arg in "$@"; do
     argv+=("$arg")
@@ -165,6 +226,8 @@ while [ $narg -le $amax ]; do
         do_run=1
     elif [ "${argv[$narg]}" = "-show_cmd" ]; then
         show_cmd=1
+    elif [ "${argv[$narg]}" = "-pull" ]; then
+        pull_var="always"
     elif [ "${argv[$narg]}" = "-image" ]; then
         ((narg++))
         base_img="${argv[$narg]}"
@@ -174,6 +237,10 @@ while [ $narg -le $amax ]; do
     elif [ "${argv[$narg]}" = "-display" ]; then
         ((narg++))
         disp="${argv[$narg]}"
+    elif [ "${argv[$narg]}" = "-show_tags" ]; then
+        ((narg++))
+        tag_type="${argv[$narg]}"
+        show_tags
     elif [ "${argv[$narg]}" = "-help" ] || \
          [ "${argv[$narg]}" = "-h" ]; then
         show_help
@@ -193,13 +260,27 @@ if [[ ${do_run} = 0 ]]; then
 fi
 
 #################################################
-## build docker image name
+## check base_tag (and update if nec)
 
-dock_img="${base_img}:${base_tag}"
+## these checks are mostly to recognize 2 formats of AFNI version tags:
+## "AFNI_YY.M.mm" or "YY.M.mm"
 
 if [[ "${base_tag}" == "latest" ]]; then
-    pull="always"
+    :
+elif [[ "${base_tag}" == "dev_ver"* ]]; then
+    :
+elif [[ "${base_tag}" == "AFNI_"* ]]; then
+    :
+else
+    # in this case, assume we have been given an AFNI version without
+    # preceding "AFNI_"
+    base_tag="AFNI_${base_tag}"
+    echo "++ base_tag : ${base_tag}"
 fi
+
+#################################################
+## build docker image name
+dock_img="${base_img}:${base_tag}"
 
 #################################################
 ## detect os type and set display variable
@@ -212,7 +293,7 @@ if [[ "$OSTYPE" == "darwin"* ]]; then
     if [[ -z "$disp" ]]; then
         disp="${disp_macos}"
     fi
-elif [[ "$OSTYPE" == "linux-gnu"* ]]; then
+elif [[ "$OSTYPE" == "linux"* ]]; then
     # echo "Running on Linux"
     os="linux"
     ## set default display variable if not set
@@ -404,12 +485,12 @@ EOF
         done
     fi   ## end launch XQuartz if not running
 
-    # 4. Dynamically determine what port XQuartz is ACTUALLY using right now
-    # This reads the port from your user-owned processes, bypassing root restrictions.
+    ## Dynamically determine what port XQuartz is ACTUALLY using right now
+    ## This reads the port from your user-owned processes, bypassing root restrictions.
     PORT=$(lsof -i -P -s TCP:LISTEN | grep -i X11 | awk -F: '{print $2}' | awk '{print $1}' | head -n 1)
     
-    # If XQuartz jumped to 6001 or 6002 because of ghost lock files, 
-    # calculate the correct display number ($DISPLAY = port - 6000)
+    ## If XQuartz jumped to 6001 or 6002 because of ghost lock files, 
+    ## calculate the correct display number ($DISPLAY = port - 6000)
     DISPLAY_NUM=0
     if [ ! -z "$PORT" ]; then
         DISPLAY_NUM=$((PORT - 6000))
@@ -513,8 +594,7 @@ cat <<EOF
 
 EOF
 
-# display command if user asked 
-
+## display command if user asked 
 if [ ${show_cmd} = 1 ]; then
 
 cat <<EOF
@@ -529,7 +609,7 @@ cat <<EOF
         --env   GRPID="`id -g`"                  \\
         --env   GRPNAME="`id -gn`"               \\
         --env   USERNAME="`id -u -n`"            \\
-        --pull  "${pull}"                        \\
+        --pull  "${pull_var}"                        \\
         "${dock_img}"
    ------------------------------------------------
 
@@ -537,7 +617,7 @@ EOF
 
 fi
 
-# finally, launch the docker
+## finally, launch the docker
 
 # xhost +SI:localuser:$USER
 docker run -ti --rm                          \
@@ -549,7 +629,7 @@ docker run -ti --rm                          \
     --env   GRPID="`id -g`"                  \
     --env   GRPNAME="`id -gn`"               \
     --env   USERNAME="`id -u -n`"            \
-    --pull  "${pull}"                        \
+    --pull  "${pull_var}"                    \
     "${dock_img}"
 
 exit 0

@@ -372,9 +372,12 @@ g_history = """
    1.47 Jan 23, 2026 - do not automatically test tcsh
    1.48 Mar  9, 2026 - check mac CPU types for gcc vs system
    1.49 Apr 21, 2026 - show data dir history from the left, to include date
+   1.50 Dec  2, 2026
+        - verify that the R version matches that of data.table
+        - terminate gently on ctrl-c or pipe closure
 """
 
-g_version = "afni_system_check.py version 1.49, April 21, 2026"
+g_version = "afni_system_check.py version 1.50, December 2, 2026"
 
 
 class CmdInterface:
@@ -646,7 +649,8 @@ class CmdInterface:
               else:             vv = 0
               self.sinfo.show_python_lib_versions(self.py_lib_vers, verb=vv)
           if x == 'R_ver_for_lib':
-              print(self.sinfo.get_R_ver_for_lib(self.R_ver_lib_path))
+              print(self.sinfo.get_R_ver_for_lib(self.R_ver_lib_path,
+                                                 verb=self.verb))
 
    def check_dotfiles(self, show=0, pack=0):
       global g_dotfiles
@@ -719,6 +723,12 @@ def main():
    return me.status
 
 if __name__ == '__main__':
-   sys.exit(main())
+   # allow ctrl-c or termination of less pipe to fail quietly
+   try:
+      rv = main()
+   except (KeyboardInterrupt, BrokenPipeError):
+      rv = 0
+
+   sys.exit(rv)
 
 

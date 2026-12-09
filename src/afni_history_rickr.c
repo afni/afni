@@ -53,6 +53,64 @@
 
 afni_history_struct rickr_history[] = {
 
+ {  2, Dec, 2026, RCR, "afni_system_check.py", MINOR, TYPE_ENHANCE,
+   "verify that the R version matches that of data.table, if found",
+   "Also, terminate gently on ctrl-c or pipe closure (less)."
+ } ,
+
+ { 30, Nov, 2026, RCR, "afni_history", MINOR, TYPE_ENHANCE,
+   "add history setup for P Molfese and Other Coders",
+   NULL
+ } ,
+
+ { 27, Nov, 2026, RCR, "timing_tool.py", MINOR, TYPE_BUG_FIX,
+   "minor cleanups and length verification",
+   NULL
+ } ,
+
+ { 23, Nov, 2026, RCR, "afni_proc.py", MINOR, TYPE_BUG_FIX,
+   "fix afni_util.py: need to block extra quote usage",
+   "This restores sub-brick selection in afni_proc.py input dsets.\n"
+   "Also, use single quote selectors in blip dsets.\n"
+   "Thanks to M Hoptman for reporting the problem.\n"
+   "Thanks to P Taylor for reporting the blip quotes."
+ } ,
+
+ { 23, Nov, 2026, RCR, "afni_proc.py", MINOR, TYPE_ENHANCE,
+   "exit gracefully when output stream is closed",
+   NULL
+ } ,
+
+ { 20, Nov, 2026, RCR, "afni_util.py", MINOR, TYPE_BUG_FIX,
+   "compute more reliable variance; minor cleanup",
+   NULL
+ } ,
+
+ { 20, Nov, 2026, RCR, "make_random_timing.py", MICRO, TYPE_BUG_FIX,
+   "fix a couple of warnings and an error return value",
+   NULL
+ } ,
+
+ { 20, Nov, 2026, RCR, "afni-general", MINOR, TYPE_ENHANCE,
+   "have -hview respect vim/nano/VISUAL/EDITOR as well",
+   NULL
+ } ,
+
+ { 19, Nov, 2026, RCR, "afni_proc.py", MICRO, TYPE_ENHANCE,
+   "add help for -regress_per_run_ortvec",
+   NULL
+ } ,
+
+ { 18, Nov, 2026, RCR, "3dresample", MINOR, TYPE_BUG_FIX,
+   "fix double origin shift in case of oversampling",
+   NULL
+ } ,
+
+ { 10, Nov, 2026, RCR, "make_random_timing.py", MICRO, TYPE_GENERAL,
+   "allow dist or dtype for distribution type",
+   "Since apparently I changed which term was being used in the help."
+ } ,
+
  {  4, Nov, 2026, RCR, "3dmerge", MINOR, TYPE_BUG_FIX,
    "fix float initialization",
    "Short to float was not initialized at [0].  Also, blurring was not quite\n"
@@ -60,6 +118,7 @@ afni_history_struct rickr_history[] = {
    "large volumes (>512), as it was for smaller ones.\n"
    "Thanks to Y Miyawaki for pointing out the [0] initialization."
  } ,
+
  {  4, Nov, 2026, RCR, "afni_proc.py", MICRO, TYPE_GENERAL,
    "change wildcard imports to aliases",
    "This should have no functional change."

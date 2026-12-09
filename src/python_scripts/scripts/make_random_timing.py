@@ -876,6 +876,7 @@ Advanced usage (make_random_timing.py) ~1~
     and optional parameters in form (param=VALUE):
 
         dtype   : distribution type (default: dtype=decay)
+        dist    :                    ('dtype' and 'dist' are interchangeable)
 
                   decay:        shorter events are more likely
                                 see "NOTE: distribution of ISI"
@@ -1202,6 +1203,7 @@ options (specific to the advanced usage): ~2~
               -add_timing_class laugh  0.1 2.5 10 dist=decay_grid t_gran=0.1
                                   ^--- warning: not advisable in the scanner
 
+              -add_timing_class napA   2 5 8 dtype=uniform_grid
               -add_timing_class napA   2 5 8 dist=uniform_grid
               -add_timing_class napB   3.25
               -add_timing_class admin  2 2 2 basis='MION(2)'
@@ -1210,6 +1212,8 @@ options (specific to the advanced usage): ~2~
          Create a timing class, for either stimulus or rest.  Note that in the
          examples here, class names are just labels.  They can be used for
          stimulus or rest times.
+
+       * Either 'dist' or 'dtype' can be used for the distribution type.
 
          See "Overview of Timing Classes", above.
          See "Examples of -add_timing_class", above.
@@ -1546,9 +1550,10 @@ g_history = """
     3.8  Jun 25, 2021: add -rand_post_elist_partition for S Haller
     3.9  Feb 19, 2026: add -tr_locked to g_style_opts_old
     3.10 Oct 23, 2026: add -post_elist_merge
+    3.11 Nov 10, 2026: allow dist or dtype for distribution type
 """
 
-g_version = "version 3.10 October 23, 2026"
+g_version = "version 3.11 November 10, 2026"
 
 g_todo = """
    - specify basis function in stim class (can now do it in timing class)
@@ -2109,7 +2114,7 @@ class RandTiming:
            self.t_gran = gDEF_OLD_T_GRAN
 
         # t_digits must come after t_gran is set
-        self.t_digits, err = self.user_opts.get_type_opt(float,'-t_digits')
+        self.t_digits, err = self.user_opts.get_type_opt(int,'-t_digits')
         if self.t_digits == None:
             if self.t_gran == round(self.t_gran,1):
                 self.t_digits = gDEF_OLD_DEC_PLACES
@@ -2593,7 +2598,7 @@ class RandTiming:
                 # write out all times on one line
                 for ttime in stims:
                     # if t_digits is not specified, use general format
-                    if self.t_digits < 0:  fp.write('%.g ' % ttime)
+                    if self.t_digits < 0:  fp.write('%g ' % ttime)
                     else: fp.write('%.*f ' % (self.t_digits, ttime))
 
                     if ttime < mint: mint = ttime
@@ -4370,9 +4375,6 @@ class RandTiming:
        nevents = len(events)
        if nevents == 0:
           return 0, events
-       elif nevents == 1:
-          events[0].append(self.pre_stim_rest)
-          return 0, events
 
        # total stim time before pre-/post-stim rest events are included
        stime = sum([e[1] for e in events])
@@ -4448,7 +4450,7 @@ class RandTiming:
              event.append(rtime)
        except:
           print('** rest time extraction error')
-          return 0, events
+          return 1, events
 
        # replace rest time with event time
        ctime = 0
