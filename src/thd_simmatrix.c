@@ -1504,6 +1504,27 @@ static float mantel_prepared_rhoa( int m, float *a, float *b )
    return (float)(12.0*dot/((double)m*((double)m*(double)m-1.0))) ;
 }
 
+/* 2026.12.09: Calculate centered midranks once. Relabeling the items only
+   reorders these ranks, including the members of every tie group. */
+static void mantel_center_ranks( int m, float *v )
+{
+   int k ; double mid=0.5*((double)m+1.0) ;
+   THD_rank_avg(m,v,v) ;
+   for( k=0 ; k<m ; k++ ) v[k]=(float)((double)v[k]-mid) ;
+}
+
+/* 2026.12.09: Gather one relabeling from a packed symmetric upper triangle.
+   Row i starts after i*(2*n-i-1)/2 entries. Input and output must be distinct. */
+static void mantel_relabel_triangle( int n, const int *perm,
+                                    const float *src, float *out )
+{
+   int i,j,k=0 ;
+   for( i=0 ; i<n ; i++ ) for( j=i+1 ; j<n ; j++ ){
+     int a=MIN(perm[i],perm[j]), b=MAX(perm[i],perm[j]) ;
+     out[k++]=src[(size_t)a*(2*n-a-1)/2 + (b-a-1)] ;
+   }
+}
+
 THD_mantel_cache * THD_mantel_cache_build( int nmodel, THD_simmat **models,
                                             int cmp, PERM_set *pset )
 {
@@ -1532,11 +1553,23 @@ THD_mantel_cache * THD_mantel_cache_build( int nmodel, THD_simmat **models,
    }
 
    for( mm=0 ; mm < nmodel ; mm++ ){
+     /* 2026.12.09: Identity is slot zero. Reuse the same midranks in
+        each draw and in uncached contrasts, even for large tied groups. */
+     float *identity=mc->prep+(size_t)mm*np*m ;
      for( pk=0 ; pk < np ; pk++ ){
-       float *v=mc->prep+((size_t)mm*np+pk)*m ;
+       float *v=identity+(size_t)pk*m ;
        int *perm=pset->perm+(size_t)pk*n ;
-       THD_simmat_to_tri_perm(models[mm],perm,v) ;
-       if( cmp!=CMP_PEARSON ) mc->ss[(size_t)mm*np+pk]=spearman_rank_prepare(m,v) ;
+       if( cmp==CMP_PEARSON ){
+         THD_simmat_to_tri_perm(models[mm],perm,v) ;
+       } else {
+         int k ; float ss=0.0f ;
+         if( pk==0 ){
+           THD_simmat_to_tri(models[mm],identity) ;
+           mantel_center_ranks(m,identity) ;
+         } else mantel_relabel_triangle(n,perm,identity,v) ;
+         for( k=0 ; k<m ; k++ ) ss+=v[k]*v[k] ;
+         mc->ss[(size_t)mm*np+pk]=ss ;
+       }
      }
    }
    return mc ;
@@ -1684,11 +1717,99 @@ THD_permstat THD_mantel_corr_cached( THD_simmat *neural, THD_simmat *model,
 /*  Paired Mantel contrast: r(neural,A) - r(neural,B)                          */
 /*============================================================================*/
 
+/* 2026.12.09: Rank products are multiples of 1/4. Keep their sums in
+   double through subtraction and the inclusive permutation comparison. */
+static double mantel_rank_dot( int m, const float *a, const float *b )
+{
+   int k ; double dot=0.0 ;
+   for( k=0 ; k<m ; k++ ) dot+=(double)a[k]*b[k] ;
+   return dot ;
+}
+
+/* 2026.12.09: Express both rank correlations over one denominator. For
+   Spearman, divide the model sums of squares by their common factor before
+   taking roots. If the norm ratio is rational, the resulting weights are
+   integers (both one for equal norms), preserving ties between different
+   pairs of rank products. Rho-a always has the same untied denominator. */
+static double mantel_rank_weights( int m, int cmp, double neural_ss,
+                                   double a_ss, double b_ss, double *weight_a, double *weight_b )
+{
+   double a=a_ss, b=b_ss ;
+   *weight_a=*weight_b=1.0 ;
+   if( cmp==CMP_RHOA ) return (double)m*((double)m*m-1.0)/12.0 ;
+   if( !isfinite(neural_ss) || !isfinite(a_ss) || !isfinite(b_ss) ) return NAN ;
+   if( !neural_ss || !a_ss || !b_ss ){
+     *weight_a=(neural_ss>0.0 && a_ss>0.0) ; *weight_b=(neural_ss>0.0 && b_ss>0.0) ;
+     return (*weight_a || *weight_b) ? sqrt(neural_ss*MAX(a_ss,b_ss)) : 1.0 ;
+   }
+   /* Euclid's algorithm is exact for these binary (quarter-integer) sums. */
+   while( b>0.0 ){ double rem=fmod(a,b) ; a=b ; b=rem ; }
+   *weight_a=sqrt(b_ss/a) ; *weight_b=sqrt(a_ss/a) ;
+   return sqrt(neural_ss*a_ss)*(*weight_a) ;
+}
+
+/* 2026.12.09: Rank contrast on complete triangles. Local tails compare
+   absolute numerators at a fixed scale. The API's float effect and spatial
+   null receive the normalized difference after subtraction. */
+static THD_permstat mantel_rank_contrast( THD_simmat *neural, THD_simmat *A,
+           THD_simmat *B, int cmp, PERM_set *pset, THD_mantel_cache *mc,
+           int ia, int ib, THD_rdm_ws *ws, float *permnull, float *ra, float *rb )
+{
+   int n=neural->n, m=THD_NTRI(n), np=pset ? pset->nperm : 0, pk,nge=0 ;
+   const float *a,*b ;
+   double neural_ss,a_ss,b_ss,dot_a,dot_b ;
+   double weight_a,weight_b,denom,observed ;
+   THD_permstat ps ;
+   THD_simmat_to_tri(neural,ws->rprep) ; mantel_center_ranks(m,ws->rprep) ;
+   if( mc!=NULL ){
+     a=mc->prep+(size_t)ia*np*m ; b=mc->prep+(size_t)ib*np*m ;
+   } else {
+     THD_simmat_to_tri(A,ws->yperm) ; mantel_center_ranks(m,ws->yperm) ;
+     THD_simmat_to_tri(B,ws->yfit) ; mantel_center_ranks(m,ws->yfit) ;
+     a=ws->yperm ; b=ws->yfit ;
+   }
+   neural_ss=mantel_rank_dot(m,ws->rprep,ws->rprep) ;
+   a_ss=mantel_rank_dot(m,a,a) ; b_ss=mantel_rank_dot(m,b,b) ;
+   dot_a=mantel_rank_dot(m,ws->rprep,a) ; dot_b=mantel_rank_dot(m,ws->rprep,b) ;
+   denom=mantel_rank_weights(m,cmp,neural_ss,a_ss,b_ss,&weight_a,&weight_b) ;
+   if( ra || rb ){
+     double den_a=(cmp==CMP_RHOA) ? denom : sqrt(neural_ss*a_ss) ;
+     double den_b=(cmp==CMP_RHOA) ? denom : sqrt(neural_ss*b_ss) ;
+     if( ra ) *ra=(den_a==0.0) ? 0.0f : (float)(dot_a/den_a) ;
+     if( rb ) *rb=(den_b==0.0) ? 0.0f : (float)(dot_b/den_b) ;
+   }
+   observed=dot_a*weight_a-dot_b*weight_b ;
+   ps.stat=(float)(observed/denom) ; ps.pval=-1.0f ; ps.nperm=np ;
+   if( pset==NULL ){ ps.zscr=MYatanh(ps.stat) ; return ps ; }
+   for( pk=0 ; pk<np ; pk++ ){
+     double numerator=observed ;
+     if( pk!=0 ){
+       const float *ap,*bp ;
+       if( mc!=NULL ){
+         ap=a+(size_t)pk*m ; bp=b+(size_t)pk*m ;
+       } else {
+         int *perm=pset->perm+(size_t)pk*n ;
+         mantel_relabel_triangle(n,perm,a,ws->sc1) ;
+         mantel_relabel_triangle(n,perm,b,ws->sc2) ;
+         ap=ws->sc1 ; bp=ws->sc2 ;
+       }
+       dot_a=mantel_rank_dot(m,ws->rprep,ap) ; dot_b=mantel_rank_dot(m,ws->rprep,bp) ;
+       numerator=dot_a*weight_a-dot_b*weight_b ;
+     }
+     if( fabs(numerator)>=fabs(observed) ) nge++ ;
+     if( permnull ) permnull[pk]=(float)(fabs(numerator)/denom) ;
+   }
+   ps.pval=(float)nge/(float)np ; ps.zscr=THD_p_to_z(ps.pval,ps.stat) ;
+   return ps ;
+}
+
 float THD_mantel_contrast_effect( THD_simmat *neural, THD_simmat *A,
                                   THD_simmat *B, int cmp, THD_rdm_ws *ws,
                                   float *rA_out, float *rB_out )
 {
    float ra,rb ; int m=ws->m ;
+   if( cmp==CMP_SPEARMAN || cmp==CMP_RHOA )
+     return mantel_rank_contrast(neural,A,B,cmp,NULL,NULL,0,0,ws,NULL,rA_out,rB_out).stat ;
    THD_simmat_to_tri(neural,ws->tri) ;
    THD_simmat_to_tri(A,ws->yperm) ;
    ra=THD_tri_corr(m,ws->tri,ws->yperm,cmp,ws->sc1,ws->sc2) ;
@@ -1707,6 +1828,8 @@ THD_permstat THD_mantel_contrast( THD_simmat *neural , THD_simmat *A ,
    float rA , rB , dobs ;
    int np = (pset != NULL) ? pset->nperm : 0 ;
 
+   if( cmp==CMP_SPEARMAN || cmp==CMP_RHOA )
+     return mantel_rank_contrast(neural,A,B,cmp,pset,NULL,0,0,ws,permnull,NULL,NULL) ;
    ps.stat = 0.0f ; ps.pval = -1.0f ; ps.zscr = 0.0f ; ps.nperm = np ;
 
    /* observed effect is computed independently of the chosen null generator */
@@ -1715,40 +1838,15 @@ THD_permstat THD_mantel_contrast( THD_simmat *neural , THD_simmat *A ,
 
    if( pset == NULL ){ ps.zscr = MYatanh(dobs) ; return ps ; }
 
-   if( cmp == CMP_SPEARMAN || cmp == CMP_RHOA ){
-     /* only the model sides are relabeled, so rank the neural triangle once */
-     float rv ;
-     memcpy( ws->rprep , ws->tri , sizeof(float)*m ) ;
-     rv = spearman_rank_prepare( m , ws->rprep ) ;
-
-     for( nge=0,pk=0 ; pk < np ; pk++ ){
-       int *perm = pset->perm + (size_t)pk*n ; float rap , rbp , dp ;
-       THD_simmat_to_tri_perm( A , perm , ws->yperm ) ;
-       THD_simmat_to_tri_perm( B , perm , ws->yfit  ) ;
-       if( cmp == CMP_RHOA ){
-         (void)spearman_rank_prepare(m,ws->yperm) ;
-         (void)spearman_rank_prepare(m,ws->yfit) ;
-         rap=mantel_prepared_rhoa(m,ws->yperm,ws->rprep) ;
-         rbp=mantel_prepared_rhoa(m,ws->yfit ,ws->rprep) ;
-       } else {
-         rap = (rv > 0.0f) ? spearman_rank_corr( m , ws->yperm , rv , ws->rprep ) : 0.0f ;
-         rbp = (rv > 0.0f) ? spearman_rank_corr( m , ws->yfit  , rv , ws->rprep ) : 0.0f ;
-       }
-       dp = (pk==0) ? dobs : rap-rbp ; /* 2026.12.8: exact identity. */
-       if( fabsf(dp) >= fabsf(dobs) ) nge++ ;
-       if( permnull != NULL ) permnull[pk] = fabsf(dp) ;
-     }
-   } else {
-     for( nge=0,pk=0 ; pk < np ; pk++ ){
-       int *perm = pset->perm + (size_t)pk*n ; float rap , rbp , dp ;
-       THD_simmat_to_tri_perm( A , perm , ws->yperm ) ;
-       rap = THD_tri_corr( m , ws->tri , ws->yperm , cmp , ws->sc1 , ws->sc2 ) ;
-       THD_simmat_to_tri_perm( B , perm , ws->yfit ) ;
-       rbp = THD_tri_corr( m , ws->tri , ws->yfit , cmp , ws->sc1 , ws->sc2 ) ;
-       dp = (pk==0) ? dobs : rap-rbp ; /* 2026.12.8: exact identity. */
-       if( fabsf(dp) >= fabsf(dobs) ) nge++ ;
-       if( permnull != NULL ) permnull[pk] = fabsf(dp) ;
-     }
+   for( nge=0,pk=0 ; pk < np ; pk++ ){
+     int *perm = pset->perm + (size_t)pk*n ; float rap , rbp , dp ;
+     THD_simmat_to_tri_perm( A , perm , ws->yperm ) ;
+     rap = THD_tri_corr( m , ws->tri , ws->yperm , cmp , ws->sc1 , ws->sc2 ) ;
+     THD_simmat_to_tri_perm( B , perm , ws->yfit ) ;
+     rbp = THD_tri_corr( m , ws->tri , ws->yfit , cmp , ws->sc1 , ws->sc2 ) ;
+     dp = (pk==0) ? dobs : rap-rbp ; /* 2026.12.8: exact identity. */
+     if( fabsf(dp) >= fabsf(dobs) ) nge++ ;
+     if( permnull != NULL ) permnull[pk] = fabsf(dp) ;
    }
 
    ps.pval = (float)nge / (float)np ;
@@ -1761,7 +1859,7 @@ THD_permstat THD_mantel_contrast_cached( THD_simmat *neural,
                                          THD_mantel_cache *mc, int ia, int ib,
                                          THD_rdm_ws *ws, float *permnull )
 {
-   THD_permstat ps ; int m,pk,nge ; float rA,rB,dobs,nss ;
+   THD_permstat ps ; int pk,nge ; float rA,rB,dobs ;
 
    if( mc == NULL || neural == NULL || A == NULL || B == NULL || ws == NULL ){
      ps.stat=0.0f ; ps.pval=-1.0f ; ps.zscr=0.0f ; ps.nperm=0 ; return ps ;
@@ -1770,19 +1868,17 @@ THD_permstat THD_mantel_contrast_cached( THD_simmat *neural,
        neural->n != mc->n || A->n != mc->n || B->n != mc->n || ws->m < mc->m )
      return THD_mantel_contrast(neural,A,B,mc->cmp,mc->pset,ws,permnull) ;
 
-   m=mc->m ; ps.stat=0.0f ; ps.pval=-1.0f ; ps.zscr=0.0f ; ps.nperm=mc->nperm ;
+   if( mc->cmp==CMP_SPEARMAN || mc->cmp==CMP_RHOA )
+     return mantel_rank_contrast(neural,A,B,mc->cmp,mc->pset,mc,ia,ib,ws,permnull,NULL,NULL) ;
+
+   ps.stat=0.0f ; ps.pval=-1.0f ; ps.zscr=0.0f ; ps.nperm=mc->nperm ;
    dobs=THD_mantel_contrast_effect(neural,A,B,mc->cmp,ws,&rA,&rB) ;
    ps.stat=dobs ;
 
-   nss=0.0f ;
-   if( mc->cmp!=CMP_PEARSON ){
-     memcpy(ws->rprep,ws->tri,sizeof(float)*m) ;
-     nss=spearman_rank_prepare(m,ws->rprep) ;
-   }
    for( nge=0,pk=0 ; pk < mc->nperm ; pk++ ){
      size_t aix=(size_t)ia*mc->nperm+pk , bix=(size_t)ib*mc->nperm+pk ;
-     float rap=mantel_cached_corr(mc,aix,ws,nss) ;
-     float rbp=mantel_cached_corr(mc,bix,ws,nss) ;
+     float rap=mantel_cached_corr(mc,aix,ws,0.0f) ;
+     float rbp=mantel_cached_corr(mc,bix,ws,0.0f) ;
      float dp=rap-rbp ;
      if( pk==0 ) dp=dobs ;  /* exact identity, as in the uncached path */
      if( fabsf(dp) >= fabsf(dobs) ) nge++ ;

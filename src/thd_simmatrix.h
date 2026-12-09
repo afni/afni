@@ -376,7 +376,9 @@ extern THD_permstat THD_mantel_corr_cached( THD_simmat *neural,
                                             THD_rdm_ws *ws, float *permnull ) ;
 
 /*! Observed paired Mantel contrast effect, independent of any null generator.
-    Returns r_A-r_B and optionally stores the two component correlations. */
+    Returns r_A-r_B and optionally stores the two component correlations.
+    2026.12.09: Spearman and rho-a subtract rank products at a common scale
+    before rounding. Subtracting the returned float components can differ. */
 extern float THD_mantel_contrast_effect( THD_simmat *neural, THD_simmat *A,
                                          THD_simmat *B, int cmp, THD_rdm_ws *ws,
                                          float *rA, float *rB ) ;

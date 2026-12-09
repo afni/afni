@@ -87,6 +87,79 @@ def check_mantel_counts(work, check):
                               count=int(expected), actual=values.tolist())
 
 
+def check_rank_contrast_counts(work, check):
+    """2026.12.09: Replay the audit's 24 rank triangles through both Mantel paths."""
+    work.mkdir(exist_ok=True)
+    tri = np.triu_indices(6, 1)
+    perm = np.array(list(permutations(range(6))))
+    perm_pairs = (perm[:, tri[0]], perm[:, tri[1]])
+    group = np.arange(6) // 3
+    a = np.equal.outer(group, group)
+    other_group = [0, 1, 1, 0, 0, 1]
+    b = np.equal.outer(other_group, other_group)
+    # A third model has three tie groups of five. Its Spearman rank norm
+    # is 10/9 of A's, so even the unequal-denominator oracle uses integers.
+    c = np.eye(6)
+    c[tri] = c[tri[::-1]] = np.arange(15) % 3
+    def doubled_ranks(model):
+        values = model[tri]
+        ranks = (values[:, None] > values).sum(axis=1) - (values[:, None] < values).sum(axis=1)
+        mat = np.zeros((6, 6), dtype=int)
+        mat[tri] = mat[tri[::-1]] = ranks
+        return mat
+
+    ar, br, cr = map(doubled_ranks, (a, b, c))
+    assert 100 * (ar[tri] @ ar[tri]) == 81 * (cr[tri] @ cr[tri])
+    audit_counts = [592, 80, 208, 112, 656, 272, 288, 576, 576, 304, 80, 624,
+                   560, 608, 512, 128, 368, 672, 720, 144, 272, 448, 448, 688]
+    triangles = np.random.default_rng(547).normal(size=(24, 15)).astype(np.float32)
+    for idx, values in enumerate(triangles):
+        ranks = values.argsort().argsort() - 7
+        # 2026.12.09: Realize the audited order as six zero-mean series with
+        # a positive definite correlation matrix. Ranking removes the scale.
+        corr = np.eye(6)
+        corr[tri] = corr[tri[::-1]] = ranks / 64.
+        L = np.linalg.cholesky(corr)
+        series = np.column_stack((L, -L)).astype(np.float32)
+        assert np.array_equal(np.corrcoef(series)[tri].argsort(), values.argsort())
+        folder = work / str(idx)
+        args = audit_isrsa_fixture(folder, series)
+        for label, matrix in zip('abc', (a, b, c)):
+            write_model(folder / (label + '.1D'), matrix)
+            args += ['-model_mat', label, label + '.1D']
+        args += ['-model_contrast', 'a-b', '-model_contrast', 'a-c',
+                 '-contrast_hypothesis', 'alignment', '-nperm', 720]
+        for metric in ('spearman', 'rhoa'):
+            args[args.index('-metric') + 1] = metric
+            unequal = 10*ar - 9*cr if metric == 'spearman' else ar - cr
+            expected = {}
+            for label, weights, second in [('a-b', ar - br, br), ('a-c', unequal, cr)]:
+                numer = np.abs(weights[perm_pairs] @ ranks)
+                count = np.count_nonzero(numer >= numer[0])
+                # 2026.12.09: Check the signed output separately from ordering.
+                # Model ranks are doubled. Untied rank variance for 15 dyads is 280.
+                if metric == 'spearman':
+                    effect = ranks @ (ar[tri] / np.linalg.norm(ar[tri]) -
+                                      second[tri] / np.linalg.norm(second[tri])) / np.linalg.norm(ranks)
+                else:
+                    effect = ranks @ (ar[tri] - second[tri]) / (2 * 280)
+                expected[label] = (count, effect)
+            assert expected['a-b'][0] == audit_counts[idx]
+            for domain, spatial in [('atlas', []), ('cache', ['-searchlight', 'SPHERE(2.01)'])]:
+                prefix = metric + '_' + domain
+                log = run_3drsa(args + spatial + ['-prefix', prefix], str(folder))
+                assert ('cached 3 fixed model' in log) == (domain == 'cache')
+                table = read_rsa_table(folder / (prefix + '.rsa.1D'))
+                for label, (count, effect) in expected.items():
+                    got = np.array([table[label + '_p'], table[label + '_pfwe']])
+                    diff = table[label + '_diff']
+                    check(f'rank_contrast_{idx}_{prefix}_{label}',
+                          len(diff) == (2 if domain == 'cache' else 1) and
+                          np.allclose(diff, effect, atol=6e-7, rtol=0) and
+                          np.allclose(got, count / 720, atol=5e-7, rtol=0),
+                          count=int(count), actual=got.tolist(), effect=effect, diff=diff.tolist())
+
+
 def check_commonality_projection(work, check):
     """2026.12.09: Compare full and leave-one-model-out R² to independent least squares."""
     rng = np.random.default_rng(97103)
@@ -364,6 +437,7 @@ def main(work):
         'constant series')
 
     check_mantel_counts(work, check)
+    check_rank_contrast_counts(work / 'rank_contrasts', check)
     check_commonality_projection(work / 'commonality_projection', check)
 
     (work / 'results.json').write_text(json.dumps(results, indent=2) + '\n')
