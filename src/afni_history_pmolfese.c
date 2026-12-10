@@ -55,6 +55,14 @@
 
 afni_history_struct pmolfese_history[] = {
 
+{ 10, DEC , 2026 , PJM , "3dNIFTItoAFNI" , SUPER , TYPE_NEW_PROG,
+   "Convert floating-point NIfTI to HEAD/BRIK while preserving NaNs.",
+   "Read scalar 3D or 4D float32/float64 .nii and .nii.gz images.\n"
+   "Apply NIfTI scaling once and write float32 bricks so programs such as\n"
+   "3dInSync can distinguish missing samples from genuine zeros.\n"
+   "Use AFNI_FLOATSCAN=NO when reading the resulting HEAD/BRIK."
+} ,
+
 /* PR #1067 */
 { 9, DEC , 2026 , PJM , "3dRSA" , MAJOR , TYPE_BUG_FIX,
    "Fix numerical instability, tied contrasts and permutation inference.",

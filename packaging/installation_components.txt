@@ -68,6 +68,7 @@ track_tools, suma
 3dAFNIto3D, corebinaries
 3dAFNItoANALYZE, corebinaries
 3dAFNItoNIFTI, corebinaries
+3dNIFTItoAFNI, corebinaries
 3dAFNItoNIML, corebinaries
 3dAFNItoRaw, corebinaries
 3dANALYZEtoAFNI, corebinaries
