@@ -18,8 +18,7 @@ components across people. Averaging group maps instead changes the estimand.
 INSYNC_missing_between summarizes the rectangular cross-group pair set for
 -between_groups, without altering the existing components or inference.
 Bootstrap indices refer to original subjects: dyadic self-pairs are omitted.
-Legacy LOO resampling excludes a slot. The missing-policy kernel excludes
-all copies of the held original subject; tests cover duplicate indices.
+LOO bootstrap draws resample observed subject scores with their references fixed.
 Reference: Chen et al. (2016), NeuroImage, doi:10.1016/j.neuroimage.2016.05.023;
 Nastase et al. (2019), SCAN, doi:10.1093/scan/nsz037.
 */
@@ -39,36 +38,32 @@ static int insync_float_cmp( const void *aa, const void *bb )
    return (a>b) - (a<b) ;
 }
 
-typedef struct { float value ; int index ; } insync_rank_pair ;
+typedef struct { double value ; int index ; } insync_rank_pair ;
 
 /* Order value/index pairs by value; equal values receive average ranks later. */
 static int insync_rank_cmp( const void *aa, const void *bb )
 {
-   float a=((const insync_rank_pair *)aa)->value ;
-   float b=((const insync_rank_pair *)bb)->value ;
+   double a=((const insync_rank_pair *)aa)->value ;
+   double b=((const insync_rank_pair *)bb)->value ;
    return (a>b)-(a<b) ;
 }
 
-/* -correlation spearman: write one-based average ranks; return nonzero on
-   allocation or nonfinite input failure. */
-static int insync_rank_avg( int n, const float *x, float *rank )
+/* [2026.12.10] Rank float input or a double LOO reference without rounding away distinct
+   means. The caller provides n sorting entries and n output ranks. */
+static void insync_rank(int n,const float *x,const double *ref,float *rank,
+                        insync_rank_pair *order)
 {
-   insync_rank_pair *pair ; int ii,jj ;
-   if( n<1 || x==NULL || rank==NULL ) return 1 ;
-   pair=(insync_rank_pair *)malloc(sizeof(*pair)*(size_t)n) ;
-   if( pair==NULL ) return 1 ;
-   for( ii=0 ; ii<n ; ii++ ){
-     if( !isfinite(x[ii]) ){ free(pair) ; return 1 ; }
-     pair[ii].value=x[ii] ; pair[ii].index=ii ;
+   int i,j,k;
+   for(i=0;i<n;i++){
+      double value=ref?ref[i]:x[i];
+      if(!isfinite(value)){ for(j=0;j<n;j++) rank[j]=NAN; return; }
+      order[i]=(insync_rank_pair){value,i};
    }
-   qsort(pair,(size_t)n,sizeof(*pair),insync_rank_cmp) ;
-   for( ii=0 ; ii<n ; ii=jj ){
-     float rr ;
-     for( jj=ii+1 ; jj<n && pair[jj].value==pair[ii].value ; jj++ ) ;
-     rr=0.5f*((float)(ii+1)+(float)jj) ;
-     for( ; ii<jj ; ii++ ) rank[pair[ii].index]=rr ;
+   qsort(order,n,sizeof(*order),insync_rank_cmp);
+   for(i=0;i<n;i=j){
+      for(j=i+1;j<n && order[j].value==order[i].value;j++);
+      for(k=i;k<j;k++) rank[order[k].index]=.5f*((float)(i+1)+(float)j);
    }
-   free(pair) ; return 0 ;
 }
 
 /*! LOO needs one subject-to-reference correlation rather than a full
@@ -109,25 +104,26 @@ double INSYNC_window_weight(int taper,int offset,int length)
    and defines a different estimator. Two-pass weighted Pearson centers
    with sum(w*x)/sum(w), then uses
    sum(w*dx*dy)/sqrt(sum(w*dx^2)*sum(w*dy^2)). Zero weights have no
-   influence. NULL preserves the historical unweighted arithmetic exactly. */
-static float insync_weighted_pearson(int n,const float *x,const float *y,const double *weight)
+   influence. [2026.12.10] A double reference replaces y for LOO. */
+static float insync_weighted_pearson(int n,const float *x,const float *y,const double *ref,const double *weight)
 {
    int i,positive=0; double total=0,mx=0,my=0,xx=0,yy=0,xy=0,x0=0,y0=0;
-   if(!weight) return insync_pearson(n,x,y);
+   if(!weight && !ref) return insync_pearson(n,x,y);
    for(i=0;i<n;i++){
-      double w=weight[i];
+      double w=weight?weight[i]:1.0, value=ref?ref[i]:y[i];
       if(!isfinite(w) || w<0) return NAN;
       if(w==0) continue;
-      if(!isfinite(x[i]) || !isfinite(y[i])) return NAN;
-      /* Subtract an anchor first so constant series stay exactly constant. */
-      if(!positive){ x0=x[i]; y0=y[i]; }
-      positive++; total+=w; mx+=w*(x[i]-x0); my+=w*(y[i]-y0);
+      if(!isfinite(x[i]) || !isfinite(value)) return NAN;
+      /* [2026.12.10] Subtract an anchor first so constant series stay exactly constant. */
+      if(!positive){ x0=x[i]; y0=value; }
+      positive++; total+=w; mx+=w*(x[i]-x0); my+=w*(value-y0);
    }
-   if(positive<3 || total<=0) return NAN;
+   if(positive<(weight?3:2) || total<=0) return NAN;
    mx/=total; my/=total;
-   for(i=0;i<n;i++) if(weight[i]>0){
-      double dx=(x[i]-x0)-mx,dy=(y[i]-y0)-my;
-      xx+=weight[i]*dx*dx; yy+=weight[i]*dy*dy; xy+=weight[i]*dx*dy;
+   for(i=0;i<n;i++) if(!weight || weight[i]>0){
+      double w=weight?weight[i]:1.0, value=ref?ref[i]:y[i];
+      double dx=(x[i]-x0)-mx,dy=(value-y0)-my;
+      xx+=w*dx*dx; yy+=w*dy*dy; xy+=w*dx*dy;
    }
    if(xx<=0 || yy<=0) return NAN;
    return (float)fmax(-1.0,fmin(1.0,xy/sqrt(xx*yy)));
@@ -135,14 +131,27 @@ static float insync_weighted_pearson(int n,const float *x,const float *y,const d
 
 /* Select Pearson or average-rank Spearman for one subject/reference pair;
    rank buffers have n entries. */
-static float insync_corr( int n, const float *x, const float *y, int metric,
+static float insync_corr( int n, const float *x, const double *ref, int metric,
                           float *rank1, float *rank2 )
 {
-   if( metric==INSYNC_CORR_PEARSON ) return insync_pearson(n,x,y) ;
-   if( metric!=INSYNC_CORR_SPEARMAN || rank1==NULL || rank2==NULL )
-     return NAN ;
-   if( insync_rank_avg(n,x,rank1) || insync_rank_avg(n,y,rank2) ) return NAN ;
-   return insync_pearson(n,rank1,rank2) ;
+   insync_rank_pair *order;
+   if(metric==INSYNC_CORR_PEARSON) return insync_weighted_pearson(n,x,NULL,ref,NULL);
+   if(metric!=INSYNC_CORR_SPEARMAN || !rank1 || !rank2) return NAN;
+   if((size_t)n>SIZE_MAX/sizeof(*order)) return NAN;
+   order=malloc((size_t)n*sizeof(*order));
+   if(!order) return NAN;
+   insync_rank(n,x,NULL,rank1,order);
+   insync_rank(n,NULL,ref,rank2,order);
+   free(order);
+   return insync_pearson(n,rank1,rank2);
+}
+
+/* [2026.12.10] Clip finite r continuously at both limits before the Fisher transform.
+   Undefined correlations remain undefined until the output validity gate. */
+double INSYNC_fisher_z(float r)
+{
+   if(!isfinite(r)) return NAN;
+   return atanh(fmax(-0.999999,fmin(0.999999,(double)r)));
 }
 
 /* -summary/-block_summary: summarize finite correlations, report their
@@ -165,11 +174,7 @@ float INSYNC_summary( int n, const float *value, int summary,
 
    if( summary==INSYNC_SUMMARY_FISHER_MEAN ){
      double sum=0.0 ;
-     for( ii=0 ; ii<nv ; ii++ ){
-       double r=scratch[ii] ;
-       if( r>=1.0 ) r=0.999999 ; else if( r<=-1.0 ) r=-0.999999 ;
-       sum += atanh(r) ;
-     }
+     for( ii=0 ; ii<nv ; ii++ ) sum+=INSYNC_fisher_z(scratch[ii]);
      return (float)tanh(sum/(double)nv) ;
    }
    return NAN ;
@@ -211,11 +216,12 @@ float INSYNC_pairwise_indexed( int nsub, const float *corr,
    return INSYNC_summary(nn,scratch,summary,scratch,nvalid) ;
 }
 
+/* [2026.12.10] Keep group and indexed LOO references in double precision through centering and ranking. */
 /* Pearson wrapper for -isc_method loo; see the metric-selecting routine for
    workspace and missingness rules. */
 float INSYNC_loo_group( int nsub, int ntime, const float *data,
                         const int *group, int target, int summary,
-                        float *ref, float *values, int *nvalid )
+                        double *ref, float *values, int *nvalid )
 {
    return INSYNC_loo_group_metric(nsub,ntime,data,group,target,summary,
                                   INSYNC_CORR_PEARSON,ref,values,NULL,NULL,
@@ -227,7 +233,7 @@ float INSYNC_loo_group( int nsub, int ntime, const float *data,
    contributor invalidates that reference TR; this is not pairwise deletion. */
 float INSYNC_loo_group_metric( int nsub, int ntime, const float *data,
                                const int *group, int target, int summary,
-                               int metric, float *ref, float *values,
+                               int metric, double *ref, float *values,
                                float *rank1, float *rank2, int *nvalid )
 {
    int ii,jj,tt,nmember=0,nv=0 ;
@@ -245,7 +251,7 @@ float INSYNC_loo_group_metric( int nsub, int ntime, const float *data,
          if( !isfinite(x) ){ good=0 ; break ; }
          sum+=x ;
        }
-       ref[tt] = good ? (float)(sum/(double)(nmember-1)) : NAN ;
+       ref[tt] = good ? sum/(double)(nmember-1) : NAN ;
      }
      values[nv++]=insync_corr(ntime,data+(size_t)ii*ntime,ref,metric,
                               rank1,rank2) ;
@@ -257,20 +263,19 @@ float INSYNC_loo_group_metric( int nsub, int ntime, const float *data,
    retain their multiplicity. */
 float INSYNC_loo_indexed( int nsub, int ntime, const float *data,
                           int nmember, const int *member, int summary,
-                          float *ref, float *values, int *nvalid )
+                          double *ref, float *values, int *nvalid )
 {
    return INSYNC_loo_indexed_metric(nsub,ntime,data,nmember,member,summary,
                                     INSYNC_CORR_PEARSON,ref,values,NULL,NULL,
                                     nvalid) ;
 }
 
-/* -nboot with LOO: rebuild references from sampled slots. Exclude the held-
-   out slot only; another copy of the same original subject can contribute.
-   Return the finite-value summary. */
-float INSYNC_loo_indexed_metric( int nsub, int ntime, const float *data,
+/* [2026.12.10] Summarize indexed subjects and optionally save each unsorted score by
+   original subject ID before the summary reuses values as sorting scratch. */
+float INSYNC_loo_indexed_scores( int nsub, int ntime, const float *data,
                                  int nmember, const int *member, int summary,
-                                 int metric, float *ref, float *values,
-                                 float *rank1, float *rank2, int *nvalid )
+                                 int metric, double *ref, float *values,
+                                 float *rank1, float *rank2, int *nvalid, float *scores )
 {
    int ii,jj,tt,nv=0 ;
    if( nvalid!=NULL ) *nvalid=0 ;
@@ -288,12 +293,32 @@ float INSYNC_loo_indexed_metric( int nsub, int ntime, const float *data,
          if( !isfinite(x) ){ good=0 ; break ; }
          sum+=x ;
        }
-       ref[tt]=good ? (float)(sum/(double)(nmember-1)) : NAN ;
+       ref[tt]=good ? sum/(double)(nmember-1) : NAN ;
      }
      values[nv++]=insync_corr(ntime,data+(size_t)si*ntime,ref,metric,
                               rank1,rank2) ;
    }
+   if( scores ) for( ii=0 ; ii<nmember ; ii++ ) scores[member[ii]]=values[ii] ;
    return INSYNC_summary(nv,values,summary,values,nvalid) ;
+}
+
+float INSYNC_loo_indexed_metric( int nsub, int ntime, const float *data,
+                                 int nmember, const int *member, int summary,
+                                 int metric, double *ref, float *values,
+                                 float *rank1, float *rank2, int *nvalid )
+{
+   return INSYNC_loo_indexed_scores(nsub,ntime,data,nmember,member,summary,metric,
+                                    ref,values,rank1,rank2,nvalid,NULL) ;
+}
+
+/* [2026.12.10] Resample fixed observed LOO scores by original ID. Repetitions, including
+   a draw of just one identity, are valid observations of the score summary. */
+float INSYNC_loo_score_summary(int n,const float *scores,const int *sample,
+                               int summary,float *scratch)
+{
+   int i;
+   for(i=0;i<n;i++) scratch[i]=scores[sample[i]];
+   return INSYNC_summary(n,scratch,summary,scratch,NULL);
 }
 
 /* -nboot: sort x in place and linearly interpolate the requested empirical
@@ -310,12 +335,13 @@ float INSYNC_percentile( float *x, int n, float probability )
    return (float)((1.0-frac)*(double)x[lo]+frac*(double)x[hi]) ;
 }
 
+/* [2026.12.10] Reuse a double LOO reference and rank workspace across selection evaluations. */
 /* Reusable selection workspace. Unlike the legacy similarity helper, constant
    series produce invalid correlations here, never artificial zero edges. */
 struct INSYNC_kernel {
    int nsub, capacity, weighted;
-   double *timeweight;
-   float *matrix, *ranked, *ref, *rankref, *values, *scratch, *loo;
+   double *timeweight,*ref;
+   float *matrix, *ranked, *rankref, *values, *scratch, *loo;
    insync_rank_pair *order;
 };
 
@@ -325,12 +351,12 @@ INSYNC_kernel *INSYNC_kernel_new(int nsub,int capacity)
 {
    INSYNC_kernel *w;
    size_t ns=(size_t)nsub,nt=(size_t)capacity;
-   if(nsub<3 || capacity<3 || ns>SIZE_MAX/ns/sizeof(float) || ns>SIZE_MAX/nt/sizeof(float)) return NULL;
+   if(nsub<3 || capacity<3 || nt>SIZE_MAX/sizeof(insync_rank_pair) || ns>SIZE_MAX/ns/sizeof(float) || ns>SIZE_MAX/nt/sizeof(float)) return NULL;
    w=calloc(1,sizeof(*w)); if(!w) return NULL;
    w->nsub=nsub; w->capacity=capacity;
    w->timeweight=calloc(nt,sizeof(double));
    w->matrix=malloc(ns*ns*sizeof(float)); w->ranked=malloc(ns*nt*sizeof(float));
-   w->ref=malloc(nt*sizeof(float)); w->rankref=malloc(nt*sizeof(float));
+   w->ref=malloc(nt*sizeof(*w->ref)); w->rankref=malloc(nt*sizeof(float));
    w->loo=malloc(ns*sizeof(float)); w->values=malloc(ns*sizeof(float)); w->scratch=malloc(ns*ns*sizeof(float));
    w->order=malloc(nt*sizeof(*w->order));
    if(!w->timeweight || !w->matrix || !w->ranked || !w->ref || !w->rankref || !w->values || !w->scratch || !w->order || !w->loo){ INSYNC_kernel_free(w); return NULL; }
@@ -354,22 +380,6 @@ void INSYNC_kernel_set_weight(INSYNC_kernel *w,int index,double weight)
    if(w && index>=0 && index<w->capacity){ w->weighted=1; w->timeweight[index]=weight; }
 }
 
-/* Allocation-free Spearman ranking in private worker scratch; one nonfinite
-   value invalidates the entire ranked row. */
-static void insync_kernel_rank(INSYNC_kernel *w,int n,const float *x,float *out)
-{
-   int i,j,k;
-   for(i=0;i<n;i++){
-      if(!isfinite(x[i])){ for(j=0;j<n;j++) out[j]=NAN; return; }
-      w->order[i]=(insync_rank_pair){x[i],i};
-   }
-   qsort(w->order,n,sizeof(*w->order),insync_rank_cmp);
-   for(i=0;i<n;i=j){
-      for(j=i+1;j<n && w->order[j].value==w->order[i].value;j++);
-      for(k=i;k<j;k++) out[w->order[k].index]=.5f*((float)(i+1)+(float)j);
-   }
-}
-
 /* Packed input is subject-major, with exactly nt retained samples per row.
    Matrix remains available until the next evaluation for pair-map export.
    Complete is a pair-graph flag, independent of the descriptive group count. */
@@ -383,11 +393,11 @@ void INSYNC_kernel_eval(INSYNC_kernel *w,int nt,const float *data,int metric,
    for(i=0;i<ns;i++) for(j=0;j<ns;j++) w->matrix[(size_t)i*ns+j]=NAN;
    if(nt<3 || nt>w->capacity) return;
    if(metric==INSYNC_CORR_SPEARMAN){
-      for(i=0;i<ns;i++) insync_kernel_rank(w,nt,data+(size_t)i*nt,w->ranked+(size_t)i*nt);
+      for(i=0;i<ns;i++) insync_rank(nt,data+(size_t)i*nt,NULL,w->ranked+(size_t)i*nt,w->order);
       features=w->ranked;
    }
    for(i=0;i<ns;i++) for(j=i;j<ns;j++)
-      w->matrix[(size_t)i*ns+j]=w->matrix[(size_t)j*ns+i]=insync_weighted_pearson(nt,features+(size_t)i*nt,features+(size_t)j*nt,w->weighted?w->timeweight:NULL);
+      w->matrix[(size_t)i*ns+j]=w->matrix[(size_t)j*ns+i]=insync_weighted_pearson(nt,features+(size_t)i*nt,features+(size_t)j*nt,NULL,w->weighted?w->timeweight:NULL);
    for(g=0;g<ngroup;g++){
       int nm=gcount[g],good=1;
       for(i=0;i<nm;i++) for(j=i+1;j<nm;j++)
@@ -401,12 +411,12 @@ void INSYNC_kernel_eval(INSYNC_kernel *w,int nt,const float *data,int metric,
             for(t=0;t<nt;t++){
                double sum=0;
                for(j=0;j<nm;j++) if(j!=i) sum+=data[(size_t)gmember[g][j]*nt+t];
-               w->ref[t]=(float)(sum/(nm-1));
+               w->ref[t]=sum/(nm-1);
             }
             if(metric==INSYNC_CORR_SPEARMAN){
-               insync_kernel_rank(w,nt,w->ref,w->rankref);
+               insync_rank(nt,NULL,w->ref,w->rankref,w->order);
                w->values[i]=insync_pearson(nt,w->ranked+(size_t)subject*nt,w->rankref);
-            } else w->values[i]=insync_weighted_pearson(nt,data+(size_t)subject*nt,w->ref,w->weighted?w->timeweight:NULL);
+            } else w->values[i]=insync_weighted_pearson(nt,data+(size_t)subject*nt,NULL,w->ref,w->weighted?w->timeweight:NULL);
             w->loo[subject]=w->values[i];
          }
          stat[g]=INSYNC_summary(nm,w->values,summary,w->scratch,nvalid+g);
@@ -439,11 +449,11 @@ void INSYNC_kernel_aggregate(INSYNC_kernel *w,int nblock,const float *blocks,
    if(method==INSYNC_METHOD_PAIRWISE){
       for(i=0;i<ns;i++) for(j=i+1;j<ns;j++){
          for(n=0,b=0;b<nblock;b++) if(keep[b]) w->rankref[n++]=blocks[(size_t)b*stride+(size_t)i*ns+j];
-         w->matrix[(size_t)i*ns+j]=w->matrix[(size_t)j*ns+i]=n==1?w->rankref[0]:INSYNC_summary(n,w->rankref,block_summary,w->ref,NULL);
+         w->matrix[(size_t)i*ns+j]=w->matrix[(size_t)j*ns+i]=n==1?w->rankref[0]:INSYNC_summary(n,w->rankref,block_summary,w->rankref,NULL);
       }
    } else for(i=0;i<ns;i++){
       for(n=0,b=0;b<nblock;b++) if(keep[b]) w->rankref[n++]=blocks[(size_t)b*stride+i];
-      w->loo[i]=n==1?w->rankref[0]:INSYNC_summary(n,w->rankref,block_summary,w->ref,NULL);
+      w->loo[i]=n==1?w->rankref[0]:INSYNC_summary(n,w->rankref,block_summary,w->rankref,NULL);
    }
    for(g=0;g<ngroup;g++){
       if(method==INSYNC_METHOD_PAIRWISE){
@@ -459,27 +469,25 @@ void INSYNC_kernel_aggregate(INSYNC_kernel *w,int nblock,const float *blocks,
    }
 }
 
+/* [2026.12.10] Use the same Fisher clamp for exported pair maps and group summaries. */
 /* Export boundary: transform the final pair aggregate, never average z(group
    summaries) or hand 3dISC the mean of untransformed block/group maps. */
 void INSYNC_kernel_fisher_matrix(const INSYNC_kernel *w,float *z)
 {
    size_t i,n=(size_t)w->nsub*w->nsub;
-   for(i=0;i<n;i++){
-      float r=w->matrix[i];
-      if(!isfinite(r)) z[i]=NAN;
-      else { if(r>=1) r=.999999f; else if(r<=-1) r=-.999999f; z[i]=atanhf(r); }
-   }
+   for(i=0;i<n;i++) z[i]=(float)INSYNC_fisher_z(w->matrix[i]);
 }
 
 /* Added 2026-11-3 for E. Myers: provide a worker-private numerical path
    for pairwise missingness, with overlap-specific scratch and component
    results instead of one shared complete-case timeline for all subjects. */
+/* [2026.12.10] Retain double precision when averaging or ranking the available LOO contributors. */
 /* Missing-data workers keep packed overlap/rank scratch separate from outputs.
    Common-timeline kernels above use separate storage. This separation makes
    support-dependent ranking and centering explicit and prevents stale counts. */
 struct INSYNC_missing {
    int nsub, capacity, summary_weight, weighted;
-   double *timeweight,*packedweight;
+   double *timeweight,*packedweight,*ref;
    size_t ncomponent;
    float *x,*y,*rx,*ry,*scratch;
    int *piece,*subjects,*weight;
@@ -498,12 +506,13 @@ INSYNC_missing *INSYNC_missing_new(int nsub,int capacity)
    w->nsub=nsub; w->capacity=capacity; w->ncomponent=nc;
    w->timeweight=calloc(nt,sizeof(double)); w->packedweight=malloc(nt*sizeof(double));
    w->x=malloc(nt*sizeof(float)); w->y=malloc(nt*sizeof(float));
+   w->ref=malloc(nt*sizeof(*w->ref));
    w->rx=malloc(nt*sizeof(float)); w->ry=malloc(nt*sizeof(float));
    w->scratch=malloc((nc>nt?nc:nt)*sizeof(float));
    w->piece=malloc(nt*sizeof(int)); w->subjects=calloc(ns,sizeof(int));
    w->weight=malloc((nc>nt?nc:nt)*sizeof(int));
    w->order=malloc((nc>nt?nc:nt)*sizeof(*w->order)); w->component=calloc(nc,sizeof(*w->component));
-   if(!w->timeweight || !w->packedweight || !w->x || !w->y || !w->rx || !w->ry || !w->scratch || !w->piece ||
+   if(!w->timeweight || !w->packedweight || !w->x || !w->y || !w->ref || !w->rx || !w->ry || !w->scratch || !w->piece ||
       !w->subjects || !w->weight || !w->order || !w->component){ INSYNC_missing_free(w); return NULL; }
    return w;
 }
@@ -512,7 +521,7 @@ INSYNC_missing *INSYNC_missing_new(int nsub,int capacity)
 void INSYNC_missing_free(INSYNC_missing *w)
 {
    if(!w) return;
-   free(w->timeweight); free(w->packedweight); free(w->x); free(w->y); free(w->rx); free(w->ry); free(w->scratch);
+   free(w->timeweight); free(w->packedweight); free(w->x); free(w->y); free(w->ref); free(w->rx); free(w->ry); free(w->scratch);
    free(w->piece); free(w->subjects); free(w->weight); free(w->order); free(w->component); free(w);
 }
 
@@ -526,21 +535,6 @@ void INSYNC_missing_set_weight(INSYNC_missing *w,int index,double weight)
    if(w && index>=0 && index<w->capacity){ w->weighted=1; w->timeweight[index]=weight; }
 }
 
-/* Added 2026-11-3 for E. Myers: recompute Spearman ranks on each actual
-   overlap so missing samples outside a pair cannot affect its correlation. */
-/* Rank only the packed finite overlap; ranking each original series first
-   would change Spearman r whenever the two subjects have different masks. */
-static void insync_missing_rank(INSYNC_missing *w,int n,const float *x,float *rank)
-{
-   int i,j,k;
-   for(i=0;i<n;i++) w->order[i]=(insync_rank_pair){x[i],i};
-   qsort(w->order,n,sizeof(*w->order),insync_rank_cmp);
-   for(i=0;i<n;i=j){
-      for(j=i+1;j<n && w->order[j].value==w->order[i].value;j++);
-      for(k=i;k<j;k++) rank[w->order[k].index]=.5f*((float)(i+1)+(float)j);
-   }
-}
-
 /* Coverage weighting changes the estimand, not the effective degrees of freedom.
    Weights are positive integer UsedTR counts. The weighted median is the first
    value above half the total weight; exactly half averages adjacent values.
@@ -552,7 +546,7 @@ static float insync_missing_weighted(INSYNC_missing *w,int n,const float *v,
    for(i=0;i<n;i++) if(isfinite(v[i]) && weight[i]>0){
       w->order[k++]=(insync_rank_pair){v[i],weight[i]}; total+=weight[i];
       if(summary==INSYNC_SUMMARY_FISHER_MEAN)
-         sum+=weight[i]*atanh(fmax(-.999999,fmin(.999999,v[i])));
+         sum+=weight[i]*INSYNC_fisher_z(v[i]);
    }
    if(nvalid) *nvalid=k;
    if(!k) return NAN;
@@ -574,21 +568,24 @@ static float insync_missing_weighted(INSYNC_missing *w,int n,const float *v,
    BOTH signals on the SAME retained samples of each segment. Single-sample
    pieces contribute zeros; the final variance check rejects constant inputs.
    LOO uses the held-out/reference overlap, after valid-other averaging. */
-static float insync_missing_corr(INSYNC_missing *w,int n,int real,int nominal,const INSYNC_options *o)
+static float insync_missing_corr(INSYNC_missing *w,int n,int real,int nominal,const INSYNC_options *o,double *ref)
 {
    int i,j,k;
    if(real<o->min_valid || nominal<1 || (double)real/nominal<o->min_valid_frac) return NAN;
    if(o->segment_center) for(i=0;i<n;i=j){
       double mx=0,my=0;
-      for(j=i;j<n && w->piece[j]==w->piece[i];j++){ mx+=w->x[j]; my+=w->y[j]; }
+      for(j=i;j<n && w->piece[j]==w->piece[i];j++){ mx+=w->x[j]; my+=ref?ref[j]:w->y[j]; }
       mx/=j-i; my/=j-i;
-      for(k=i;k<j;k++){ w->x[k]-=(float)mx; w->y[k]-=(float)my; }
+      for(k=i;k<j;k++){
+         if(ref){ w->x[k]=(float)(w->x[k]-mx); ref[k]-=my; }
+         else { w->x[k]-=(float)mx; w->y[k]-=(float)my; }
+      }
    }
    if(o->corr_metric==INSYNC_CORR_SPEARMAN){
-      insync_missing_rank(w,n,w->x,w->rx); insync_missing_rank(w,n,w->y,w->ry);
+      insync_rank(n,w->x,NULL,w->rx,w->order); insync_rank(n,w->y,ref,w->ry,w->order);
       return insync_pearson(n,w->rx,w->ry);
    }
-   return insync_weighted_pearson(n,w->x,w->y,w->weighted?w->packedweight:NULL);
+   return insync_weighted_pearson(n,w->x,w->y,ref,w->weighted?w->packedweight:NULL);
 }
 
 /* Added 2026-11-3 for E. Myers: estimate each dyad using only samples
@@ -619,7 +616,7 @@ void INSYNC_missing_eval_observed(INSYNC_missing *w,int nt,const float *data,
          if(w->weighted) w->packedweight[n]=w->timeweight[t];
          n++;
       }
-      result.overlap=real; result.samples=n; result.r=insync_missing_corr(w,n,real,nominal,o);
+      result.overlap=real; result.samples=n; result.r=insync_missing_corr(w,n,real,nominal,o,NULL);
       if(isfinite(result.r)){ result.used=real; result.used_samples=n; result.eligible=result.blocks=1; }
       w->component[(size_t)i*ns+j]=w->component[(size_t)j*ns+i]=result;
    }
@@ -644,12 +641,12 @@ void INSYNC_missing_eval_observed(INSYNC_missing *w,int nt,const float *data,
          }
          if(distinct<o->loo_min_others) continue;
          real+=allreal;
-         w->x[n]=a; w->y[n]=(float)(sum/count); w->piece[n]=piece?piece[t]:0;
+         w->x[n]=a; w->ref[n]=sum/count; w->piece[n]=piece?piece[t]:0;
          if(w->weighted) w->packedweight[n]=w->timeweight[t];
          n++;
          if(!result->min_others || distinct<result->min_others) result->min_others=distinct;
       }
-      result->overlap=real; result->samples=n; result->r=insync_missing_corr(w,n,real,nominal,o);
+      result->overlap=real; result->samples=n; result->r=insync_missing_corr(w,n,real,nominal,o,w->ref);
       if(isfinite(result->r)){ result->used=real; result->used_samples=n; result->eligible=result->blocks=1; }
    }
 }

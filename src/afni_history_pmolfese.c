@@ -55,6 +55,25 @@
 
 afni_history_struct pmolfese_history[] = {
 
+{ 10, DEC , 2026 , PJM , "3dInSync" , MAJOR , TYPE_BUG_FIX,
+   "Fix leave-one-out bootstrap intervals and pair counts for flat series.",
+   "Resample observed subject scores for leave-one-out (LOO) intervals so\n"
+   "duplicate draws cannot put a subject in its own reference. Exclude\n"
+   "undefined correlations from pairwise ISC and its reported count. Write\n"
+   "a mask for each whole-input 3dISC fit requiring all modeled pairs.\n"
+   "Keep LOO references in double precision and clamp correlations to\n"
+   "+/-0.999999 before the Fisher transform. Clarify upper-tail Z thresholds,\n"
+   "float16 rank ties, edge normalization and NaN-preserving NIfTI input."
+} ,
+
+{ 10, DEC , 2026 , PJM , "3dNIFTItoAFNI" , SUPER , TYPE_NEW_PROG,
+   "Convert floating-point NIfTI to HEAD/BRIK while preserving NaNs.",
+   "Read scalar 3D or 4D float32/float64 .nii and .nii.gz images.\n"
+   "Apply NIfTI scaling once and write float32 bricks so programs such as\n"
+   "3dInSync can distinguish missing samples from genuine zeros.\n"
+   "Use AFNI_FLOATSCAN=NO when reading the resulting HEAD/BRIK."
+} ,
+
 /* PR #1067 */
 { 9, DEC , 2026 , PJM , "3dRSA" , MAJOR , TYPE_BUG_FIX,
    "Fix numerical instability, tied contrasts and permutation inference.",

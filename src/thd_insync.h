@@ -154,6 +154,9 @@ extern void INSYNC_options_default( INSYNC_options *opts ) ;
 extern int INSYNC_run( const INSYNC_options *opts, THD_datatable *tab,
                        int argc, char **argv ) ;
 
+/*! [2026.12.10] Fisher transform after clipping finite r to +/-0.999999. Nonfinite input returns NaN. */
+extern double INSYNC_fisher_z(float r);
+
 /*! Summarize finite values using INSYNC_SUMMARY_*.  scratch must hold n
     floats.  Returns NaN when no finite values are present. */
 extern float INSYNC_summary( int n, const float *value, int summary,
@@ -175,30 +178,40 @@ extern float INSYNC_pairwise_indexed( int nsub, const float *corr,
                                       int summary, float *scratch,
                                       int *nvalid ) ;
 
+/* [2026.12.10] LOO callers supply double workspace to preserve differences between reference samples. */
 /*! Leave-one-out ISC within one group.  Each subject is correlated with the
-    mean of the other subjects in that group.  ref must hold ntime floats and
+    mean of the other subjects in that group.  ref must hold ntime doubles and
     values must hold nsub floats. */
 extern float INSYNC_loo_group( int nsub, int ntime, const float *data,
                                const int *group, int target, int summary,
-                               float *ref, float *values, int *nvalid ) ;
+                               double *ref, float *values, int *nvalid ) ;
 
 /*! Leave-one-out ISC for an indexed set of subject slots.  Repeated indices
-    are retained as repeated bootstrap observations. */
+    are retained as repeated slots. Bootstrap inference uses fixed scores below. */
 extern float INSYNC_loo_indexed( int nsub, int ntime, const float *data,
                                  int nmember, const int *member, int summary,
-                                 float *ref, float *values, int *nvalid ) ;
+                                 double *ref, float *values, int *nvalid ) ;
 
 /*! Metric-selecting LOO variants. Spearman uses average ranks for ties before
     correlating each subject with its leave-one-out group reference. */
 extern float INSYNC_loo_group_metric( int nsub, int ntime, const float *data,
                                       const int *group, int target, int summary,
-                                      int metric, float *ref, float *values,
+                                      int metric, double *ref, float *values,
                                       float *rank1, float *rank2, int *nvalid ) ;
 extern float INSYNC_loo_indexed_metric( int nsub, int ntime, const float *data,
                                         int nmember, const int *member,
-                                        int summary, int metric, float *ref,
+                                        int summary, int metric, double *ref,
                                         float *values, float *rank1,
                                         float *rank2, int *nvalid ) ;
+
+/* [2026.12.10] As indexed_metric, also write each observed LOO r at scores[member[i]]
+   when scores is non-NULL (capacity nsub). */
+extern float INSYNC_loo_indexed_scores(int nsub,int ntime,const float *data,
+   int nmember,const int *member,int summary,int metric,double *ref,float *values,
+   float *rank1,float *rank2,int *nvalid,float *scores);
+/* [2026.12.10] Summarize bootstrap draws by indexing observed scores with sampled subject IDs. */
+extern float INSYNC_loo_score_summary(int n,const float *scores,const int *sample,
+                                      int summary,float *scratch);
 
 /* Selection kernel: one reusable workspace per worker, no evaluation-time
    allocations. Matrix entries and invalid group statistics are NaN; nvalid

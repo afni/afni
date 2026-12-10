@@ -72,7 +72,8 @@ def main():
                 for r in table(root/(p+'.temporal_draws.tsv')):shifts[int(r['Draw']),int(r['Run'])-1,int(r['Subject'][1:])-1]=int(r['Offset'])
             def summ(vals,weights):return f32(weighted(vals,weights,kind) if weight else summary([x for x in vals if math.isfinite(x)],kind)) if any(math.isfinite(x) for x in vals) else math.nan
             @lru_cache(None)
-            def estimate(sid,v,groups,shift=-1):
+            # [2026.12.10] Preserve observed LOO scores and coverage weights when a bootstrap draw repeats a subject.
+            def estimate(sid,v,groups,shift=-1,score_draw=None):
                 series={}; observed={}
                 for sub in set(itertools.chain.from_iterable(groups)):
                     values=[]
@@ -100,7 +101,7 @@ def main():
                                 else:
                                     others=[series[sub][t] for sub in members if sub!=a and math.isfinite(series[sub][t])]
                                     if not others:continue
-                                    y=f32(statistics.mean(others))
+                                    y=statistics.mean(others)
                                     genuine=observed[a][t] and all(observed[sub][t] for sub in members if sub!=a and math.isfinite(series[sub][t]))
                                 if math.isfinite(y):
                                     xs.append(x);ys.append(y);real+=genuine
@@ -118,7 +119,8 @@ def main():
                         keep=[bb[gi][ci] for bi,bb in enumerate(perblock) if math.isfinite(bb[gi][ci][0]) and (policy!='drop_common' or common[bi])]
                         if not keep or (policy=='require_all' and len(keep)!=len(perblock)):continue
                         r=keep[0][0] if len(keep)==1 else summ([r for r,n in keep],[n for r,n in keep])
-                        vals.append(r); weights.append(sum(n for r,n in keep))
+                        copies=score_draw.count(comps[ci][0]) if score_draw is not None else 1
+                        vals.extend([r]*copies); weights.extend([sum(n for r,n in keep)]*copies)
                     result.append(summ(vals,weights))
                 return tuple(result)
             families=[{}, {}, {}]
@@ -133,7 +135,10 @@ def main():
                             families[0][sid,f'C{c+1}_A-B',v]=null
                         if dd['bootstrap']:
                             for g in range(2):
-                                values=[estimate(sid,v,(tuple(s+6*c for s in draw[g*3:g*3+3]),))[0] for draw in dd['bootstrap'].values()]
+                                samples=[tuple(s+6*c for s in draw[g*3:g*3+3]) for draw in dd['bootstrap'].values()]
+                                observed=tuple(tuple(s+6*c for s in range(i*3,i*3+3)) for i in range(2))
+                                values=[estimate(sid,v,observed,score_draw=d)[g] if method=='loo'
+                                        else estimate(sid,v,(d,))[0] for d in samples]
                                 finite=sorted(x for x in values if math.isfinite(x)); stem=f'C{c+1}_{"AB"[g]}'
                                 close(out[sid,'BootN_'+stem][v],len(finite),'bootstrap N')
                                 valid=len(finite)==len(values) and len(finite)>=10
@@ -214,7 +219,8 @@ def main():
                     results=[]
                     for members in draws.values():
                         rs=[]
-                        series={sub:interpolate([source[c*6+sub][v][t] if masks[c*6+sub][t] else math.nan for t in range(48)],[0],args.interp) if args.interp else [source[c*6+sub][v][t] if masks[c*6+sub][t] else math.nan for t in range(48)] for sub in set(members)}
+                        # [2026.12.10] Rebuild each reference from the other subjects with available samples at that time.
+                        series={sub:interpolate([source[c*6+sub][v][t] if masks[c*6+sub][t] else math.nan for t in range(48)],[0],args.interp) if args.interp else [source[c*6+sub][v][t] if masks[c*6+sub][t] else math.nan for t in range(48)] for sub in range(6)}
                         comp=itertools.combinations(members,2) if method=='pairwise' else [(a,None) for a in members]
                         for a,b in comp:
                             if a==b:continue
@@ -225,10 +231,10 @@ def main():
                                     if not math.isfinite(series[b][t]):continue
                                     y=series[b][t]; genuine=masks[c*6+a][t] and masks[c*6+b][t]
                                 else:
-                                    others=[series[s][t] for s in members if s!=a and math.isfinite(series[s][t])]
+                                    others=[series[s][t] for s in range(6) if s!=a and math.isfinite(series[s][t])]
                                     if not others:continue
-                                    y=f32(statistics.mean(others))
-                                genuine=masks[c*6+a][t] and all(masks[c*6+s][t] for s in members if s!=a and math.isfinite(series[s][t])) if b is None else genuine
+                                    y=statistics.mean(others)
+                                genuine=masks[c*6+a][t] and all(masks[c*6+s][t] for s in range(6) if s!=a and math.isfinite(series[s][t])) if b is None else genuine
                                 xs.append(series[a][t]);ys.append(y);real+=genuine
                             r=f32(pearson(xs,ys,'pearson')) if real>=3 else math.nan
                             if math.isfinite(r):rs.append(r)

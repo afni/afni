@@ -12,7 +12,9 @@ int main(void)
    float x[5]={-2,-1,0,1,2} ;
    float y[5]={-4,-2,0,2,4} ;
    float z[5]={-2,0,-1,2,1} ;
-   float data[15],corr[9],scratch[8],ref[5],values[3] ;
+   /* [2026.12.10] Exercise the LOO estimator with double-precision reference workspace. */
+   double ref[5];
+   float data[15],corr[9],scratch[8],values[3] ;
    float rank1[5],rank2[5] ;
    float simple[2]={0.0f,0.5f},stat,expect ;
    int group[3]={0,0,0},sample[3]={0,0,2},nv=0,ii ;
