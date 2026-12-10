@@ -11,9 +11,11 @@ set progname = asymm_report
 #     + [DRG] adding in right_list, left_list options
 # set version = "1.00"; set rev_dat   = "Jul 30, 2026"
 #     + [DRG] check for no labels and checks for zero values
- set version = "1.01"; set rev_dat   = "Aug 11, 2026"
+# set version = "1.01"; set rev_dat   = "Aug 11, 2026"
 #     + [DRG] allow for more decimal places for small volumes and areas
 #     as in the case with marmosets
+ set version = "1.02"; set rev_dat   = "Dec 09, 2026"
+#     + [DRG] whereami_afni instead of whereami troubles
 
 # start with cerebellum regions from HCA_lr_v0.9.nii.gz
 
@@ -336,12 +338,12 @@ foreach roi (`count -digits 2 1 $#right_range`)
    if($use_left_labels == "1") then
       set resultline = $lefti
       set roilab = \
-      `whereami -DAFNI_ATLAS_NAME_TYPE=name \
+      `whereami_afni -DAFNI_ATLAS_NAME_TYPE=name \
       -dset $inset -index_to_label $lefti |sed 's/Left_//'` 
    else
       set resultline = $righti
       set roilab = \
-      `whereami -DAFNI_ATLAS_NAME_TYPE=name \
+      `whereami_afni -DAFNI_ATLAS_NAME_TYPE=name \
       -dset $inset -index_to_label $righti |sed 's/Right_//'`    
    endif 
    set resultline = "$resultline $roilab"
