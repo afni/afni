@@ -12,8 +12,8 @@ import pytest
 AFFINE = np.array([[-2, 0, 0, 12], [0, -3, 0, -6], [0, 0, 4, 8], [0, 0, 0, 1]])
 
 
-def run(directory, *args, success=True):
-    env = dict(os.environ, AFNI_FLOATSCAN="NO", AFNI_COMPRESSOR="NONE",
+def run(directory, *args, success=True, floatscan="NO"):
+    env = dict(os.environ, AFNI_FLOATSCAN=floatscan, AFNI_COMPRESSOR="NONE",
                AFNI_DECONFLICT="NO", OMP_NUM_THREADS="1")
     proc = subprocess.run(args, cwd=directory, env=env, capture_output=True, text=True)
     assert (proc.returncode == 0) == success, (args, proc.stderr)
@@ -114,15 +114,31 @@ def test_short_read(tmp_path):
     assert not list(tmp_path.glob("out*"))
 
 
-def test_slope_only_and_overwrite(tmp_path):
+@pytest.mark.parametrize("floatscan", ["NO", "YES"])
+def test_slope_only_and_overwrite(tmp_path, floatscan):
     raw = np.array([np.nan, 0, 2, -3, np.inf, -np.inf, 6, 7], np.float32)
     raw = raw.reshape(2, 2, 2)
     write_nifti(tmp_path / "input.nii", raw, -2)
     args = ("3dNIFTItoAFNI", "-prefix", "out", "input.nii")
-    run(tmp_path, *args)
+    # Read the output with NiBabel to isolate the converter from AFNI's BRIK reader.
+    run(tmp_path, *args, floatscan=floatscan)
     assert "already exists" in run(tmp_path, *args, success=False)
     actual = nib.load(tmp_path / "out+orig.HEAD").get_fdata()
     np.testing.assert_equal(actual[..., 0], -2 * raw)
+
+
+@pytest.mark.parametrize("floatscan", ["NO", "YES"])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_zero_nan(tmp_path, floatscan, dtype):
+    """Replace only input NaNs, using physical zero even with a nonzero intercept."""
+    raw = np.array([np.nan, 0, 2, -3, np.inf, -np.inf, 6, np.nan], dtype=dtype)
+    raw = raw.reshape(2, 2, 1, 2)
+    write_nifti(tmp_path / "input.nii.gz", raw, slope=-2, intercept=4)
+    run(tmp_path, "3dNIFTItoAFNI", "-prefix", "out", "-zero_nan", "input.nii.gz",
+        floatscan=floatscan)
+    actual = nib.load(tmp_path / "out+orig.HEAD").get_fdata()
+    expected = np.where(np.isnan(raw), 0, -2 * raw + 4)
+    np.testing.assert_equal(actual, expected)
 
 
 @pytest.mark.parametrize("dtype,value,error", [
