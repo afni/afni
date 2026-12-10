@@ -39,6 +39,7 @@ explicitly. Preserve common-mode baselines when adding missing-data modes.
 #include "thd_phasefft.h"
 #include "thd_permute.h"
 #include "thd_simmatrix.h"
+#include "thd_niftiwrite.h"
 
 #include <float.h>
 #include <limits.h>
@@ -149,12 +150,11 @@ static void insync_safe_token( char *dst, size_t ndst, const char *src )
    dst[jj]='\0' ;
 }
 
-/*! Convert a correlation to Fisher z after clipping exact endpoint values. */
+/*! [2026.12.10] Store an undefined Fisher value as a zero placeholder at the export boundary. */
 static float insync_fisher_z( float rr )
 {
    if( !isfinite(rr) ) return 0.0f ;
-   if( rr>=1.0f ) rr=0.999999f ; else if( rr<=-1.0f ) rr=-0.999999f ;
-   return atanhf(rr) ;
+   return (float)INSYNC_fisher_z(rr) ;
 }
 
 /*! Write the 3dISC-compatible pair-table header, including user covariates. */
@@ -569,6 +569,31 @@ static void insync_fill_one( THD_3dim_dataset *ds, int dd, INSYNC_src *s,
    }
 }
 
+/* [2026.12.10] An undefined subject correlation invalidates just its row and column. */
+static void insync_flat_row(THD_simmat *sm,int i)
+{
+   int j;
+   for(j=0;j<sm->n;j++)
+      sm->mat[(size_t)i*sm->n+j]=sm->mat[(size_t)j*sm->n+i]=NAN;
+}
+
+/* [2026.12.10] Use the shared metric and tie handling for finite, varying series. ISC
+   omits flat rows; the shared similarity matrix uses zero for those pairs.
+   Exact equality also works for very small but genuinely varying signals. */
+static int insync_pair_matrix(THD_simmat *sm,int nt,float *data,int metric,
+                              float *rank1,float *rank2)
+{
+   int i,t;
+   if(THD_simmat_fill_from_features(sm,nt,data,metric,rank1,rank2)) return 1;
+   for(i=0;i<sm->n;i++){
+      const float *row=data+(size_t)i*nt;
+      for(t=1;t<nt && row[t]==row[0];t++);
+      if(t==nt) insync_flat_row(sm,i);
+   }
+   return 0;
+}
+
+/* [2026.12.10] ROI estimates omit flat pairs and keep LOO references in double precision. */
 /*! Average input data within each selected atlas parcel and write descriptive
     group ISC summaries plus, when requested, subject correlation matrices.
     Censoring, missing-data policy, correlation metric, and mask intersection
@@ -587,7 +612,8 @@ static void insync_write_roi_outputs(
    FILE *sfp,*mfp=NULL ; char sname[THD_MAX_NAME] ;
    int nvox,ndset=nsub*ncond,rr,cc,ss,tt,gg,aa,bb,vv,nwritten=0 ;
    size_t nedge=(size_t)nsub*(nsub-1)/2,nscratch=(nedge>(size_t)nsub)?nedge:(size_t)nsub ;
-   float *data,*ref,*values,*scratch,*rank1=NULL,*rank2=NULL ;
+   double *ref ;
+   float *data,*values,*scratch,*rank1=NULL,*rank2=NULL ;
    byte *goodtime=(missing_policy==INSYNC_MISSING_COMMON)?(byte *)malloc((size_t)ntime):NULL ;
 
    aset=THD_open_dataset((char *)atlas_name) ; CHECK_OPEN_ERROR(aset,atlas_name) ;
@@ -619,7 +645,7 @@ static void insync_write_roi_outputs(
      fprintf(mfp,"Condition ROI ROI_Label Subj1 Subj2 Group1 Group2 Correlation\n") ;
 
    data=(float *)malloc(sizeof(float)*(size_t)ndset*ntime) ;
-   ref=(float *)malloc(sizeof(float)*(size_t)ntime) ;
+   ref=malloc(sizeof(double)*(size_t)ntime) ;
    values=(float *)malloc(sizeof(float)*(size_t)nsub) ;
    scratch=(float *)malloc(sizeof(float)*nscratch) ;
    if( corr_metric==SIM_SPEARMAN ){
@@ -686,7 +712,7 @@ static void insync_write_roi_outputs(
      for( cc=0 ; cc<ncond ; cc++ ){
        float *block=data+(size_t)cc*nsub*nt ; int pair_ok=0 ;
        if( nt>=3 )
-         pair_ok=!THD_simmat_fill_from_features(sm,nt,block,corr_metric,rank1,rank2) ;
+         pair_ok=!insync_pair_matrix(sm,nt,block,corr_metric,rank1,rank2) ;
        for( gg=0 ; gg<ngroup ; gg++ ){
          float stat=NAN ; int nv=0 ;
          if( nt>=3 && method==INSYNC_METHOD_PAIRWISE && pair_ok )
@@ -811,10 +837,11 @@ static void insync_finish_bisided( PERM_result *pr, byte *valid,
 }
 
 /*----------------------------------------------------------------------------
-  Edge (cofluctuation) ISC.  Each subject's atlas-ROI series are z-scored
-  (sample SD, T-1) so the mean of the edge series z_i(t)*z_j(t) is exactly the
-  Pearson r of the pair.  The ordinary ISC estimators are then applied to the
-  edge series, to their root-sum-of-squares amplitude, and to the frames in
+  Edge (cofluctuation) ISC. [2026.12.10]  Each subject's atlas-ROI series are z-scored
+  with the sample SD over T retained time points. For two nonconstant ROIs,
+  the edge series z_i(t)*z_j(t) has mean r * (T-1)/T, where r is their
+  within-subject Pearson correlation. The ordinary ISC estimators are applied
+  to the edge series, to their root-sum-of-squares amplitude, and to the frames in
   which that amplitude is highest.
 ------------------------------------------------------------------------------*/
 
@@ -829,10 +856,12 @@ static int insync_vt_compare( const void *a, const void *b )
    return (x->t>y->t)-(x->t<y->t) ;
 }
 
+/* [2026.12.10] Keep the edge worker's LOO reference in double precision through correlation. */
 /*! Per-worker scratch for the group ISC estimators. */
 typedef struct {
    THD_simmat *sm ;
-   float *scratch,*ref,*values,*rank1,*rank2 ;
+   double *ref ;
+   float *scratch,*values,*rank1,*rank2 ;
 } INSYNC_ws ;
 
 /* Allocate private edge-analysis numerical buffers sized for subjects and
@@ -843,7 +872,7 @@ static int insync_ws_init( INSYNC_ws *w, int nsub, int nt, int spearman )
    memset(w,0,sizeof(*w)) ;
    w->sm=THD_simmat_new(nsub) ;
    w->scratch=(float *)malloc(sizeof(float)*nscratch) ;
-   w->ref=(float *)malloc(sizeof(float)*(size_t)nt) ;
+   w->ref=malloc(sizeof(double)*(size_t)nt) ;
    w->values=(float *)malloc(sizeof(float)*(size_t)nsub) ;
    if( spearman ){
      w->rank1=(float *)malloc(sizeof(float)*(size_t)nt) ;
@@ -872,7 +901,7 @@ static void insync_block_stats( float *block, int nsub, int nt, int corr_metric,
    for( gg=0 ; gg<ngroup ; gg++ ){ stat[gg]=NAN ; nv[gg]=0 ; }
    if( nt<3 ) return ;
    if( method==INSYNC_METHOD_PAIRWISE ){
-     if( THD_simmat_fill_from_features(w->sm,nt,block,corr_metric,w->rank1,w->rank2) ) return ;
+     if( insync_pair_matrix(w->sm,nt,block,corr_metric,w->rank1,w->rank2) ) return ;
      for( gg=0 ; gg<ngroup ; gg++ )
        stat[gg]=INSYNC_pairwise_indexed(nsub,w->sm->mat,gcount[gg],gmember[gg],
                                         summary,w->scratch,&nv[gg]) ;
@@ -1065,8 +1094,8 @@ static void insync_write_edge_outputs(
    }
    nt=ngood ; free(goodtime) ;
 
-   /* z-score with the sample SD, so mean(z_i z_j) is Pearson r.  A constant
-      series becomes all zero and gives a zero edge, never a NaN. */
+   /* [2026.12.10] With sample SD, the edge products for two nonconstant series sum to
+      (nt-1)*r over the retained frames. A constant series gives a zero edge. */
 #ifdef USE_OMP
 #pragma omp parallel for schedule(static)
 #endif
@@ -1727,6 +1756,46 @@ static int insync_selection_same_path(const char *a,const char *b)
       }
    }
    return !strcmp(resolved[0],resolved[1]);
+}
+
+/* [2026.12.10] Each ordered condition pairing has a separate 3dISC design and mask. */
+static void insync_pair_mask_name(char *name,size_t size,const char *prefix,
+                                  int ncond,char **labels,int c,int d)
+{
+   int len;
+   if(ncond==1) len=snprintf(name,size,"%s.3dISC.mask.nii.gz",prefix);
+   else {
+      char a[64],b[64];
+      insync_safe_token(a,sizeof(a),labels[c]);
+      insync_safe_token(b,sizeof(b),labels[d]);
+      len=snprintf(name,size,"%s.%s__%s.3dISC.mask.nii.gz",prefix,a,b);
+   }
+   if(len<0 || (size_t)len>=size) ERROR_exit("3dInSync: pair mask path too long");
+}
+
+/* [2026.12.10] Paint model support onto the output grid, including compact and ROI modes.
+   Input validity has one byte per work unit and is borrowed from the caller. */
+static void insync_write_pair_mask(char *name,THD_3dim_dataset *reference,
+                                   const byte *valid,const int *vmap,int nvox)
+{
+   int v;
+   byte *grid=calloc((size_t)nvox,sizeof(*grid));
+   THD_3dim_dataset *out=EDIT_empty_copy(reference);
+   niftiwr_opts_t options={0,name};
+   if(!grid || !out) ERROR_exit("3dInSync: cannot allocate pair mask");
+   for(v=0;v<nvox;v++){
+      int unit=vmap?vmap[v]:v;
+      if(unit>=0) grid[v]=valid[unit];
+   }
+   EDIT_dset_items(out,ADN_prefix,name,ADN_nvals,1,ADN_ntt,0,ADN_brick_fac,NULL,
+                   ADN_datum_all,MRI_byte,ADN_none);
+   EDIT_substitute_brick(out,0,MRI_byte,grid);
+   EDIT_BRICK_LABEL(out,0,"ModelValid"); EDIT_BRICK_TO_NOSTAT(out,0);
+   tross_Copy_History(reference,out);
+   THD_set_dataset_attributes(out);
+   if(THD_write_nifti(out,options) || !THD_is_file(name))
+      ERROR_exit("3dInSync: cannot write model mask %s",name);
+   DSET_delete(out);
 }
 
 /* -save_missing must not alias another planned product, even when AFNI
@@ -2409,6 +2478,7 @@ static int insync_run_selections(const INSYNC_options *o,THD_datatable *tab,int 
         .gmember=gmember,.clabel=clabel,.glabel=glabel,.rois=rois};
      inference=INSYNC_infer_plan(o,s,&grid);
    }
+   /* [2026.12.10] Budget double LOO references and ranking workspace for each selection worker. */
    /* Include one full input while loading and one full-grid result while
       writing. Unlike per-window driver calls, input storage is shared. */
    estimate=(double)ns*nwork*(nt*(o->use_half?2.:4.)+(o->use_half?8.:0.))
@@ -2416,7 +2486,7 @@ static int insync_run_selections(const INSYNC_options *o,THD_datatable *tab,int 
             +(double)nout*nmap*4+(double)nvox*8
             +2.*(double)ns*nt+(double)ncond*nt*16
             +((o->verb || o->missing_name)?(double)nwork*sizeof(int):0.)
-            +(double)nthread*(8.*nsub*nt+8.*nsub*nsub+40.*nt+20.*ngroup+8.*nsub)
+            +(double)nthread*(8.*nsub*nt+8.*nsub*nsub+52.*nt+20.*ngroup+8.*nsub)
             +(has_aggregates?((double)nthread*maxblocks*(component_stride*sizeof(float)+1.)+12.*nmap*ncond*(maxblocks+1)):0.)
             +(double)s->nsegment*sizeof(INSYNC_segment)+(double)s->nsource*sizeof(INSYNC_source)
             +(double)nwork*(sizeof(int *)+sizeof(int))
@@ -2438,14 +2508,14 @@ static int insync_run_selections(const INSYNC_options *o,THD_datatable *tab,int 
    if(o->diagnostic_draws) estimate+=4.*o->diagnostic_draws*(nsub+s->nrun)+16.*nsub;
    if(pairwise){
       double nc=(double)nsub*(nsub+1);
-      estimate+=nthread*(80.*nt+nc*(sizeof(INSYNC_component)*(1.+(has_aggregates?maxblocks:0)+(o->counts_name?ncond:0))+16.)+4.*ncond*nsub);
+      estimate+=nthread*(96.*nt+nc*(sizeof(INSYNC_component)*(1.+(has_aggregates?maxblocks:0)+(o->counts_name?ncond:0))+24.)+4.*ncond*nsub);
    }
    if(model){
       double pairs=(double)nsub*(nsub-1)/2;
       double paircost=4.*(nvox+(o->roi_only?nroi:0))*(pairs+1.+3.*maxblocks)
-         +nthread*(16.*nsub*nt+32.*nsub*nsub+56.*nt+maxblocks*(4.*pairs+12.));
+         +nthread*(16.*nsub*nt+32.*nsub*nsub+68.*nt+maxblocks*(4.*pairs+12.));
       if(o->missing_policy==INSYNC_MISSING_INTERP) paircost+=2.*nsub*nt+8.*nsub+4.*(nvox+(o->roi_only?nroi:0))*(2.*pairs+2.*nsub);
-      if(pairwise) paircost+=264.*nsub*nsub+4.*(nvox+(o->roi_only?nroi:0))*(2.*pairs+2.*nsub)+sizeof(INSYNC_component)*maxblocks*nsub*(nsub+1.);
+      if(pairwise) paircost+=32.*nt+8.*(2.*nsub*(2.*nsub+1)+nsub*(nsub+1.))+264.*nsub*nsub+4.*(nvox+(o->roi_only?nroi:0))*(2.*pairs+2.*nsub)+sizeof(INSYNC_component)*maxblocks*nsub*(nsub+1.);
       estimate+=paircost;
       if(!o->quiet) INFO_message("3dInSync: model export memory %.0f bytes; one selection/condition-pair job resident",paircost);
    }
@@ -3025,6 +3095,8 @@ int INSYNC_run( const INSYNC_options *opts, THD_datatable *tab,
    float *temporal_qval=NULL ;
    float *condition_qval=NULL ;
    float *pairval=NULL ;
+   /* [2026.12.10] Track complete pair-map support separately for each ordered condition pair. */
+   byte *pair_valid=NULL ;   /* [ordered condition pair][work unit] */
    size_t npairmap=0 ;
 
    /* Shared loop indices, progress state, and diagnostic counters. */
@@ -3190,6 +3262,21 @@ int INSYNC_run( const INSYNC_options *opts, THD_datatable *tab,
      if( contrast_c0<0 || contrast_c1<0 || contrast_c0==contrast_c1 )
        ERROR_exit(PROGRAM_NAME ": condition contrast '%s' vs '%s' does not name two table levels",
                   contrast_name0,contrast_name1) ;
+   }
+   /* [2026.12.10] Check each planned model-mask path before writing any pair maps. */
+   if(pair_prefix) for(cc=0;cc<ncond;cc++) for(jj=0;jj<ncond;jj++){
+     char name[THD_MAX_NAME];
+     insync_pair_mask_name(name,sizeof(name),pair_prefix,ncond,clabel,cc,jj);
+     if(!THD_ok_overwrite() && THD_is_file(name))
+       ERROR_exit("3dInSync: model mask already exists: %s",name);
+     if(insync_selection_same_path(name,prefix) ||
+        (opts->missing_name && insync_selection_same_path(name,opts->missing_name)) ||
+        (matrix_name && insync_selection_same_path(name,matrix_name)) ||
+        (maskname && insync_selection_same_path(name,maskname)) ||
+        (atlas_name && insync_selection_same_path(name,atlas_name)))
+       ERROR_exit("3dInSync: model mask path collision: %s",name);
+     for(ii=0;ii<tab->nrow;ii++) if(insync_selection_same_path(name,tab->fname[ii]))
+       ERROR_exit("3dInSync: model mask would overwrite input: %s",name);
    }
    /* Text outputs are not protected by DSET_write(), so fail early under
       AFNI's normal no-overwrite policy before doing expensive computation. */
@@ -3493,6 +3580,7 @@ int INSYNC_run( const INSYNC_options *opts, THD_datatable *tab,
      THD_memory_plan me ;
      double warn ;
 
+     /* [2026.12.10] Include pair-mask storage, double LOO references, and bootstrap scores in the estimate. */
      /* Refuse an unsafe allocation plan before loading the large subject
         datasets.  Per-worker scratch is multiplied by the OpenMP thread cap. */
      memset(&me,0,sizeof(me)) ;
@@ -3509,7 +3597,7 @@ int INSYNC_run( const INSYNC_options *opts, THD_datatable *tab,
      if( vmap!=NULL ) me.geometry+=(double)nvox*sizeof(int)+(widx?(double)nwork*sizeof(int):0.0) ;
      if( atlas_name!=NULL ){
        me.geometry+=(double)nvox*FS ;
-       me.shared+=FS*((double)ndset*ntime+nsub*nsub+2.0*nsub+3.0*ntime) ;
+       me.shared+=FS*((double)ndset*ntime+nsub*nsub+2.0*nsub+4.0*ntime) ;
      }
      me.shared+=(double)ndset*ntime_input; /* source-local exclusion reasons */
      if(opts->verb || opts->missing_name) me.shared+=(double)ndset*sizeof(int);
@@ -3519,9 +3607,12 @@ int INSYNC_run( const INSYNC_options *opts, THD_datatable *tab,
      if( pset!=NULL && tail==INSYNC_TAIL_BI )
        me.shared+=FS*pset->nperm ;
      me.output=((double)nout+(double)npairmap)*((double)nwork+(vmap!=NULL?(double)nvox:0.0))*FS ;
+     if(pair_prefix) me.output+=(double)ncond*ncond*nwork+nvox;
      me.per_thread=FS*((double)ndset*ntime+2.0*nsub*nsub+
-                       2.0*nsub*ntime+2.0*nsub+2.0*ntime+
+                       2.0*nsub*ntime+2.0*nsub+3.0*ntime+
                        (double)nedge*ntime) ;
+     if( corr_metric==SIM_SPEARMAN && method==INSYNC_METHOD_LOO ) me.per_thread+=16.*ntime ;
+     if( nboot && method==INSYNC_METHOD_LOO ) me.per_thread+=FS*nsub ;
      if( pset ) me.per_thread+=FS*(2.0+(tail==INSYNC_TAIL_BI))*pset->nperm ;
      if( cset ) me.per_thread+=FS*((double)neffect*cset->nperm+cset->nperm) ;
      if( tset || phset ) me.per_thread+=FS*((double)ngroup*nnull+nnull+
@@ -3710,7 +3801,8 @@ int INSYNC_run( const INSYNC_options *opts, THD_datatable *tab,
      if( npairmap>(size_t)INT_MAX ) ERROR_exit(PROGRAM_NAME ": too many pair-map bricks") ;
      if( npairmap>0 && (size_t)nwork>((size_t)-1)/npairmap ) ERROR_exit(PROGRAM_NAME ": pair-map array is too large") ;
      total=npairmap*(size_t)nwork ; pairval=(float *)calloc(total,sizeof(float)) ;
-     if( pairval==NULL ) ERROR_exit(PROGRAM_NAME ": cannot allocate %lu pair-map values",(unsigned long)total) ;
+     pair_valid=calloc((size_t)ncond*ncond*nwork,sizeof(*pair_valid));
+     if( pairval==NULL || pair_valid==NULL ) ERROR_exit(PROGRAM_NAME ": cannot allocate %lu pair-map values",(unsigned long)total) ;
    }
    insync_progress_init(&progress,progress_mode,quiet,use_store?nwork:nmask,"inference","voxels") ;
 
@@ -3727,7 +3819,7 @@ int INSYNC_run( const INSYNC_options *opts, THD_datatable *tab,
      size_t nscratch=(nedge>(size_t)nsub)?nedge:(size_t)nsub ;
      float *data=(float *)malloc(sizeof(float)*(size_t)ndset*ntime) ;
      float *scratch=(float *)malloc(sizeof(float)*nscratch) ;
-     float *ref=(float *)malloc(sizeof(float)*(size_t)ntime) ;
+     double *ref=malloc(sizeof(double)*(size_t)ntime) ;
      float *values=(float *)malloc(sizeof(float)*(size_t)nsub) ;
      float *rank1=(corr_metric==SIM_SPEARMAN)?(float *)malloc(sizeof(float)*(size_t)ntime):NULL ;
      float *rank2=(corr_metric==SIM_SPEARMAN)?(float *)malloc(sizeof(float)*(size_t)ntime):NULL ;
@@ -3735,6 +3827,9 @@ int INSYNC_run( const INSYNC_options *opts, THD_datatable *tab,
      int *sel0=(int *)malloc(sizeof(int)*(size_t)nsub) ;
      int *sel1=(int *)malloc(sizeof(int)*(size_t)nsub) ;
      byte *goodtime=(missing_policy==INSYNC_MISSING_COMMON)?(byte *)malloc((size_t)ntime):NULL ;
+     /* [2026.12.10] Cache observed LOO scores per worker so duplicate draws reuse the original reference. */
+     int score_boot=(nboot>0 && method==INSYNC_METHOD_LOO) ;
+     float *scores=score_boot ? malloc(sizeof(float)*(size_t)nsub) : NULL ;
      float *bootdraw=(nboot>0)?(float *)malloc(sizeof(float)*(size_t)nboot):NULL ;
      float *permnull=(pset!=NULL)?(float *)malloc(sizeof(float)*(size_t)pset->nperm):NULL ;
      float *my_max=(pset!=NULL)?(float *)malloc(sizeof(float)*(size_t)pset->nperm):NULL ;
@@ -3759,7 +3854,7 @@ int INSYNC_run( const INSYNC_options *opts, THD_datatable *tab,
      THD_simmat *pairsm=(pairval!=NULL)?THD_simmat_new(ndset):NULL ;
 
      if( data==NULL || scratch==NULL || ref==NULL || values==NULL || sample==NULL ||
-         sel0==NULL || sel1==NULL || sm==NULL || (nboot>0 && bootdraw==NULL) ||
+         (score_boot && !scores) || sel0==NULL || sel1==NULL || sm==NULL || (nboot>0 && bootdraw==NULL) ||
          (corr_metric==SIM_SPEARMAN && (rank1==NULL || rank2==NULL)) ||
          (missing_policy==INSYNC_MISSING_COMMON && goodtime==NULL) ||
          (pset!=NULL && (permnull==NULL || my_max==NULL ||
@@ -3832,16 +3927,27 @@ int INSYNC_run( const INSYNC_options *opts, THD_datatable *tab,
          continue ;
        }
 
-       if( pairval!=NULL && !THD_simmat_fill_from_features(pairsm,nt,data,corr_metric,rank1,rank2) ){
+       if( pairval!=NULL && !insync_pair_matrix(pairsm,nt,data,corr_metric,rank1,rank2) ){
          int aa ;
          int bb ;
-         int pair=0 ;
-         for( aa=0 ; aa<nsub ; aa++ ) for( bb=aa+1 ; bb<nsub ; bb++,pair++ )
-           for( ci=0 ; ci<ncond ; ci++ ) for( cc=0 ; cc<ncond ; cc++ ){
-             size_t pm=((size_t)ci*ncond+cc)*nedge+pair ;
-             float rr=pairsm->mat[((size_t)ci*nsub+aa)*ndset+(size_t)cc*nsub+bb] ;
-             pairval[pm*(size_t)nwork+vv]=insync_fisher_z(rr) ;
+         for( ci=0 ; ci<ncond ; ci++ ) for( cc=0 ; cc<ncond ; cc++ ){
+           size_t model=(size_t)ci*ncond+cc;
+           size_t pm=model*nedge;
+           int valid=1;
+           /* [2026.12.10] A is always the first member of an ordered dyad (A < B).
+              The last row in ci and first row in cc are never modeled. */
+           for(aa=0;aa<nsub-1 && valid;aa++){
+             size_t left=(size_t)ci*nsub+aa, right=(size_t)cc*nsub+aa+1;
+             valid=isfinite(pairsm->mat[left*ndset+left]) &&
+                   isfinite(pairsm->mat[right*ndset+right]);
            }
+           if(!valid) continue; /* leave every model input zero outside support */
+           pair_valid[model*nwork+vv]=1;
+           for(aa=0;aa<nsub;aa++) for(bb=aa+1;bb<nsub;bb++,pm++){
+             float rr=pairsm->mat[((size_t)ci*nsub+aa)*ndset+(size_t)cc*nsub+bb];
+             pairval[pm*nwork+vv]=insync_fisher_z(rr);
+           }
+         }
        }
 
        for( ci=0 ; ci<ncond ; ci++ ){
@@ -3849,15 +3955,15 @@ int INSYNC_run( const INSYNC_options *opts, THD_datatable *tab,
          float gstat[2]={NAN,NAN} ;
          int pair_ok=1 ;
          if( (method==INSYNC_METHOD_PAIRWISE || pairval!=NULL) &&
-             THD_simmat_fill_from_features(sm,nt,cblock,corr_metric,rank1,rank2) ) pair_ok=0 ;
+             insync_pair_matrix(sm,nt,cblock,corr_metric,rank1,rank2) ) pair_ok=0 ;
          for( gg=0 ; gg<ngroup ; gg++ ){
            float stat ;
            int nv=0 ;
            int bs=2*(ci*ngroup+gg) ;
            if( method==INSYNC_METHOD_PAIRWISE && pair_ok ) stat=INSYNC_pairwise_indexed(nsub,sm->mat,gcount[gg],gmember[gg],summary,scratch,&nv) ;
            else if( method==INSYNC_METHOD_PAIRWISE ) stat=NAN ;
-           else stat=INSYNC_loo_indexed_metric(nsub,nt,cblock,gcount[gg],gmember[gg],
-                     summary,corr_metric,ref,values,rank1,rank2,&nv) ;
+           else stat=INSYNC_loo_indexed_scores(nsub,nt,cblock,gcount[gg],gmember[gg],
+                     summary,corr_metric,ref,values,rank1,rank2,&nv,scores) ;
            if( isfinite(stat) ) outval[bs][vv]=stat ; else invalid_total++ ;
            outval[bs+1][vv]=(float)nv ; if( tresult!=NULL ) tnull[(size_t)gg*nnull]=stat ;
            if( gg<2 ) gstat[gg]=stat ;
@@ -3879,14 +3985,17 @@ int INSYNC_run( const INSYNC_options *opts, THD_datatable *tab,
              /* Pairwise bootstrap samples may repeat subjects.  Count unique
                 identities and never create a subject's self-edge. */
              for( aa=0 ; aa<nm ; aa++ ) sample[aa]=ix[gmember[gg][aa]] ;
-             for( aa=0 ; aa<nm ; aa++ ){
-               for( bb2=0 ; bb2<aa ; bb2++ ) if( sample[bb2]==sample[aa] ) break ;
-               if( bb2==aa ) nu++ ;
+             /* [2026.12.10] Repeated subject IDs reuse their observed LOO scores across bootstrap draws. */
+             if( score_boot ){
+               st=INSYNC_loo_score_summary(nm,scores,sample,summary,scratch) ;
+             } else {
+               for( aa=0 ; aa<nm ; aa++ ){
+                 for( bb2=0 ; bb2<aa ; bb2++ ) if( sample[bb2]==sample[aa] ) break ;
+                 if( bb2==aa ) nu++ ;
+               }
+               if( nu<2 ) continue ;
+               st=INSYNC_pairwise_indexed(nsub,sm->mat,nm,sample,summary,scratch,NULL) ;
              }
-             if( nu<2 ) continue ;
-             if( method==INSYNC_METHOD_PAIRWISE ) st=INSYNC_pairwise_indexed(nsub,sm->mat,nm,sample,summary,scratch,NULL) ;
-             else st=INSYNC_loo_indexed_metric(nsub,nt,cblock,nm,sample,summary,
-                      corr_metric,ref,values,rank1,rank2,NULL) ;
              if( isfinite(st) ) bootdraw[ndraw++]=st ;
            }
            if( ndraw>=10 ){
@@ -3913,8 +4022,12 @@ int INSYNC_run( const INSYNC_options *opts, THD_datatable *tab,
                } else insync_shift_draw(nsub,nt,cblock,off,surrogate) ;
              } else {
                if( insync_phase_draw(phset,ss,phspec,phwork,surrogate) ){ prep_good=0 ; break ; }
-               if( method==INSYNC_METHOD_PAIRWISE && THD_simmat_fill_from_features(nullsm,nt,surrogate,corr_metric,rank1,rank2) ){ prep_good=0 ; break ; }
+               if( method==INSYNC_METHOD_PAIRWISE && insync_pair_matrix(nullsm,nt,surrogate,corr_metric,rank1,rank2) ){ prep_good=0 ; break ; }
              }
+             /* [2026.12.10] Rotations preserve variance. Carry observed flat rows into the
+                lag-table null and through any phase-transform roundoff. */
+             if(method==INSYNC_METHOD_PAIRWISE) for(si=0;si<nsub;si++)
+               if(!isfinite(sm->mat[(size_t)si*nsub+si])) insync_flat_row(nullsm,si);
              for( gg=0 ; gg<ngroup ; gg++ )
                tnull[(size_t)gg*nnull+ss]=(method==INSYNC_METHOD_PAIRWISE)
                  ?INSYNC_pairwise_indexed(nsub,nullsm->mat,gcount[gg],gmember[gg],summary,scratch,NULL)
@@ -3994,7 +4107,7 @@ int INSYNC_run( const INSYNC_options *opts, THD_datatable *tab,
          for( e=0 ; e<neffect ; e++ ) ceffect[e]=NAN ;
          memcpy(cdata,data+(size_t)contrast_c0*nsub*nt,sizeof(float)*(size_t)nsub*nt) ;
          memcpy(cdata+(size_t)nsub*nt,data+(size_t)contrast_c1*nsub*nt,sizeof(float)*(size_t)nsub*nt) ;
-         if( method!=INSYNC_METHOD_PAIRWISE || !THD_simmat_fill_from_features(csm,nt,cdata,corr_metric,rank1,rank2) ){
+         if( method!=INSYNC_METHOD_PAIRWISE || !insync_pair_matrix(csm,nt,cdata,corr_metric,rank1,rank2) ){
            for( gg=0 ; gg<ngroup ; gg++ ){
              int mm=gcount[gg] ;
              float a ;
@@ -4089,7 +4202,7 @@ int INSYNC_run( const INSYNC_options *opts, THD_datatable *tab,
 #endif
        { for( si=0 ; si<cset->nperm ; si++ ) if( c_mymax[si]>cresult->max_null[si] ) cresult->max_null[si]=c_mymax[si] ; }
      }
-     free(data); free(scratch); free(ref); free(values); free(rank1); free(rank2);
+     free(scores); free(data); free(scratch); free(ref); free(values); free(rank1); free(rank2);
      free(sample); free(sel0); free(sel1); free(goodtime);
      free(bootdraw); free(permnull); free(my_max); free(my_max_neg);
      free(tnull); free(t_mymax); free(surrogate);
@@ -4279,6 +4392,13 @@ int INSYNC_run( const INSYNC_options *opts, THD_datatable *tab,
      char dataset_name[THD_MAX_NAME] ;
      size_t pm=0 ;
 
+     for(cc=0;cc<ncond;cc++) for(jj=0;jj<ncond;jj++){
+       char name[THD_MAX_NAME];
+       insync_pair_mask_name(name,sizeof(name),pair_prefix,ncond,clabel,cc,jj);
+       /* [2026.12.10] Write the support mask for the corresponding ordered 3dISC table. */
+       insync_write_pair_mask(name,out,pair_valid+((size_t)cc*ncond+jj)*nwork,vmap,nvox);
+     }
+     free(pair_valid);
      if( vmap!=NULL ){
        /* Paint each pair map onto the full grid, one brick at a time. */
        float *pfull=(float *)calloc(npairmap*(size_t)nvox,sizeof(float)) ;

@@ -80,8 +80,8 @@ def oracle(root,method,metric,kind):
                 rs=[]
                 for a in group:
                     others=[b for b in group if b!=a]
-                    # The production reference is a float buffer, not double.
-                    ref=[struct.unpack('<f',struct.pack('<f',statistics.mean(allseries[b][v][t] for b in others)))[0] for t in range(nt)]
+                    # [2026.12.10] Preserve the precision of the LOO reference in each window.
+                    ref=[statistics.mean(allseries[b][v][t] for b in others) for t in range(nt)]
                     rs.append(corr(allseries[a][v],ref,metric))
             vals.append(summary(rs,kind))
         expected.extend([vals,[3.0]*nv])

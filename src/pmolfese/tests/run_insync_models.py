@@ -21,7 +21,8 @@ from run_insync_window_baseline import summary
 
 def fisher(r):
     r=f32(r)
-    return f32(math.atanh(max(-f32(.999999),min(f32(.999999),r)))) if abs(r)>=1 else f32(math.atanh(r))
+    # [2026.12.10] Apply the export clamp before computing the expected model value.
+    return f32(math.atanh(max(-.999999,min(.999999,r))))
 
 
 def main():

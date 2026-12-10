@@ -103,7 +103,7 @@ def main():
                         values=[]
                         for a in group:
                             others=[b for b in group if b!=a]
-                            ref=[f32(statistics.mean(series[b][t] for b in others)) for t in range(nt)]
+                            ref=[statistics.mean(series[b][t] for b in others) for t in range(nt)]
                             values.append(correlation(series[a],ref,metric,weights))
                     valid=[x for x in values if math.isfinite(x)]
                     if valid:
@@ -133,6 +133,28 @@ def main():
             # Ask the static command for NIfTI explicitly.
             subprocess.run([program,'-quiet','-prefix',static+'.nii']+opts+['-dataTableFile','subjects.txt'],cwd=root,env=dict(os.environ,OMP_NUM_THREADS='1',AFNI_NOMMAP='YES'),check=True,capture_output=True)
             close(values[:5*24],image(root/(static+'.nii'))[1])
+        # [2026.12.10] Integer eighths are exactly representable with either baseline.
+        # Averaging subjects can add fractional bits, especially in Spearman
+        # where rounding the reference before ranking creates false ties.
+        offset_series=[[((t*(i+2)+t*t//(i+1))%29)/8 for t in range(48)] for i in range(5)]
+        lines=['Subj InputFile']
+        for i,row in enumerate(offset_series):
+            name=f'offset{i}.nii'
+            nifti(root/name,[row[t]+(2**20 if v==1 else 0) for t in range(48) for v in range(24)],48)
+            lines.append(f's{i} {name}')
+        table('offset.txt',lines)
+        for metric in ('pearson','spearman'):
+            expected=statistics.median(correlation(row,[statistics.mean(s[t] for j,s in enumerate(offset_series) if j!=i)
+                                                        for t in range(48)],metric)
+                                       for i,row in enumerate(offset_series))
+            opts=['-isc_method','loo','-correlation',metric]
+            name='whole_offset_'+metric+'.nii'
+            subprocess.run([program,'-quiet','-prefix',name,*opts,'-dataTableFile','offset.txt'],
+                           cwd=root,check=True,capture_output=True,env=dict(os.environ,OMP_NUM_THREADS='1'))
+            close(image(root/name)[1][:2],[expected]*2)
+            for extra in (['-run_starts','0'],['-missing','pairwise'],['-missing','interp','-interp_maxgap','1']):
+                result=next(iter(results(run(opts+extra,table='offset.txt')).values()))
+                close(result[:2],[expected]*2)
         # Hann weights use nominal positions even after censoring, and only
         # windows are tapered when a whole-input summary is also requested.
         for method,kind,censor in itertools.product(('pairwise','loo'),('median','fisher_mean'),(False,True)):
@@ -225,6 +247,34 @@ def main():
         manual('orth.txt',[('one','a',0,3)],files)
         orth=run(table='orth.txt'); v=next(iter(results(orth).values()))
         assert v[0]==0 and v[24]==3 and v[6*24]==v[8*24]==1
+        # [2026.12.10] Whole-input counts and model support on four distinct voxels:
+        # one flat subject, all flat, a genuine zero r, and a masked voxel.
+        short=['Subj InputFile']; long=['Subj Condition InputFile']
+        for i in range(3):
+            name=f'flatpair{i}.nii'
+            nifti(root/name,[7. if v==1 or (v==0 and i==0) else sequences[i][t%4]
+                             for t in range(48) for v in range(24)],48)
+            short.append(f's{i} {name}')
+            long.extend([f's{i} C1 {name}',f's{i} C2 orth{i}.nii'])
+        table('flatpairs.txt',short); table('flatconditions.txt',long)
+        nifti(root/'flatmask.nii',[int(v!=3) for v in range(24)])
+        for metric in ('pearson','spearman'):
+            tag='pairs_'+metric
+            opts=['-correlation',metric,'-mask','flatmask.nii','-save_pairwise',tag+'.nii']
+            subprocess.run([program,'-quiet','-prefix',tag+'_isc.nii',*opts,
+                            '-dataTableFile','flatpairs.txt'],cwd=root,check=True,capture_output=True)
+            isc=image(root/(tag+'_isc.nii'))[1]; pair=image(root/(tag+'.nii'))[1]
+            support=image(root/(tag+'.nii.3dISC.mask.nii.gz'))[1]
+            close(isc[24:28],[1,0,3,0])
+            close(isc[:3],[correlation(sequences[1],sequences[2],metric),0,0])
+            assert support[:4]==[0,0,1,0]
+            assert all(pair[24*edge+v]==0 for edge in range(3) for v in (0,1,3))
+            assert pair[2]==pair[24+2]==0 and pair[48+2]>0
+        run(['-isc_method','loo','-save_pairwise','ordered.nii'],table='flatconditions.txt')
+        # The first subject in C1 is absent from the right side of every dyad.
+        for left,right,expected in [('C1','C1',0),('C1','C2',0),('C2','C1',1),('C2','C2',1)]:
+            support=image(root/f'ordered.nii.{left}__{right}.3dISC.mask.nii.gz')[1]
+            assert support[0]==expected and support[2]==1
         # Strict missingness ignores unselected samples, but checks the union
         # before emitting any outputs. .1D preserves nonfinite source values.
         files=[]

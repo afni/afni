@@ -52,7 +52,8 @@ def main():
             def components(series,nominal):
                 if len(series[0])<min_n or len(series[0])/nominal<min_frac: return [math.nan]*3
                 if method=='pairwise':return [correlation(series[a],series[b],metric) for a,b in itertools.combinations(range(3),2)]
-                return [correlation(series[a],[f32(statistics.mean(series[b][t] for b in range(3) if b!=a)) for t in range(len(series[0]))],metric) for a in range(3)]
+                # [2026.12.10] Keep censored temporal-null LOO references in full precision.
+                return [correlation(series[a],[statistics.mean(series[b][t] for b in range(3) if b!=a) for t in range(len(series[0]))],metric) for a in range(3)]
             family={};all_nulls={};pvalues={}
             for sid in sorted({sid for sid,_ in out}):
                 for c in range(2):

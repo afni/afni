@@ -58,7 +58,8 @@ def main():
                 assert len(gd)==20 and len({tuple(sorted(d[:3])) for d in gd})==20 and gd[0]==list(range(6))
             if cd: assert len(cd)==64 and len({tuple(d) for d in cd})==64 and cd[0]==[1]*6
             @lru_cache(None)
-            def estimate(si,v,members):
+            # [2026.12.10] Resample observed subject scores when constructing the expected LOO interval.
+            def estimate(si,v,members,draw=None):
                 if len(set(members))<2: return math.nan
                 components=[]
                 for block in windows[si]:
@@ -67,9 +68,12 @@ def main():
                     if method=='pairwise':
                         vals=[correlation(series[a],series[b],metric,weights) for a,b in itertools.combinations(range(len(members)),2) if members[a]!=members[b]]
                     else:
-                        vals=[correlation(series[a],[f32(statistics.mean(series[b][t] for b in range(len(members)) if b!=a)) for t in range(len(block))],metric,weights) for a in range(len(members))]
+                        vals=[correlation(series[a],[statistics.mean(series[b][t] for b in range(len(members)) if b!=a) for t in range(len(block))],metric,weights) for a in range(len(members))]
                     components.append(vals)
-                return f32(summary([f32(summary(list(vs),blockkind)) for vs in zip(*components)],'median'))
+                scores=[f32(summary(list(vs),blockkind)) for vs in zip(*components)]
+                if draw is not None:
+                    scores=[scores[members.index(subject)] for subject in draw]
+                return f32(summary(scores,'median'))
             families=[{},{}]
             for si,sid in enumerate(selections):
                 for v in (0,2,3):
@@ -79,7 +83,10 @@ def main():
                             families[0][sid,f'C{c+1}_A-B',v]=null
                         if bd:
                             for g in range(2):
-                                vals=sorted(x for d in bd if math.isfinite(x:=estimate(si,v,tuple(s+6*c for s in d[g*3:g*3+3]))))
+                                samples=[tuple(s+6*c for s in d[g*3:g*3+3]) for d in bd]
+                                members=tuple(s+6*c for s in range(g*3,g*3+3))
+                                estimates=[estimate(si,v,members,d) if method=='loo' else estimate(si,v,d) for d in samples]
+                                vals=sorted(x for x in estimates if math.isfinite(x))
                                 stem=f'C{c+1}_{"AB"[g]}'
                                 close(out[sid,'BootN_'+stem][v],len(vals),0); close(out[sid,'BootValid_'+stem][v],1,0)
                                 for label,p in (('BootLo',f32(.025)),('BootHi',f32(1-f32(.025)))):
@@ -132,6 +139,16 @@ def main():
             p=run(opts); a=check(p,method,censor=censor,taper=True)
             assert a==outputs(run(opts,threads=2))
         for tail in ('one','bisided'): check(run(base+['-tail',tail]),tail=tail)
+        # [2026.12.10] Identical varying series give a defined ISC in both groups. Every
+        # assignment has difference zero, so each valid voxel has PFWE = 1.
+        tied=['Subj Group InputFile']+[f's{i} {"AB"[i//3]} s01.nii' for i in range(6)]
+        (root/'tied.txt').write_text('\n'.join(tied)+'\n')
+        tied_run=run(['-run_starts','0','-exact','-tail','1sided'],table='tied.txt')
+        tied_maps=outputs(tied_run)
+        for v in (0,2,3):
+            for label,expected in [('InferValid',1),('GroupDiff',0),('PFWE',1),('ZFWE',-13)]:
+                close(tied_maps['sel000001',label+'_All_A-B'][v],expected,0)
+        assert 'PFWE = 1 gives ZFWE = -13' in (root/(tied_run+'.inference.tsv')).read_text()
         # Component-first block aggregation, including bootstrap and swaps.
         lines=['Subj Group Condition Selection Segment Run StartTR StopTR InputFile']
         for s in range(6):
@@ -147,6 +164,18 @@ def main():
             for sid in sorted({k[0] for k in outputs(p)}):
                 windows.append([list(range(int(r['OriginalStartTR']),int(r['OriginalStopTR'])+1)) for r in sch if r['SelectionID']==sid and r['Subject']=='s01' and r['Condition']=='C1'])
             check(p,method,blocks=windows,blockkind=kind)
+        # [2026.12.10] With the same seed, a full-length selection and the whole-input
+        # driver must use the same subject-score draws within each group.
+        opts=['-isc_method','loo','-summary','fisher_mean','-nboot','100','-seed','17']
+        selected=outputs(run(['-run_starts','0',*opts],table='subjects.txt'))
+        subprocess.run([program,'-quiet','-mask','small.nii','-prefix','whole.nii',
+                        *opts,'-dataTableFile','subjects.txt'],cwd=root,check=True,
+                       capture_output=True,env=dict(os.environ,OMP_NUM_THREADS='1'))
+        whole=image(root/'whole.nii')[1]
+        for g,group in enumerate(('A','B')):
+            for k,label in enumerate(('BootLo','BootHi')):
+                for v in (0,2,3):
+                    close(whole[(5+2*g+k)*24+v],selected['sel000001',label+'_All_'+group][v])
         # Adding another selection cannot lower max-FWE for unchanged cells.
         single=outputs(run(['-window','48','-exact']))
         both=outputs(run(['-window','12','-step','24','-whole_summary','-exact']))

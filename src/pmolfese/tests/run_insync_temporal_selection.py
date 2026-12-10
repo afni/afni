@@ -104,7 +104,8 @@ def main():
                             for block in blocks:
                                 weights=[.5*(1-math.cos(2*math.pi*t/(len(block[0])-1))) for t in range(len(block[0]))] if taper else None
                                 if method=='pairwise': values=[correlation(block[a],block[b],metric,weights) for a,b in itertools.combinations(range(3),2)]
-                                else: values=[correlation(block[a],[f32(statistics.mean(block[b][t] for b in range(3) if b!=a)) for t in range(len(block[0]))],metric,weights) for a in range(3)]
+                                # [2026.12.10] Use the full-precision LOO reference for the temporal-selection oracle.
+                                else: values=[correlation(block[a],[statistics.mean(block[b][t] for b in range(3) if b!=a) for t in range(len(block[0]))],metric,weights) for a in range(3)]
                                 comps.append(values)
                             null.append(f32(summary([f32(summary(list(vals),kind)) for vals in zip(*comps)],'median')))
                         family[sid,f'C{c+1}_{"AB"[g]}',v]=null

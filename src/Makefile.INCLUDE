@@ -1834,7 +1834,8 @@ INSYNC_OBJS = 3dInSync.o thd_insync.o thd_insync_stats.o thd_insync_select.o thd
 	$(RM) $@
 	$(CCOMP) -c 3dInSync.c $(INFLAGS)
 
-thd_insync.o: thd_insync.c thd_xmat.h thd_insync_infer.h thd_insync_model.h thd_insync_select.h thd_insync.h thd_datatable.h thd_simmatrix.h \
+# [2026.12.10] Track the NIfTI writer header used to export the pairwise model mask.
+thd_insync.o: thd_insync.c thd_niftiwrite.h thd_xmat.h thd_insync_infer.h thd_insync_model.h thd_insync_select.h thd_insync.h thd_datatable.h thd_simmatrix.h \
               thd_permute.h thd_mapinfer.h thd_phasefft.h thd_patterns.h \
               niml.h AFNI_version.h
 	$(RM) $@

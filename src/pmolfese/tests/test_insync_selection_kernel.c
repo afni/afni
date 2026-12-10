@@ -12,6 +12,13 @@ int main(void)
    float constant[]={7,7,7,7, 1,1,-1,-1, 1,0,-1,0};
    const float *matrix;
    CHECK(w);
+   /* [2026.12.10] Both tails plateau at the same cap for perfect and near-perfect r. */
+   {
+      float near=nextafterf(1.0f,0.0f);
+      CHECK(INSYNC_fisher_z(near)==INSYNC_fisher_z(1.0f));
+      CHECK(INSYNC_fisher_z(-near)==INSYNC_fisher_z(-1.0f));
+      CHECK(isnan(INSYNC_fisher_z(NAN)));
+   }
    INSYNC_kernel_eval(w,4,data,INSYNC_CORR_PEARSON,INSYNC_METHOD_PAIRWISE,INSYNC_SUMMARY_MEDIAN,1,size,member,stat,n,complete);
    CHECK(stat[0]==0 && n[0]==3 && complete[0]==1);
    matrix=INSYNC_kernel_matrix(w); CHECK(matrix[1]==0 && matrix[3]==0 && matrix[0]==1);
@@ -44,7 +51,7 @@ int main(void)
       blocks[1]=blocks[3]=1; keep[1]=0;
       INSYNC_kernel_aggregate(w,2,blocks,keep,INSYNC_METHOD_PAIRWISE,INSYNC_SUMMARY_FISHER_MEAN,INSYNC_SUMMARY_MEDIAN,1,size,member,stat,n,complete);
       CHECK(matrix[1]==1); INSYNC_kernel_fisher_matrix(w,z);
-      CHECK(fabs(z[1]-atanhf(.999999f))<1.e-6);
+      CHECK(fabs(z[1]-atanh(.999999))<1.e-6);
       {
          float loo[]={.9f,.1f,.2f,-.2f,.8f,.4f}; keep[1]=1;
          INSYNC_kernel_aggregate(w,2,loo,keep,INSYNC_METHOD_LOO,INSYNC_SUMMARY_MEDIAN,INSYNC_SUMMARY_MEDIAN,1,size,member,stat,n,complete);

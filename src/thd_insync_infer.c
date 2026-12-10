@@ -46,7 +46,8 @@ typedef struct {
    int *piece;
    unsigned char *observed,*observed_pack; /* real-sample provenance, packed like data */
    double *timeweight; /* weights follow original window positions through packing */
-   float *data,*pack,*component,*scratch,*st,*draw,*nulls,*maxg,*maxneg,*maxc;
+   /* [2026.12.10] Cache observed LOO scores per worker for selection bootstrap draws. */
+   float *loo_scores,*data,*pack,*component,*scratch,*st,*draw,*nulls,*maxg,*maxneg,*maxc;
    int *length,*offset,*rows,*nv,*pc,*sample,**member,*count,*component_count,*component_offset;
    unsigned char *coverage,*keep,*keep2;
    float *original,*surrogate,*tnulls,*maxt;
@@ -239,9 +240,12 @@ INSYNC_infer *INSYNC_infer_plan(const INSYNC_options *o,const INSYNC_schedule *s
       double ns=grid->nsub,nt=s->ntime,nb=x->maxblocks;
       double gp=x->group_set?x->group_set->nperm:0,cp=x->condition_set?x->condition_set->nperm:0;
       x->memory+=ns*(o->nboot*4.+(gp+cp)*5.)+4.*(gp*3+cp);
+      /* [2026.12.10] Budget per-worker score storage and the enlarged reference and ranking workspace. */
+      if(o->nboot && o->method==INSYNC_METHOD_LOO && !INSYNC_MISSING_LOCAL(o->missing_policy))
+         x->memory+=grid->nthread*ns*sizeof(float);
       if(o->missing_policy==INSYNC_MISSING_INTERP) x->memory+=grid->nthread*4.*ns*nt;
-      if(INSYNC_MISSING_LOCAL(o->missing_policy)) x->memory+=grid->nthread*(4.*nt+2.*ns*(2.*ns+1)*(48.+nb*sizeof(INSYNC_component)));
-      x->memory+=grid->nthread*(64.*ns*nt+64.*ns*ns+16.*nb*ns*ns+96.*nt+128.*grid->ngroup+64.*nb+4.*o->nboot+16.*gp+4.*cp*(x->neffect+1));
+      if(INSYNC_MISSING_LOCAL(o->missing_policy)) x->memory+=grid->nthread*(20.*nt+2.*ns*(2.*ns+1)*(56.+nb*sizeof(INSYNC_component)));
+      x->memory+=grid->nthread*(64.*ns*nt+64.*ns*ns+16.*nb*ns*ns+108.*nt+128.*grid->ngroup+64.*nb+4.*o->nboot+16.*gp+4.*cp*(x->neffect+1));
    }
    if(o->temporal_mode){
       double ns=grid->nsub,nt=s->ntime,nd=o->nnull;
@@ -267,6 +271,14 @@ static void init_result(PERM_result **r,unsigned char **valid,float **q,int nc,i
    *valid=allocate(nc,1); *q=allocate(nc,sizeof(float));
    for(i=0;i<nd;i++) (*r)->max_null[i]=-FLT_MAX;
 }
+/* [2026.12.10] Explain why PFWE = 1 yields ZFWE = -13 on a valid upper-tail test. */
+static void write_upper_tail_note(FILE *fp,const char *pmap,const char *zmap)
+{
+   fprintf(fp,"# For FWE alpha = 0.05, select %s <= 0.05 or threshold only the positive tail of %s at about +1.645. "
+              "For valid tests, %s = 1 gives %s = -13. An absolute-Z threshold would select these nonsignificant cells.\n",
+              pmap,zmap,pmap,zmap);
+}
+
 /* Allocate inference accumulators and per-thread scratch after preflight;
    open manifests and spool files. Options/schedule remain borrowed. */
 void INSYNC_infer_begin(INSYNC_infer *x)
@@ -275,8 +287,17 @@ void INSYNC_infer_begin(INSYNC_infer *x)
    x->spool=tmpfile(); if(!x->spool) IF_FAIL("cannot create bounded result spool");
    output_path(path,x,0,"inference.tsv"); x->manifest=fopen(path,"w"); if(!x->manifest) IF_FAIL("cannot create inference manifest");
    fprintf(x->manifest,"# Status: running; final completion follows GLOBAL correction\n# Group family: all selections x conditions x analyzed space units. Condition family: all matched selections x requested effects x analyzed space units.\n# With -atlas the joint family includes voxel AND parcel units; with -roi_only each parcel counts once, not once per painted voxel.\n# For error/common: block support is fixed from observed data. Subject inference requires complete components and every null finite. Bootstrap drops unusable draws; intervals need >=10 draws and are pointwise.\n# For error/common: condition tests require identical admitted blocks in both conditions; mismatched cells are invalid, not re-aggregated on a different intersection.\n# GroupTail: %d; ConditionTail: %d; group assignments %s; condition swaps %s\n",x->o->tail,x->o->condition_tail,x->group_set?(x->group_set->is_exact?"exact":"sampled"):"none",x->condition_set?(x->condition_set->is_exact?"exact":"sampled"):"none");
+   /* [2026.12.10] Record the active upper-tail thresholds and the interpretation of LOO intervals. */
+   if(x->group_set && x->o->tail==PERM_TAIL_ONE)
+      write_upper_tail_note(x->manifest,"PFWE","ZFWE");
+   if(x->condition_set && x->o->condition_tail==PERM_TAIL_ONE)
+      write_upper_tail_note(x->manifest,"CPFWE","CZFWE");
+   if(x->o->temporal_mode && x->o->temporal_tail==PERM_TAIL_ONE)
+      write_upper_tail_note(x->manifest,"TPFWE","TZFWE");
+   if(x->boot_set && x->o->method==INSYNC_METHOD_LOO)
+      fprintf(x->manifest,"# LOO bootstrap: pointwise percentile interval over observed subject scores, conditional on observed references.\n");
    if(INSYNC_MISSING_LOCAL(x->o->missing_policy))
-      fprintf(x->manifest,"# Pairwise missingness: recompute component support, references, eligibility and weights on EVERY draw. All original-subject copies are excluded from their LOO reference; distinct valid people gate -loo_min_others. Bootstrap CIs require every draw finite plus observed validity. Permutation failures count as exceedances/unresolved maxima; observed-invalid cells remain in the family at p=1. Common-support statements above apply only to legacy policies.\n");
+      fprintf(x->manifest,"# Pairwise missingness: LOO bootstrap resamples observed scores and their coverage weights. Other draws recompute component support and eligibility; distinct valid people gate -loo_min_others. Bootstrap CIs require every draw finite plus observed validity. Permutation failures count as exceedances/unresolved maxima; observed-invalid cells remain in the family at p=1. Common-support statements above apply only to legacy policies.\n");
    if(x->o->temporal_mode) fprintf(x->manifest,"# Temporal family: all selections x conditions x groups x analyzed space units. Independent subject/run surrogates; synchronized across conditions and selections. Validity follows the declared temporal censor policy. TemporalTail: %d\n",x->o->temporal_tail);
    if(x->o->temporal_mode) fprintf(x->manifest,"# Temporal censor policy: %s\n",x->o->temporal_censor?"joint_shift: move each source mask with its subject/run signal; recompute policy-specific support and block eligibility on EVERY draw. TNullN counts finite draws; failed nulls count as exceedances in p/FWE bounds (no skipped draws); observed invalid cells stay invalid. Support TSV reports mask coverage, not voxel signal validity.":"intact: participating runs uncensored; observed block support fixed");
    fprintf(x->manifest,"SelectionID\tFile\tBrick\tLabel\tCondition\n"); fflush(x->manifest);
@@ -356,6 +377,8 @@ void INSYNC_infer_begin(INSYNC_infer *x)
          w->observed=allocate(ns*x->s->ntime,1); w->observed_pack=allocate(ns*x->s->ntime,1);
       }
       if(x->o->window_taper) w->timeweight=allocate(x->s->ntime,sizeof(double));
+      if(x->boot_set && x->o->method==INSYNC_METHOD_LOO && !w->missing)
+         w->loo_scores=allocate(h->nsub,sizeof(float));
       w->data=allocate(ns*x->s->ntime,sizeof(float)); w->pack=allocate(ns*x->s->ntime,sizeof(float));
       w->component=allocate(nb*ns*ns,sizeof(float)); w->scratch=allocate(nb+ns*ns,sizeof(float));
       w->st=allocate(ng,sizeof(float)); w->nv=allocate(ng,sizeof(int)); w->pc=allocate(ng,sizeof(int));
@@ -440,8 +463,8 @@ static void identity_members(INSYNC_infer *x,infer_worker *w,int paired)
    resampling draw rather than freezing the observed complete-case subset.
    Changed membership or shifted data can change pair overlaps, reference
    contributors, and which blocks satisfy the requested coverage gates. */
-/* Recompute overlaps, LOO references, block admission and coverage weights
-   for every subject/group/condition/temporal draw. Group memberships contain
+/* [2026.12.10] Recompute overlaps, LOO references, block admission and coverage weights
+   for pairwise bootstrap and permutation/temporal draws. Group memberships contain
    original source indices, including multiplicities in the subject bootstrap.
    There is no observed common-support restriction in this policy. */
 static int estimate_missing(INSYNC_infer *x,infer_worker *w,int nb,int aggregate,int ng)
@@ -470,7 +493,7 @@ static int estimate_missing(INSYNC_infer *x,infer_worker *w,int nb,int aggregate
 /* Legacy policies fix observed complete blocks. The missing policy dispatch
    above recomputes component-specific support instead. */
 static int estimate(INSYNC_infer *x,infer_worker *w,int nb,int aggregate,int ng,
-                    const unsigned char *fixed,unsigned char *chosen)
+                    const unsigned char *fixed,unsigned char *chosen,float *loo_scores)
 {
    const INSYNC_options *o=x->o; int ns=2*x->grid.nsub,b,g,i,j,ncomp=0,nkeep=0,valid=1;
    if(w->missing){
@@ -526,6 +549,8 @@ static int estimate(INSYNC_infer *x,infer_worker *w,int nb,int aggregate,int ng,
                separate from block scratch and may sort its input in place. */
             w->scratch[nb+i]=n==1?w->scratch[0]:INSYNC_summary(n,w->scratch,o->block_summary,w->scratch,NULL);
          }
+         /* [2026.12.10] Save each observed block-aggregated score by original subject ID for resampling. */
+         if(loo_scores) for(i=0;i<nc;i++) loo_scores[w->member[g][i]]=w->scratch[nb+i];
          w->st[g]=INSYNC_summary(nc,w->scratch+nb,o->summary,w->scratch+nb,NULL);
       }
    }else{
@@ -632,7 +657,7 @@ static void temporal_cell(INSYNC_infer *x,infer_worker *w,int id,int c,int unit,
    for(d=0;d<x->o->nnull;d++){
       temporal_draw(x,w,d);
       nb=pack_data(x,w,id,c,c,unit,aggregate,&reader,temporal_get,NULL,x->temporal_keep?x->temporal_keep+(size_t)d*x->s->ntime:common);
-      estimate(x,w,nb,aggregate,x->grid.ngroup,(d && !x->o->temporal_censor)?w->keep:NULL,(d && !x->o->temporal_censor)?NULL:w->keep);
+      estimate(x,w,nb,aggregate,x->grid.ngroup,(d && !x->o->temporal_censor)?w->keep:NULL,(d && !x->o->temporal_censor)?NULL:w->keep,NULL);
       for(g=0;g<x->grid.ngroup;g++) w->tnulls[(size_t)g*x->o->nnull+d]=w->st[g];
    }
    for(g=0;g<x->grid.ngroup;g++){
@@ -678,37 +703,57 @@ void INSYNC_infer_selection(INSYNC_infer *x,int id,int aggregate,const void *src
       for(c=0;c<h->ncond;c++){
          if(!x->boot_set && !x->group_set) break;
          nb=pack_data(x,w,id,c,c,unit,aggregate,src,get,original,common); identity_members(x,w,0);
-         if(!estimate(x,w,nb,aggregate,h->ngroup,NULL,w->keep) && !w->missing) continue;
+         if(!estimate(x,w,nb,aggregate,h->ngroup,NULL,w->keep,w->loo_scores) && !w->missing) continue;
+         if(x->group_set) w->nulls[0]=w->st[0]-w->st[1];
+         if(x->boot_set) for(g=0;g<h->ngroup;g++){
+            int usable=0,slot=4*(c*h->ngroup+g);
+            int loo=x->o->method==INSYNC_METHOD_LOO;
+            int observed_valid=isfinite(w->st[g]);
+            int valid_interval;
+            w->member[0]=w->sample; w->count[0]=h->gcount[g];
+            for(draw=0;draw<x->boot_set->nresample;draw++){
+               const int *ix=x->boot_set->index+(size_t)draw*h->nsub;
+               float stat;
+               for(k=0;k<h->gcount[g];k++) w->sample[k]=ix[h->gmember[g][k]];
+               if(loo && w->missing){
+                  /* [2026.12.10] Keep each observed component's block admission and UsedTR
+                     weight with its score, including repeated sampled IDs. */
+                  int nv,complete;
+                  INSYNC_missing_summary(w->missing,INSYNC_METHOD_LOO,x->o->summary,
+                     1,w->count,w->member,&stat,&nv,&complete);
+               } else if(loo){
+                  stat=INSYNC_loo_score_summary(w->count[0],w->loo_scores,w->sample,x->o->summary,w->scratch);
+               } else {
+                  estimate(x,w,nb,aggregate,1,w->keep,NULL,NULL);
+                  stat=w->st[0];
+               }
+               if(isfinite(stat)) w->draw[usable++]=stat;
+            }
+            maps[(size_t)(slot+2)*h->nwork+unit]=usable;
+            valid_interval=usable>=10;
+            if(w->missing && usable!=x->boot_set->nresample) valid_interval=0;
+            if(valid_interval && w->missing && !loo){
+               w->count[0]=h->gcount[g];
+               for(k=0;k<h->gcount[g];k++) w->sample[k]=h->gmember[g][k];
+               observed_valid=estimate_missing(x,w,nb,aggregate,1);
+            }
+            if(valid_interval && (!w->missing || observed_valid)){
+               maps[(size_t)slot*h->nwork+unit]=INSYNC_percentile(w->draw,usable,.5f*x->o->boot_alpha);
+               maps[(size_t)(slot+1)*h->nwork+unit]=INSYNC_percentile(w->draw,usable,1-.5f*x->o->boot_alpha);
+               maps[(size_t)(slot+3)*h->nwork+unit]=1;
+            }
+         }
          if(x->group_set){
-            w->nulls[0]=w->st[0]-w->st[1];
+            /* [2026.12.10] Rebuild group membership for permutation draws after bootstrap sampling. */
             for(draw=1;draw<x->group_set->nperm;draw++){
                int pos=0; const int *pp=x->group_set->perm+(size_t)draw*h->nsub;
                for(g=0;g<h->ngroup;g++){
                   w->member[g]=w->sample+pos; w->count[g]=h->gcount[g];
                   for(k=0;k<h->gcount[g];k++) w->sample[pos++]=pp[h->gmember[g][k]];
                }
-               estimate(x,w,nb,aggregate,h->ngroup,w->keep,NULL); w->nulls[draw]=w->st[0]-w->st[1];
+               estimate(x,w,nb,aggregate,h->ngroup,w->keep,NULL,NULL); w->nulls[draw]=w->st[0]-w->st[1];
             }
             (w->missing?record_missing_null:record_null)(x->group_result,x->group_valid,((id-1)*h->ncond+c)*h->nwork+unit,w->nulls,w->maxg,w->maxneg,x->o->tail);
-         }
-         if(x->boot_set) for(g=0;g<h->ngroup;g++){
-            int usable=0,slot=4*(c*h->ngroup+g);
-            w->member[0]=w->sample; w->count[0]=h->gcount[g];
-            for(draw=0;draw<x->boot_set->nresample;draw++){
-               const int *ix=x->boot_set->index+(size_t)draw*h->nsub;
-               for(k=0;k<h->gcount[g];k++) w->sample[k]=ix[h->gmember[g][k]];
-               if(estimate(x,w,nb,aggregate,1,w->keep,NULL)) w->draw[usable++]=w->st[0];
-            }
-            maps[(size_t)(slot+2)*h->nwork+unit]=usable;
-            if(w->missing){
-               w->count[0]=h->gcount[g];
-               for(k=0;k<h->gcount[g];k++) w->sample[k]=h->gmember[g][k];
-            }
-            if(usable>=10 && (!w->missing || (usable==x->boot_set->nresample && estimate_missing(x,w,nb,aggregate,1)))){
-               maps[(size_t)slot*h->nwork+unit]=INSYNC_percentile(w->draw,usable,.5f*x->o->boot_alpha);
-               maps[(size_t)(slot+1)*h->nwork+unit]=INSYNC_percentile(w->draw,usable,1-.5f*x->o->boot_alpha);
-               maps[(size_t)(slot+3)*h->nwork+unit]=1;
-            }
          }
       }
       if(x->o->temporal_mode) for(c=0;c<h->ncond;c++) temporal_cell(x,w,id,c,unit,aggregate,src,original?original:get,common,maps);
@@ -717,13 +762,13 @@ void INSYNC_infer_selection(INSYNC_infer *x,int id,int aggregate,const void *src
          /* First require identical observed admitted-block sets, not an
             implicit intersection that changes the contrast estimand. */
          nb=pack_data(x,w,id,x->contrast0,x->contrast0,unit,aggregate,src,get,original,common); identity_members(x,w,0);
-         if(!estimate(x,w,nb,aggregate,h->ngroup,NULL,w->keep)) good=0;
+         if(!estimate(x,w,nb,aggregate,h->ngroup,NULL,w->keep,NULL)) good=0;
          nb=pack_data(x,w,id,x->contrast1,x->contrast1,unit,aggregate,src,get,original,common); identity_members(x,w,0);
-         if(!estimate(x,w,nb,aggregate,h->ngroup,NULL,w->keep2)) good=0;
+         if(!estimate(x,w,nb,aggregate,h->ngroup,NULL,w->keep2,NULL)) good=0;
          for(k=0;k<nb;k++) if(w->keep[k]!=w->keep2[k]) good=0;
          if(!good && !w->missing) continue;
          nb=pack_data(x,w,id,x->contrast0,x->contrast1,unit,aggregate,src,get,original,common); identity_members(x,w,1);
-         if(!estimate(x,w,nb,aggregate,ng,w->keep,NULL) && !w->missing) continue;
+         if(!estimate(x,w,nb,aggregate,ng,w->keep,NULL,NULL) && !w->missing) continue;
          for(g=0;g<x->neffect;g++){
             int base=x->nbmap+x->ngmap+(nul?7:2)*g;
             float effect=g<h->ngroup?w->st[g]-w->st[h->ngroup+g]:(w->st[0]-w->st[h->ngroup])-(w->st[1]-w->st[h->ngroup+1]);
@@ -736,7 +781,7 @@ void INSYNC_infer_selection(INSYNC_infer *x,int id,int aggregate,const void *src
                int gg=side*h->ngroup+g; w->member[gg]=w->sample+pos; w->count[gg]=h->gcount[g];
                for(k=0;k<h->gcount[g];k++){ int si=h->gmember[g][k]; w->sample[pos++]=si+((sign[si]<0)^side)*h->nsub; }
             }
-            estimate(x,w,nb,aggregate,ng,w->keep,NULL);
+            estimate(x,w,nb,aggregate,ng,w->keep,NULL,NULL);
             for(g=0;g<x->neffect;g++) w->nulls[(size_t)g*nul+draw]=g<h->ngroup?w->st[g]-w->st[h->ngroup+g]:(w->st[0]-w->st[h->ngroup])-(w->st[1]-w->st[h->ngroup+1]);
          }
          if(nul) for(g=0;g<x->neffect;g++) (w->missing?record_missing_null:record_null)(x->condition_result,x->condition_valid,((id-1)*x->neffect+g)*h->nwork+unit,w->nulls+(size_t)g*nul,w->maxc,NULL,x->o->condition_tail);
@@ -843,7 +888,7 @@ void INSYNC_infer_finish(INSYNC_infer *x,FILE *brick_index)
    close_checked(x->spool);
    fprintf(x->manifest,"# Status: complete\n"); close_checked(x->manifest); free(maps);
    for(i=0;i<h->nthread;i++){
-      infer_worker *w=x->workers+i; INSYNC_kernel_free(w->kernel); INSYNC_missing_free(w->missing); free(w->missing_blocks); free(w->piece); free(w->observed); free(w->observed_pack); free(w->timeweight); free(w->data); free(w->pack); free(w->component); free(w->scratch); free(w->st); free(w->draw); free(w->nulls); free(w->maxg); free(w->maxneg); free(w->maxc); free(w->length); free(w->offset); free(w->rows); free(w->nv); free(w->pc); free(w->sample); free(w->member); free(w->count); free(w->component_count); free(w->component_offset); free(w->coverage); free(w->keep); free(w->keep2); free(w->original); free(w->surrogate); free(w->tnulls); free(w->maxt); free(w->spectrum); free(w->fftwork);
+      infer_worker *w=x->workers+i; INSYNC_kernel_free(w->kernel); INSYNC_missing_free(w->missing); free(w->missing_blocks); free(w->piece); free(w->observed); free(w->observed_pack); free(w->timeweight); free(w->loo_scores); free(w->data); free(w->pack); free(w->component); free(w->scratch); free(w->st); free(w->draw); free(w->nulls); free(w->maxg); free(w->maxneg); free(w->maxc); free(w->length); free(w->offset); free(w->rows); free(w->nv); free(w->pc); free(w->sample); free(w->member); free(w->count); free(w->component_count); free(w->component_offset); free(w->coverage); free(w->keep); free(w->keep2); free(w->original); free(w->surrogate); free(w->tnulls); free(w->maxt); free(w->spectrum); free(w->fftwork);
    }
    if(x->run_used) for(i=0;i<x->s->nrun;i++){ THD_timeshift_set_free(x->shift[i]); THD_phase_set_free(x->phase[i]); }
    free(x->shift); free(x->phase); free(x->run_used); free(x->run_seed); free(x->subject_at);

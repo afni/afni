@@ -215,7 +215,8 @@ def main():
                             else:
                                 others=[series[sub][t] for sub in members[group[a]] if sub!=a and math.isfinite(series[sub][t])]
                                 if len(others)<min_others: continue
-                                y=f32(statistics.mean(others)); refs.append(len(others))
+                                # [2026.12.10] Keep the available-subject mean in full precision for the LOO oracle.
+                                y=statistics.mean(others); refs.append(len(others))
                                 genuine=observed[a][t] and all(observed[sub][t] for sub in members[group[a]] if sub!=a and math.isfinite(series[sub][t]))
                             if math.isfinite(y):
                                 xx.append(x); yy.append(y); real+=genuine

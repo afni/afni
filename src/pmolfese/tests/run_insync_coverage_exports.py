@@ -109,7 +109,8 @@ def main():
                             kept=[t for t in part if math.isfinite(series[0,a,v][t]) and math.isfinite(series[1,b,v][t])]
                             rs.append(f32(pearson([series[0,a,v][t] for t in kept],[series[1,b,v][t] for t in kept],'pearson')));nn.append(sum(observed[0,a,v][t] and observed[1,b,v][t] for t in kept));aug.append(len(kept))
                         r=rs[0] if len(rs)==1 else f32(weighted(rs,nn,'fisher_mean'))
-                        close(pairs[e*24+v],math.atanh(max(f32(-.999999),min(f32(.999999),r))))
+                        # [2026.12.10] Check exported pair values against the shared Fisher clipping limits.
+                        close(pairs[e*24+v],math.atanh(max(-.999999,min(.999999,r))))
                         close(counts[2*e*24+v],sum(nn));close(counts[(2*e+1)*24+v],sum(nn))
                         if args.interp:
                             close(counts[(42+2*e)*24+v],sum(aug));close(counts[(43+2*e)*24+v],sum(aug))
