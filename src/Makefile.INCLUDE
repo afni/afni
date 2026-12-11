@@ -133,7 +133,7 @@ PROGS_2  = 3dTshift 3dDetrend 1dfft 1dcat 3drename 1dnorm afni_vcheck 3ddot   \
            3dEntropy 3ddelay 3dRowFillin 1dgrayplot 3dToutcount 1dsum         \
            3dExtrema qhull strblast 3dConvolve 3dZcutup 3dZcat 3dTqual        \
            3dGetrow 3dTcorrelate 3dcopy Vecwarp 3dCM fdrval                   \
-           3dAFNItoANALYZE 3dAFNItoNIFTI 3dNIFTItoAFNI                         \
+           3dAFNItoANALYZE 3dAFNItoNIFTI 3dNIFTInonfinite                   \
            3dAutoTcorrelate 3dFDR rtfeedme 3dAutomask 3dBrickStat             \
            3dThreetoRGB 3dresample 3dAutobox 3dLRflip                         \
            dicom_hdr 3dDespike dicom_to_raw file_tool rotcom 1ddot 1dsvd 2dcat
@@ -195,7 +195,7 @@ PROGRAMS_NOPLUG =                                                             \
         3dUndump cat_matvec 3dOverlap 3dClipLevel 3dZregrid 3dEntropy         \
         3dRowFillin 1dgrayplot 3dToutcount 1dsum 3dExtrema strblast           \
         3dConvolve 3dZcutup 3dZcat 3dTqual 3dTcorrelate Vecwarp               \
-        3dAFNItoANALYZE 3dAFNItoNIFTI 3dNIFTItoAFNI 3dAutoTcorrelate 3dFDR 3dAutomask       \
+        3dAFNItoANALYZE 3dAFNItoNIFTI 3dNIFTInonfinite 3dAutoTcorrelate 3dFDR 3dAutomask       \
         3dThreetoRGB 3dresample 3dAutobox 3dLRflip dicom_hdr 3dDespike        \
         dicom_to_raw file_tool rotcom 3dWarp nicat 3dSpatNorm 3dWarpDrive     \
         3dretroicor 3dTnorm 3dAFNItoRaw DTIStudioFibertoSegments im2niml      \
@@ -236,7 +236,7 @@ PROGRAMS_EXE =                                                                \
         cat_matvec 3dOverlap 3dClipLevel 3dZregrid 3dEntropy 3ddelay          \
         3dRowFillin 1dgrayplot 3dToutcount 1dsum 3dExtrema qhull.exe strblast \
         3dConvolve 3dZcutup 3dZcat 3dTqual 3dTcorrelate 3dcopy Vecwarp        \
-        3dAFNItoNIFTI 3dNIFTItoAFNI 3dAFNItoANALYZE 1dsvd 3dAutoTcorrelate 3dFDR 3dAutomask \
+        3dAFNItoNIFTI 3dNIFTInonfinite 3dAFNItoANALYZE 1dsvd 3dAutoTcorrelate 3dFDR 3dAutomask \
         3dThreetoRGB 3dAutobox 3dLRflip dicom_hdr 3dDespike nicat             \
         dicom_to_raw rotcom 3dWarp 3dWarpDrive file_tool 3dresample           \
         serial_helper im2niml 3dUpsample nifti_tool 3dAFNItoRaw               \
@@ -3809,7 +3809,7 @@ galler:galler.o
 	$(RM) $@
 	$(CC) -o 3dAFNItoNIFTI 3dAFNItoNIFTI.o nifti2_io.o znzlib.o $(LFLAGS) $(LLIBS)
 
-3dNIFTItoAFNI:3dNIFTItoAFNI.o nifti2_io.o znzlib.o
+3dNIFTInonfinite:3dNIFTInonfinite.o nifti2_io.o znzlib.o
 	$(CC) -o $@ $^ $(LFLAGS) $(LLIBS)
 
 nifti1_io.o:nifti/niftilib/nifti1_io.c nifti/niftilib/nifti1_io.h

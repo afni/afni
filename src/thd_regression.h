@@ -18,8 +18,9 @@ typedef struct THD_ridge_workspace THD_ridge_workspace;
    of X'X and XX'. Factor capacity is min(max_sample,max_feature); a forced
    form must fit that capacity. For lambda <= sqrt(eps)*||centered X||F^2,
    both forms use a thin SVD instead, dropping singular values <=
-   eps*max(n,p)*smax. This fallback allocates temporary O(n*p) storage;
-   ordinary Cholesky fits and all predictions reuse allocated buffers.
+   eps*max(n,p)*smax. The first fallback lazily allocates O(n*p) storage.
+   Its factors are reusable for an identical centered design, including fits
+   with different responses or penalties. THD_ridge_free releases the cache.
  */
 extern THD_ridge_workspace *THD_ridge_alloc(int max_sample, int max_feature,
                                             int max_output, char *err,
@@ -59,14 +60,16 @@ typedef struct {
 } THD_regression_config;
 typedef struct THD_regression THD_regression;
 typedef struct {
-   int iterations, components, nonzero;
+   int iterations, components, nonzero, warm_sweeps;
    double residual, objective;
 } THD_regression_diagnostic;
 /* EN: SSE/(2n)+alpha*rho*|b|_1+alpha*(1-rho)*||b||^2/2,
    training-centered X/Y, unpenalized intercept. Max KKT threshold is tolerance
    times min(1,||X'Y/n||inf), per centered response; zero scale uses tolerance.
    For rho>0, a descending penalty path warms each response within that fit;
-   max_iterations bounds total sweeps across intermediate and final stages.
+   intermediate stages use at most max_iterations/10 sweeps in total.
+   The remaining budget goes to the requested alpha; warm_sweeps counts the
+   intermediate sweeps included in iterations.
    Diagnostics report total sweeps and the final requested-alpha objective/KKT.
    Banded: SSE+sum_g lambda_g*||b_g||^2, unpenalized intercept; no group-size
    normalization; exact primal/linear-kernel solve, positive group penalties.
@@ -74,13 +77,14 @@ typedef struct {
    unit predictor weights; power-iteration change <= tolerance; clips to
    min(n-1,p) and exhausted covariance. Response domain = one supplied fit.
    SVR: .5*(||b||^2+intercept^2)+C*sum(max(0,abs(y-Xb-intercept)-epsilon)^2),
-   uncentered supplied X/Y, penalized intercept; primal Newton-CG for n>p+1,
-   signed dual coordinate descent otherwise. Both verify max dual KKT <=
-   tolerance*min(1,||Y||inf), per response; zero targets use tolerance.
+   uncentered supplied X/Y, penalized intercept; primal Newton-CG for p<=2*n,
+   signed dual coordinate descent with a bounded Newton fallback otherwise.
+   Both verify max dual KKT <= tolerance*min(1,||Y||inf), per response;
+   zero targets use tolerance.
    Diagnostics retain raw residuals. Iterations count Newton updates or dual sweeps.
    epsilon is in original response units.
-   Failed fits invalidate predictions; all repeated fits reuse allocated
-   scratch. */
+   Failed fits invalidate predictions. SVR grows reusable Newton scratch
+   on the first fallback at a larger width. */
 extern THD_regression *THD_regression_alloc(int n, int p, int q,
                                             const THD_regression_config *config,
                                             char *err, int nerr);

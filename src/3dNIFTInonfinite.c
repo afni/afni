@@ -27,20 +27,26 @@ static int brick_size(nifti_image *nim)
    return (int)nxyz;
 }
 
-/* Read exactly one brick in NIfTI storage order. Return physical values in
-   an owned float array for EDIT_substitute_brick. Raw I/O avoids libnifti's
-   nonfinite-to-zero pass. Byte swapping precedes interpretation and scaling. */
-static float *read_brick(znzFile fp, nifti_image *nim, int nxyz, int brick,
-                         void *raw, int zero_nan)
+/* Fill the caller's raw buffer with one brick in native byte order, or fail
+   on a short read. Direct I/O avoids libnifti's nonfinite-to-zero pass. */
+static void read_raw_brick(znzFile fp, nifti_image *nim, int nxyz, int brick,
+                           void *raw)
 {
-   float *out;
-   int i;
    size_t nbytes = (size_t)nxyz * nim->nbyper;
    if (znzread(raw, 1, nbytes, fp) != nbytes)
       ERROR_exit("Incomplete NIfTI payload at sub-brick %d", brick);
    if (nim->byteorder != nifti_short_order())
       nifti_swap_Nbytes(nxyz, nim->nbyper, raw);
+}
 
+/* Return scaled values in an owned float array for EDIT_substitute_brick.
+   Finite input that cannot be represented in float32 is an error. */
+static float *read_brick(znzFile fp, nifti_image *nim, int nxyz, int brick,
+                         void *raw, int zero_nan)
+{
+   float *out;
+   int i;
+   read_raw_brick(fp, nim, nxyz, brick, raw);
    out = (float *)malloc((size_t)nxyz * sizeof(float));
    if (!out) ERROR_exit("Cannot allocate sub-brick %d", brick);
    for (i = 0; i < nxyz; i++) {
@@ -58,6 +64,21 @@ static float *read_brick(znzFile fp, nifti_image *nim, int nxyz, int brick,
    return out;
 }
 
+/* Intersect the caller's byte mask with this brick's stored-value validity.
+   Start the mask at all ones. Inspect float64 directly: finite values outside
+   float32 range are still valid, and neither scaling nor rounding is needed. */
+static void update_mask(znzFile fp, nifti_image *nim, int nxyz, int brick,
+                         void *raw, byte *mask)
+{
+   int i;
+   read_raw_brick(fp, nim, nxyz, brick, raw);
+   for (i = 0; i < nxyz; i++) {
+      double stored = nim->datatype == DT_FLOAT32 ? ((float *)raw)[i]
+                                                  : ((double *)raw)[i];
+      if (!isfinite(stored)) mask[i] = 0;
+   }
+}
+
 int main(int argc, char **argv)
 {
    THD_3dim_dataset *header, *out;
@@ -65,25 +86,53 @@ int main(int argc, char **argv)
    znzFile fp;
    char *prefix = NULL, *input;
    void *raw;
-   int nxyz, brick, arg, zero_nan = 0;
+   int nxyz, brick, arg, zero_nan = 0, mask_mode = 0;
 
    if (argc == 1 || !strcmp(argv[1], "-help") || !strcmp(argv[1], "-h")) {
-      /* [2026.12.10] Explain how conversion and later BRIK reads handle NaNs. */
-      printf("Usage: 3dNIFTItoAFNI [-zero_nan] -prefix PREFIX input.nii[.gz]\n"
-             "Convert a floating-point NIfTI dataset to native AFNI HEAD/BRIK.\n"
-             "Use this program when NaN or Inf marks missing data in the input.\n"
+      printf("Usage: 3dNIFTInonfinite [-zero_nan] -prefix PREFIX input.nii[.gz]\n"
+             "       3dNIFTInonfinite -mask     -prefix PREFIX input.nii[.gz]\n"
+             "       3dNIFTInonfinite -mask_all -prefix PREFIX input.nii[.gz]\n"
+             "\n"
+             "Handle non-finite values (NaN and +/-Inf) in floating-point NIfTI data.\n"
+             "Use 3dcopy for routine NIfTI-to-AFNI conversion.\n"
+             "\n"
+             "Use this program when you need to:\n"
+             "  * Write a validity mask excluding non-finite voxels.\n"
+             "  * Exclude voxels with non-finite values at any TR.\n"
+             "  * Preserve NaN and Inf when writing an AFNI dataset.\n"
+             "  * Explicitly replace NaN values with zero during conversion.\n"
              "\n"
              "INPUT AND OUTPUT\n"
              "  Supply one single-file NIfTI-1 or NIfTI-2 image (.nii or .nii.gz).\n"
              "  Input can be a scalar 3D volume or a 4D time series stored as\n"
-             "  float32 or float64. Output bricks store float32 values.\n"
+             "  float32 or float64. Conversion writes float32 AFNI HEAD/BRIK.\n"
+             "  Mask modes write only a single byte-valued 3D HEAD/BRIK mask,\n"
+             "  preserving the input's spatial grid and orientation.\n"
+             "\n"
+             "MASK OPTIONS\n"
+             "  -mask            Write a validity mask for a single 3D volume.\n"
+             "                   1 = finite input; 0 = NaN, +Inf, or -Inf.\n"
+             "                   For multiple TRs, use -mask_all.\n"
+             "  -mask_all        Write one 3D validity mask across all input TRs.\n"
+             "                   1 = finite at EVERY TR.\n"
+             "                   0 = NaN, +Inf, or -Inf at ANY TR.\n"
+             "                   A single non-finite sample excludes that voxel\n"
+             "                   from the mask used across the entire time series.\n"
+             "                   A single-volume input is also accepted.\n"
+             "  These options are mutually exclusive and cannot be combined\n"
+             "  with -zero_nan. Finite zeros receive mask value 1; this is not\n"
+             "  a brain mask. No converted data copy is written in mask mode.\n"
+             "  Masks test stored values before NIfTI scaling or float32 conversion.\n"
+             "  AFNI_FLOATSCAN does not affect the mask. Input files are unchanged.\n"
              "\n"
              "OPTIONS\n"
              "  -prefix PREFIX   Required. Give the output dataset name, e.g.,\n"
              "                   sub01_bold. AFNI supplies the view and file suffixes.\n"
              "  -zero_nan        Write each input NaN as 0.0 in the output BRIK.\n"
              "                   By default, NaNs are preserved. Finite values and\n"
-             "                   infinities follow the usual NIfTI scaling in both modes.\n"
+             "                   infinities follow the usual NIfTI scaling with\n"
+             "                   or without -zero_nan.\n"
+             "  -overwrite       Allow replacement of an existing output dataset.\n"
              "  -help, -h        Show this help and the compile date.\n"
              "\n"
              "NOTES\n"
@@ -94,16 +143,23 @@ int main(int argc, char **argv)
              "  with zero in memory. Set AFNI_FLOATSCAN=NO for 3dInSync when its\n"
              "  -missing policy should see those values. Other programs may also\n"
              "  apply their own checks after loading.\n"
-             "* NIfTI scaling is applied once (stored value * slope + intercept).\n"
+             "* During conversion, NIfTI scaling is applied once\n"
+             "  (stored value * slope + intercept).\n"
              "  A zero slope disables scaling, including the intercept. Float64\n"
              "  values round to float32. A finite input that overflows the output\n"
              "  range produces an error. With a negative slope, infinities change sign.\n"
              "* For an N x 1 x 1 grid, set AFNI_WRITE_1D_AS_PREFIX=YES during\n"
-             "  conversion to request native HEAD/BRIK output.\n"
+             "  conversion or masking to request native HEAD/BRIK output.\n"
              "\n"
              "EXAMPLES\n"
-             "  Convert one subject's time series\n"
-             "    3dNIFTItoAFNI -prefix sub01_bold sub01_bold.nii.gz\n"
+             "  Create a validity mask from a 3D image\n"
+             "    3dNIFTInonfinite -mask -prefix valid_3D image.nii.gz\n"
+             "\n"
+             "  Exclude voxels with a non-finite value at any TR\n"
+             "    3dNIFTInonfinite -mask_all -prefix valid_all_TRs bold.nii.gz\n"
+             "\n"
+             "  Convert one subject's time series while preserving NaN and Inf\n"
+             "    3dNIFTInonfinite -prefix sub01_bold sub01_bold.nii.gz\n"
              "\n"
              "  For 3dInSync, convert each subject and put each resulting .HEAD\n"
              "  file in the InputFile column of subjects.txt. Then run\n"
@@ -111,16 +167,20 @@ int main(int argc, char **argv)
              "        -dataTableFile subjects.txt\n"
              "\n"
              "  To store zeros at the input NaN locations, use\n"
-             "    3dNIFTItoAFNI -zero_nan -prefix sub01_zero sub01_bold.nii.gz\n"
+             "    3dNIFTInonfinite -zero_nan -prefix sub01_zero sub01_bold.nii.gz\n"
              "\n"
-             "See also: 3dAFNItoNIFTI for conversion to NIfTI.\n");
+             "See also: 3dcopy for routine conversion; 3dAFNItoNIFTI for NIfTI output.\n");
       PRINT_COMPILE_DATE;
       return 0;
    }
-   mainENTRY("3dNIFTItoAFNI"); machdep(); AFNI_logger("3dNIFTItoAFNI",argc,argv);
+   mainENTRY("3dNIFTInonfinite"); machdep(); AFNI_logger("3dNIFTInonfinite",argc,argv);
    for (arg = 1; arg < argc && argv[arg][0] == '-'; arg++) {
       if (!strcmp(argv[arg], "-zero_nan"))
          zero_nan = 1;
+      else if (!strcmp(argv[arg], "-mask") || !strcmp(argv[arg], "-mask_all")) {
+         if (mask_mode) ERROR_exit("Supply only one of -mask and -mask_all");
+         mask_mode = !strcmp(argv[arg], "-mask") ? 1 : 2;
+      }
       else if (!strcmp(argv[arg], "-prefix")) {
          if (prefix || ++arg >= argc || argv[arg][0] == '-')
             ERROR_exit("Supply -prefix once with an output dataset name");
@@ -129,7 +189,10 @@ int main(int argc, char **argv)
          ERROR_exit("Unknown option: %s", argv[arg]);
    }
    if (!prefix || arg != argc - 1)
-      ERROR_exit("Usage: 3dNIFTItoAFNI [-zero_nan] -prefix PREFIX input.nii[.gz]");
+      ERROR_exit("Usage: 3dNIFTInonfinite [-zero_nan | -mask | -mask_all] "
+                 "-prefix PREFIX input.nii[.gz]");
+   if (mask_mode && zero_nan)
+      ERROR_exit("Cannot combine -zero_nan with -mask or -mask_all");
    input = argv[arg];
    if (!THD_filename_ok(prefix) || strlen(prefix) >= THD_MAX_PREFIX ||
        has_known_non_afni_extension(prefix))
@@ -140,6 +203,8 @@ int main(int argc, char **argv)
    fp = nifti_image_open(input, "rb", &nim);
    if (znz_isnull(fp)) ERROR_exit("Cannot open %s", input);
    nxyz = brick_size(nim);
+   if (mask_mode == 1 && MAX(nim->nt, 1) != 1)
+      ERROR_exit("-mask requires a single 3D volume; use -mask_all for multiple TRs");
    if (nim->iname_offset < (nim->nifti_type == NIFTI_FTYPE_NIFTI1_1 ? 352 : 544) ||
        (znz_off_t)nim->iname_offset != nim->iname_offset ||
        znzseek(fp, (znz_off_t)nim->iname_offset, SEEK_SET) < 0 ||
@@ -156,17 +221,33 @@ int main(int argc, char **argv)
       ERROR_exit("Output must be a native HEAD/BRIK dataset");
    if (!THD_ok_overwrite() && THD_is_ondisk(DSET_HEADNAME(out)))
       ERROR_exit("Output already exists: %s", DSET_HEADNAME(out));
-   if (!THD_copy_labeltable_atr(out->dblk, header->dblk))
+   if (!mask_mode && !THD_copy_labeltable_atr(out->dblk, header->dblk))
       ERROR_exit("Failed to copy label table from %s", input);
    tross_Copy_History(header, out);
-   tross_Make_History("3dNIFTItoAFNI", argc, argv, out);
+   tross_Make_History("3dNIFTInonfinite", argc, argv, out);
 
    raw = malloc((size_t)nxyz * nim->nbyper);
    if (!raw) ERROR_exit("Cannot allocate input buffer");
-   for (brick = 0; brick < DSET_NVALS(out); brick++) {
-      float *values = read_brick(fp, nim, nxyz, brick, raw, zero_nan);
-      EDIT_substitute_brick(out, brick, MRI_float, values);
-      DSET_BRICK_FACTOR(out, brick) = 0.0f;  /* physical values already */
+   if (mask_mode) {
+      byte *mask = (byte *)malloc((size_t)nxyz);
+      if (!mask) ERROR_exit("Cannot allocate validity mask");
+      memset(mask, 1, (size_t)nxyz);
+      for (brick = 0; brick < MAX(nim->nt, 1); brick++)
+         update_mask(fp, nim, nxyz, brick, raw, mask);
+      /* The result is one spatial mask, with no inherited time or statistics. */
+      EDIT_dset_items(out, ADN_nvals, 1, ADN_ntt, 0,
+                     ADN_type, HEAD_FUNC_TYPE, ADN_func_type, FUNC_FIM_TYPE,
+                     ADN_none);
+      EDIT_substitute_brick(out, 0, MRI_byte, mask);
+      EDIT_BRICK_TO_NOSTAT(out, 0);
+      EDIT_BRICK_LABEL(out, 0, mask_mode == 1 ? "finite_mask" : "finite_all_TRs");
+      DSET_BRICK_FACTOR(out, 0) = 0.0f;
+   } else {
+      for (brick = 0; brick < DSET_NVALS(out); brick++) {
+         float *values = read_brick(fp, nim, nxyz, brick, raw, zero_nan);
+         EDIT_substitute_brick(out, brick, MRI_float, values);
+         DSET_BRICK_FACTOR(out, brick) = 0.0f;  /* physical values already */
+      }
    }
    free(raw);
    znzclose(fp);

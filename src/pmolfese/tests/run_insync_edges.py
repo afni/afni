@@ -164,6 +164,8 @@ def main():
         for r in rows:
             p, pf = float(r[12]), float(r[15])
             check(1.0 / 30 - 1e-6 <= p <= 1.0 and p <= pf + 1e-9, "edge p-values")
+            for prob,z in [(p,float(r[13])),(pf,float(r[16]))]:
+                check(z>=0 and abs(math.erfc(z/math.sqrt(2))-prob)<2e-6, "edge Z calibration")
             check(abs(float(r[6]) - float(r[10]) - float(r[11])) < 1e-6, "Excess = ISC - NullMean")
 
         hdr, _ = table(os.path.join(work, "n1.frames.1D"))

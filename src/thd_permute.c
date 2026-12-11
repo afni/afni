@@ -1364,7 +1364,14 @@ float THD_perm_signed_z( float pval, float observed_stat, int tail )
    return (float)z ;
 }
 
-void THD_perm_result_finish( PERM_result *pr, unsigned char *mask )
+float THD_perm_evidence_z( float pval )
+{
+   /* 2026.12.11: Match AFNI's absolute FIZT threshold and make p=1 exactly
+      neutral despite qginv's approximation at .5. */
+   return pval==1.0f ? 0.0f : THD_perm_signed_z(pval,1.0f,PERM_TAIL_TWO) ;
+}
+
+static void perm_finish( PERM_result *pr, unsigned char *mask, int display )
 {
    int ii, tail ;
 
@@ -1385,9 +1392,24 @@ void THD_perm_result_finish( PERM_result *pr, unsigned char *mask )
       pr->p_unc[ii] = (float)pr->cnt_unc[ii] / (float)pr->nperm ;
       cmpval = (tail == PERM_TAIL_TWO) ? fabsf(pr->stat[ii]) : pr->stat[ii] ;
       pr->p_fwe[ii] = THD_perm_emp_pvalue(pr->max_null,pr->nperm,cmpval) ;
-      pr->z_unc[ii] = THD_perm_signed_z(pr->p_unc[ii],pr->stat[ii],tail) ;
-      pr->z_fwe[ii] = THD_perm_signed_z(pr->p_fwe[ii],pr->stat[ii],tail) ;
+      if( display && tail==PERM_TAIL_ONE ){
+         pr->z_unc[ii] = THD_perm_evidence_z(pr->p_unc[ii]) ;
+         pr->z_fwe[ii] = THD_perm_evidence_z(pr->p_fwe[ii]) ;
+      } else {
+         pr->z_unc[ii] = THD_perm_signed_z(pr->p_unc[ii],pr->stat[ii],tail) ;
+         pr->z_fwe[ii] = THD_perm_signed_z(pr->p_fwe[ii],pr->stat[ii],tail) ;
+      }
    }
+}
+
+void THD_perm_result_finish( PERM_result *pr, unsigned char *mask )
+{
+   perm_finish(pr,mask,0) ;
+}
+
+void THD_perm_result_finish_fizt( PERM_result *pr, unsigned char *mask )
+{
+   perm_finish(pr,mask,1) ;
 }
 
 /*--------------------------------------------------------------------------*/

@@ -72,6 +72,14 @@ awk -F '\t' 'function abs(x){return x<0?-x:x} /^#/ || $1=="Unit"{next}
 $2=="Flat"{if($4!=0)exit 1}
 $2=="X" && $3=="voxel_0"{if(abs($4-4/(7*sqrt(2/3)))>1e-6)exit 1;n++}
 END{if(n!=1)exit 1}' "$work/zcoef.coefficients.1D"
+# The full-data feature means must reproduce the exported center-only transform.
+"$mvpa" -mode encode "${common[@]}" -scale feature_center -design_columns X,Flat \
+  -score pattern -prefix "$work/center" -save_coefficients "$work/fcoef"
+awk -F '\t' '/^#/ || $1=="Unit"{next}
+{if($5!=1 || $6!=0)exit 1}
+$2=="X"{if($4!=0)exit 1;n++}
+$2=="Flat"{if($4!=5)exit 1;c++}
+END{if(n!=2 || c!=2)exit 1}' "$work/fcoef.preprocessing.1D"
 # Sample centering is a per-row transform; run centering saves each group's means.
 "$mvpa" -mode decode "${common[@]}" -scale sample_center -target_columns Y \
   -prefix "$work/sc" -save_coefficients "$work/scoef"

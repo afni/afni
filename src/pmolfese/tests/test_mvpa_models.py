@@ -89,7 +89,7 @@ with tempfile.TemporaryDirectory(prefix='mvpa_models_') as folder:
         assert len(result)==len(truth)*(len(labels) if mode=='classify' else 1)
         return result
     for mode in ['decode','classify']:
-        for scale in ['none','feature_zscore','sample_center']:
+        for scale in ['none','feature_zscore','feature_center','sample_center']:
             name=mode+'_'+scale;run(command(name,mode,['-scale',scale]));verify(name,mode)
         pipeline=['-nuisance_columns','Z,Z2','-select_features_grid','1,2','-pca_components_grid','1,2','-lambda_grid','.1,10','-inner_cv_column','Fold']
         name=mode+'_pipeline';run(command(name,mode,pipeline));res=verify(name,mode)
@@ -182,7 +182,7 @@ with tempfile.TemporaryDirectory(prefix='mvpa_models_') as folder:
                 '-mask',root/'mask.nii','-target_columns','Class' if mode=='classify' else 'Y,Y2,Y3',
                 '-save_model',name+'.model','-prefix',name,*extra]
     for mode in ['classify','decode']:
-        for scale in ['none','feature_zscore','sample_center']:
+        for scale in ['none','feature_zscore','feature_center','sample_center']:
             name='train_'+mode+'_'+scale
             run(train_command(name,mode,['-scale',scale]))
             assert (root/(name+'.model')).read_bytes()==(root/(mode+'_'+scale+'.model')).read_bytes()

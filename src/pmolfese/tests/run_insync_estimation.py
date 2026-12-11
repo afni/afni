@@ -261,8 +261,9 @@ def main():
         for metric in ('pearson','spearman'):
             tag='pairs_'+metric
             opts=['-correlation',metric,'-mask','flatmask.nii','-save_pairwise',tag+'.nii']
-            subprocess.run([program,'-quiet','-prefix',tag+'_isc.nii',*opts,
-                            '-dataTableFile','flatpairs.txt'],cwd=root,check=True,capture_output=True)
+            result=subprocess.run([program,'-prefix',tag+'_isc.nii',*opts,
+                                   '-dataTableFile','flatpairs.txt'],cwd=root,check=True,capture_output=True,text=True)
+            assert 'excluded 2 of 23 analyzed voxels' in result.stderr, result.stderr
             isc=image(root/(tag+'_isc.nii'))[1]; pair=image(root/(tag+'.nii'))[1]
             support=image(root/(tag+'.nii.3dISC.mask.nii.gz'))[1]
             close(isc[24:28],[1,0,3,0])

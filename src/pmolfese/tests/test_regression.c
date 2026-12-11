@@ -363,8 +363,8 @@ static int target_unit_tolerance_contract(void)
 
 static int svr_primal_contract(void)
 {
-   enum { N=100, P=8, Q=2, D=P+1 };
-   float x[N*P],y[N*Q],wide[N*N],prediction[N*Q];
+   enum { N=100, P=8, Q=2, D=P+1, WIDE=2*N+1 };
+   float x[N*P],y[N*Q],wide[N*WIDE],prediction[N*Q];
    double a[D*D],b[D*Q],coef[P*Q],bias[Q],saved[P*Q];
    double parameter[]={1,0};
    THD_regression_config cfg={THD_REG_SVR,1,0,0,10000,1e-8,parameter,NULL,NULL};
@@ -377,7 +377,7 @@ static int svr_primal_contract(void)
       x[i*P+P-1]=x[i*P];
       y[i*Q]=(float)(2+cos(i*.9)+.7*x[i*P+2]);y[i*Q+1]=2;
    }
-   m=THD_regression_alloc(N,P,Q,&cfg,err,sizeof(err));CHECK(m,err);
+   m=THD_regression_alloc(N,WIDE,Q,&cfg,err,sizeof(err));CHECK(m,err);
    CHECK(THD_regression_fit(m,x,y,N,P,Q,0,err,sizeof(err)),err);
    CHECK(THD_regression_coefficients(m,coef,bias,err,sizeof(err)),err);
    memset(a,0,sizeof(a));memset(b,0,sizeof(b));
@@ -407,6 +407,21 @@ static int svr_primal_contract(void)
    CHECK(THD_regression_fit(m,x,y,N,P,Q,0,err,sizeof(err)),err);
    CHECK(THD_regression_coefficients(m,coef,bias,err,sizeof(err)),err);
    CHECK(!memcmp(saved,coef,sizeof(saved)),"repeated primal SVR resets all fit scratch");
+   /* 2026.12.11: Padding with zero features leaves the quadratic optimum
+      unchanged while exercising the near-square SVR route. */
+   memset(wide,0,sizeof(wide));
+   for(i=0;i<N;i++)memcpy(wide+i*(N+3),x+i*P,P*sizeof(float));
+   CHECK(THD_regression_fit(m,wide,y,N,N+3,Q,0,err,sizeof(err)),err);
+   CHECK(THD_regression_get_state(m,&state,err,sizeof(err)),err);
+   for(j=0;j<P*Q;j++)CHECK(fabs(saved[j]-state.coef[j])<1e-7,"near-square SVR matches the dense reference");
+   CHECK(THD_regression_diagnostics(m)[0].iterations<100,"near-square SVR converges promptly");
+   memset(wide,0,sizeof(wide));
+   for(i=0;i<N;i++)memcpy(wide+i*WIDE,x+i*P,P*sizeof(float));
+   CHECK(THD_regression_fit(m,wide,y,N,WIDE,Q,0,err,sizeof(err)),err);
+   CHECK(THD_regression_get_state(m,&state,err,sizeof(err)),err);
+   dg=THD_regression_diagnostics(m);
+   CHECK(dg[0].iterations>256 && dg[0].iterations<=320,"wide SVR charges dual and Newton steps to one budget");
+   for(j=0;j<P*Q;j++)CHECK(fabs(saved[j]-state.coef[j])<1e-7,"wide SVR preserves both response fits");
    THD_regression_free(m);m=NULL;
 
    cfg.max_iterations=1;cfg.tolerance=1e-12;
@@ -419,11 +434,11 @@ static int svr_primal_contract(void)
 
    cfg.max_iterations=10000;cfg.tolerance=1e-10;parameter[0]=.001;parameter[1]=.1;
    m=THD_regression_alloc(N,N,Q,&cfg,err,sizeof(err));
-   dual=THD_regression_alloc(N,N,Q,&cfg,err,sizeof(err));CHECK(m && dual,err);
+   dual=THD_regression_alloc(N,WIDE,Q,&cfg,err,sizeof(err));CHECK(m && dual,err);
    memset(wide,0,sizeof(wide));
-   for(i=0;i<N;i++)for(j=0;j<P;j++)wide[i*N+j]=x[i*P+j];
+   for(i=0;i<N;i++)for(j=0;j<P;j++)wide[i*WIDE+j]=x[i*P+j];
    CHECK(THD_regression_fit(m,x,y,N,P,Q,0,err,sizeof(err)),err);
-   CHECK(THD_regression_fit(dual,wide,y,N,N,Q,0,err,sizeof(err)),err);
+   CHECK(THD_regression_fit(dual,wide,y,N,WIDE,Q,0,err,sizeof(err)),err);
    CHECK(THD_regression_coefficients(m,coef,bias,err,sizeof(err)),err);
    CHECK(THD_regression_get_state(dual,&state,err,sizeof(err)),err);
    for(j=0;j<P*Q;j++)CHECK(fabs(coef[j]-state.coef[j])<1e-8,"primal/dual SVR agree with a nonzero epsilon tube");
@@ -492,6 +507,21 @@ static int ridge_conditioning_contract(void)
       double expected=24/(16+1e-12)+(j?-1:1)*8*0x1p-16/(16*0x1p-32+1e-12);
       CHECK(fabs(b[j]-expected)<1e-8*fabs(expected),"ridge resolves near-collinear direction at requested lambda");
    }
+   /* 2026.12.11: Refit Y on cached factors, then change X in the same
+      buffer. Only the slope of the sign-reversed predictor should flip. */
+   {
+      double first[2]={b[0],b[1]};
+      for(i=0;i<8;i++)y[i]=2*y[i]+3;
+      CHECK(THD_ridge_fit(w,x,y,8,2,1,1e-12,THD_RIDGE_AUTO,err,sizeof(err)),err);
+      CHECK(THD_ridge_coefficients(w,b,intercept,err,sizeof(err)),err);
+      for(j=0;j<2;j++)CHECK(fabs(b[j]-2*first[j])<1e-7,"cached ridge factors use the new response");
+      CHECK(CLOSE(intercept[0],3),"cached ridge fit refreshes the intercept");
+      for(i=0;i<8;i++)x[i*2]=-x[i*2];
+      CHECK(THD_ridge_fit(w,x,y,8,2,1,1e-12,THD_RIDGE_AUTO,err,sizeof(err)),err);
+      CHECK(THD_ridge_coefficients(w,b,intercept,err,sizeof(err)),err);
+      CHECK(fabs(b[0]+2*first[0])<1e-7 && fabs(b[1]-2*first[1])<1e-7,
+            "refilled predictor buffer invalidates cached singular vectors");
+   }
    x[0]=NAN;
    CHECK(!THD_ridge_fit(w,x,y,8,2,1,1e-12,THD_RIDGE_AUTO,err,sizeof(err)),"bad SVD refit rejected");
    CHECK(!THD_ridge_coefficients(w,b,intercept,err,sizeof(err)),"bad SVD refit invalidates state");
@@ -520,6 +550,8 @@ static int elastic_small_alpha_contract(void)
    }
    m=THD_regression_alloc(N,P,1,&cfg,err,sizeof(err));CHECK(m,err);
    CHECK(THD_regression_fit(m,x,y,N,P,1,0,err,sizeof(err)),err);
+   CHECK(THD_regression_diagnostics(m)[0].warm_sweeps>0 && THD_regression_diagnostics(m)[0].warm_sweeps<=1000,
+         "EN continuation leaves 90 percent of the budget for the target");
    CHECK(THD_regression_diagnostics(m)[0].iterations<=10000,"EN path shares the total sweep cap");
    CHECK(THD_regression_coefficients(m,b,intercept,err,sizeof(err)),err);
    for(j=0;j<P;j++){
@@ -547,6 +579,12 @@ static int elastic_small_alpha_contract(void)
    m=THD_regression_alloc(N,P,1,&cfg,err,sizeof(err));CHECK(m,err);
    CHECK(!THD_regression_fit(m,x,y,N,P,1,0,err,sizeof(err)),"unfinished EN path rejects fit");
    CHECK(!THD_regression_predict(m,x,N,prediction,err,sizeof(err)),"unfinished path cannot publish predictions");
+   THD_regression_free(m);
+   /* One predictor needs exactly one sweep at the requested penalty. */
+   float simple_x[]={-1,1},simple_y[]={-2,2};
+   m=THD_regression_alloc(2,1,1,&cfg,err,sizeof(err));CHECK(m,err);
+   CHECK(THD_regression_fit(m,simple_x,simple_y,2,1,1,0,err,sizeof(err)),err);
+   CHECK(THD_regression_diagnostics(m)[0].warm_sweeps==0,"one-sweep fit skips continuation");
    THD_regression_free(m);return 0;
 }
 

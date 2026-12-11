@@ -259,11 +259,13 @@ void INSYNC_model_begin(INSYNC_model *m)
 }
 /* -save_pairwise: write one selection/ordered-condition pair-map job,
    support maps, model table, and runnable script; input arrays are borrowed. */
-void INSYNC_model_job(INSYNC_model *m,int id,int c,int d,THD_3dim_dataset *reference,float **maps,float *mask,float **support,int nsupport,int nvalid,const int *rows)
+void INSYNC_model_job(INSYNC_model *m,int id,int c,int d,THD_3dim_dataset *reference,float **maps,float *mask,float **support,int nsupport,int nvalid,int analyzed,const int *rows)
 {
    char job[96],base[THD_MAX_NAME],name[THD_MAX_NAME],pairs[128],table[128],script[128],maskfile[128],supportfile[128],fit[128];
    int i,j,k,p=0,saved_directory,nedge=m->nsub*(m->nsub-1)/2; THD_3dim_dataset *out; FILE *fp;
    const INSYNC_options *o=m->options;
+   if(!o->quiet) INFO_message("3dInSync: model sel%06d conditions %s/%s excluded %d of %d analyzed voxels",
+                              id,m->conditions[c],m->conditions[d],analyzed-nvalid,analyzed);
    if(!nvalid) MODEL_FAIL("sel%06d condition pair %d/%d has zero valid model support; bundle remains incomplete",id,c+1,d+1);
    jobbase(job,id,c,d); snprintf(pairs,sizeof(pairs),"%s.pairs.nii.gz",job); snprintf(maskfile,sizeof(maskfile),"%s.mask.nii.gz",job);
    snprintf(supportfile,sizeof(supportfile),"%s.support.nii.gz",job); snprintf(table,sizeof(table),"%s.table.txt",job);

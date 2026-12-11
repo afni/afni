@@ -303,7 +303,7 @@ def main():
                         if label==('MinPairTR_' if method=='pairwise' else 'MinLOOTR_')+cond+'_'+group: target=min(result[c]['overlap'] for c in comp)
                     if args.between_groups:
                         for ga,gb in itertools.combinations(sorted(members),2):
-                            cross=[result['pair',*sorted((a,b))] for a in members[ga] for b in members[gb]]
+                            cross=[result[('pair',*sorted((a,b)))] for a in members[ga] for b in members[gb]]
                             finite=[x for x in cross if math.isfinite(x['r'])]
                             rr=(weighted([x['r'] for x in finite],[x['used'] for x in finite],kind) if value('-summary_weight','equal')=='valid' else summary([x['r'] for x in finite],kind)) if finite else 0.
                             values={'CrossISC':rr,'CrossN':len(finite),'CrossValid':int(bool(finite)),

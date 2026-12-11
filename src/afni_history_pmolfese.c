@@ -55,23 +55,44 @@
 
 afni_history_struct pmolfese_history[] = {
 
+{ 10, DEC , 2026 , PJM , "3dMVPA" , MINOR , TYPE_ENHANCE,
+   "Add feature centering and improve near-square SVM/SVR and ridge fits.",
+   "Use -scale feature_center to subtract each predictor's training mean\n"
+   "in every CV split while preserving units. Saved models retain the means.\n"
+   "Use Newton-CG for SVM/SVR with up to two features per training row.\n"
+   "Give slow wider fits a Newton fallback within the iteration limit.\n"
+   "Reuse ridge SVD factors across tiny penalties on the same design.\n"
+   "Cap elastic-net warm starts at 10% of the total sweep budget and report\n"
+   "warm and final sweeps separately. For upper-tail permutation maps,\n"
+   "p=1 gives Z=0 and p=0.05 gives Z=1.96 with absolute AFNI thresholding.\n"
+   "Document NaN-preserving NIfTI imports."
+} ,
+
 { 10, DEC , 2026 , PJM , "3dInSync" , MAJOR , TYPE_BUG_FIX,
    "Fix leave-one-out bootstrap intervals and pair counts for flat series.",
    "Resample observed subject scores for leave-one-out (LOO) intervals so\n"
    "duplicate draws cannot put a subject in its own reference. Exclude\n"
    "undefined correlations from pairwise ISC and its reported count. Write\n"
-   "a mask for each whole-input 3dISC fit requiring all modeled pairs.\n"
+   "a mask for each whole-input 3dISC fit requiring all modeled pairs and\n"
+   "report excluded voxels. Document nan for undefined matrix entries.\n"
    "Keep LOO references in double precision and clamp correlations to\n"
-   "+/-0.999999 before the Fisher transform. Clarify upper-tail Z thresholds,\n"
-   "float16 rank ties, edge normalization and NaN-preserving NIfTI input."
+   "+/-0.999999 before the Fisher transform. Upper-tail Z maps now match\n"
+   "3dMVPA: p=1 gives Z=0. For p=0.05 use 1.96 with absolute AFNI\n"
+   "thresholding in place of the old positive-tail cutoff of 1.645.\n"
+   "Empirical probabilities are unchanged. Record that LOO bootstrap\n"
+   "intervals condition on the observed references. Clarify float16 rank\n"
+   "ties, edge normalization and NaN-preserving NIfTI input."
 } ,
 
-{ 10, DEC , 2026 , PJM , "3dNIFTItoAFNI" , SUPER , TYPE_NEW_PROG,
-   "Convert floating-point NIfTI to HEAD/BRIK while preserving NaNs.",
+{ 10, DEC , 2026 , PJM , "3dNIFTInonfinite" , SUPER , TYPE_NEW_PROG,
+   "Handle non-finite NIfTI values: validity masks and NaN preservation.",
    "Read scalar 3D or 4D float32/float64 .nii and .nii.gz images.\n"
    "Apply NIfTI scaling once and write float32 bricks so programs such as\n"
    "3dInSync can distinguish missing samples from genuine zeros.\n"
-   "Use AFNI_FLOATSCAN=NO when reading the resulting HEAD/BRIK."
+   "Use AFNI_FLOATSCAN=NO when reading the resulting HEAD/BRIK. Document\n"
+   "the standard -overwrite option in the help. Write a 3D validity mask\n"
+   "with -mask, or exclude voxels non-finite at any TR with -mask_all.\n"
+   "Use 3dcopy for routine NIfTI-to-AFNI conversion."
 } ,
 
 /* PR #1067 */

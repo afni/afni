@@ -220,7 +220,8 @@ def main():
             ('zero',{},lambda v:[row.__setitem__(2,0.) for row in v],'zero peak'),
             ('signed',{},lambda v:v[2].__setitem__(2,-1.),'nonnegative'),
             ('nan',{},lambda v:v[2].__setitem__(2,float('nan')),'finite'),
-            ('basis',{'StimBots':'1,3'},None,'multiple columns'),
+            ('inconsistent_basis',{'StimBots':'1,3'},None,'ColumnGroups disagrees'),
+            ('basis',{'StimBots':'1,3','ColumnGroups':'-1,1,1,2'},None,'multiple columns'),
         ]:
             path=matrix(name+'.xmat',attrs,transform)
             run(table=table(name+'.txt',['X.full.xmat.1D',path]+['X.full.xmat.1D']*4),error=error)

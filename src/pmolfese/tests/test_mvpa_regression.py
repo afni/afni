@@ -165,6 +165,9 @@ def preprocess(x,train,z=None,scale='feature_zscore',y=None,count=None):
     if scale=='feature_zscore':
         m=mean([a[i] for i in train]);sd=[math.sqrt(sum((a[i][j]-m[j])**2 for i in train)/len(train)) for j in range(p)]
         a=[[f32((v-m[j])/sd[j]) if sd[j]>1e-10 else 0 for j,v in enumerate(row)] for row in a]
+    elif scale=='feature_center':
+        m=mean([a[i] for i in train])
+        a=[[f32(v-m[j]) for j,v in enumerate(row)] for row in a]
     else:a=[[f32(v) for v in row] for row in a]
     if count:
         ranks=[];yy,_=centered([y[i] for i in train])
@@ -222,6 +225,32 @@ def main():
                     '-design_columns' if encoding else '-target_columns',','.join(names) if encoding else 'Y0,Y1',
                     '-mask','ymask.nii' if encoding else 'mask.nii','-reg_tol','1e-9','-reg_max_iter','50000']+(
                     ['-partition_column','Split','-inner_cv_column','Run'] if fixed else ['-cv_column','Run'])+(['-score','pattern'] if encoding else [])
+        # Large offsets exercise the penalized SVR intercept. Recompute the means
+        # independently for each inner split and for the final outer fit.
+        shifted=[[f32(10000*(j+1)+v) for j,v in enumerate(row)] for row in x]
+        nifti('offset.nii',shifted);table('offset.1D',xx=shifted,xf='offset.nii')
+        args=base('svr',True);args[args.index('@samples.1D')]='@offset.1D'
+        options,params=METHODS['svr']
+        run(args+options+['-scale','feature_center','-tune_metric','MSE','-prefix','offset','-save_predictions','offset.pred'])
+        train=[i for i in range(n) if groups[i]!=3];test=[i for i in range(n) if groups[i]==3]
+        candidates=read('offset.regression_candidates.1D')
+        assert len(candidates)==len(params)
+        losses=[]
+        for candidate,param in zip(candidates,params):
+            truth=[];predicted=[]
+            for g in range(3):
+                tr=[i for i in train if groups[i]!=g];te=[i for i in train if groups[i]==g]
+                xx=preprocess(shifted,tr,scale='feature_center')
+                model,_=fit('svr',[xx[i] for i in tr],[y[i] for i in tr],param)
+                truth.extend(y[i] for i in te);predicted.extend(model([xx[i] for i in te]))
+            mse=sum((v-w)**2 for row,pr in zip(truth,predicted) for v,w in zip(row,pr))/(len(truth)*q)
+            close(candidate['InnerLoss'],mse);losses.append(mse)
+        xx=preprocess(shifted,train,scale='feature_center')
+        model,_=fit('svr',[xx[i] for i in train],[y[i] for i in train],params[losses.index(min(losses))])
+        audit=read('offset.pred')
+        for i,values in zip(test,model([xx[i] for i in test])):
+            for o,v in enumerate(values):
+                close(next(r['Predicted'] for r in audit if r['Response']==f'Y{o}' and r['Sample']==f't{i}'),v)
         # Every nested candidate loss and selected held-out prediction matches an independent solver.
         for method,(options,params) in METHODS.items():
             for metric in ['normalized_mse','MAE','RMSE','MSE']:
@@ -251,6 +280,8 @@ def main():
                         close(d['MAE'],sum(abs(y[i][o]-pr[o]) for i,pr in zip(test,expected_pred))/len(test))
                         close(d['RMSE'],math.sqrt(sum((y[i][o]-pr[o])**2 for i,pr in zip(test,expected_pred))/len(test)))
                         if method=='elastic_net':
+                            assert int(d['Iterations']) == int(d['WarmSweeps']) + int(d['FinalSweeps'])
+                            assert 0 <= int(d['WarmSweeps']) <= 5000 and int(d['FinalSweeps']) > 0
                             sparse=[r for r in read(tag+'.sparse_features.1D') if r['Response']==response and r['CVFold']==fold]
                             assert len(sparse)==p
                             for j,r in enumerate(sparse):assert r['Feature']==f'voxel_{j}';close(r['Coefficient'],beta[j][o]);assert int(r['Selected'])==(beta[j][o]!=0)
