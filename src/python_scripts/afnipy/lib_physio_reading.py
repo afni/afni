@@ -440,6 +440,7 @@ Each ts_obj is now held as a value to the data[LABEL] dictionary here
 
         self.do_slibase_out  = False   # only modern slice/vol regressor *.1D
         self.do_interact     = False   # only automatic peak/trough est
+        self.do_pad_phys2epi = False   # allow padding to the EPI duration
         self.exit_on_rag     = True    # exit if raggedness in data files?
         self.exit_on_nan     = True    # exit if NaN values in data files?
         self.exit_on_null    = True    # exit if null values in data files?
@@ -816,6 +817,7 @@ Each ts_obj is now held as a value to the data[LABEL] dictionary here
         self.rvt_shift_list   = copy.deepcopy(AD['rvt_shift_list'])
         self.rvtrrf_shift_list = copy.deepcopy(AD['rvtrrf_shift_list'])
         self.do_interact      = AD['do_interact']
+        self.do_pad_phys2epi  = AD['do_pad_phys2epi']
         self.do_slibase_out   = AD['do_slibase_out']
     # -----------------------
 
@@ -1045,8 +1047,12 @@ Each ts_obj is now held as a value to the data[LABEL] dictionary here
     def check_end_time_phys_ge_final_slice(self, label):
         """Check if the final EPI slice is covered by the label's physio
         time series, using last_sample_time and the endpoint tolerance from
-        lpf.find_vol_slice_times(...). This essentially determines if it
-        makes sense to continue with the calculation.
+        lpf.find_vol_slice_times(...). If physio coverage is short of the EPI
+        duration by one slice or less, it will be extrapolated automatically.
+        Padded is done by repeating the final physio value. More non-covered
+        slices require '-do_pad_phys2epi Yes', which extends the recording 
+        end_time to duration_vol on the physio sampling grid. Only short
+        extensions are intended; each padding operation produces a warning.
         """
 
         if not(self.have_label(label)) :
@@ -1066,11 +1072,77 @@ Each ts_obj is now held as a value to the data[LABEL] dictionary here
         print("   physio last sample   : {:0.6f}".format(phys_last_sample_time))
         print("   final MRI slice time : {:0.6f}".format(mri_end_time))
 
-        if mri_end_time - phys_last_sample_time > EPS :
+        # check about how many EPI slices are missing from physio coverage
+        slice_times = np.unique(self.vol_slice_times)
+        epi_times = np.arange(self.vol_nv)[:, None]*self.vol_tr + slice_times
+        n_missing = np.count_nonzero(epi_times - phys_last_sample_time > EPS)
+        if n_missing > 1 and not(self.do_pad_phys2epi) :
             ab.EP1(" -- Final duration problem ({}) -- ".format(label))
+            ab.EP1("{} distinct slice acquisition times lack {} physio; "
+                   "use '-do_pad_phys2epi Yes' to pad to EPI duration"
+                   "".format(n_missing, label))
             return False
+
+        tsobj = self.data[label]
+        if self.do_pad_phys2epi :
+            # end_time is the recording boundary, not the last sample time.
+            n_intervals = (self.duration_vol-tsobj.start_time)/tsobj.samp_delt
+            nt = int(np.ceil(np.nextafter(n_intervals, -np.inf)))
+        elif n_missing == 1 :
+            n_intervals = (mri_end_time-tsobj.start_time)/tsobj.samp_delt
+            nt = int(np.ceil(np.nextafter(n_intervals, -np.inf))) + 1
         else:
             return True
+
+        if self.pad_phys_time_series(label, nt) :
+            return False
+        if mri_end_time - tsobj.last_sample_time > EPS :
+            ab.EP1("{} physio grid at the EPI end cannot match the final slice "
+                   "within the sampling tolerance".format(label))
+            return False
+        return True
+
+    def pad_phys_time_series(self, label, nt):
+        """Extend a physio recording by repeating its final sample value.
+
+        Parameters
+        ----------
+        label : str
+            Physio input to extend: 'card' or 'resp'.
+        nt : int
+            Required total number of samples on the existing physio grid.
+            Recordings that are already this long are left unchanged.
+
+        Returns
+        -------
+        is_fail : int
+            0 for success or no extension, nonzero for an empty recording
+            that has no final sample value to repeat.
+
+        Notes
+        -----
+        Intended only for short tail extensions. Existing samples and the
+        sampling interval are preserved. Update ts_orig, tvalues and
+        indices_vol, and warn with the added duration and sample count.
+        No peaks or troughs are estimated or changed. Their normal processing
+        remains later in the pipeline. start_time is unchanged; end_time,
+        last_sample_time and duration_ts_orig reflect the added samples.
+        """
+
+        tsobj = self.data[label]
+        n_orig = tsobj.n_ts_orig
+        if nt <= n_orig :
+            return 0
+        if n_orig == 0 :
+            ab.EP1("cannot pad empty {} physio data".format(label))
+            return 1
+
+        tsobj.ts_orig = np.pad(tsobj.ts_orig, (0, nt-n_orig), mode='edge')
+        tsobj.tvalues = tsobj.start_time + np.arange(nt)*tsobj.samp_delt
+        tsobj.indices_vol = tsobj.get_indices_vol_duration()
+        ab.WP("({}) Padded physio by {:.6f} s ({} samples), repeating the final value"
+              "".format(label, (nt-n_orig)*tsobj.samp_delt, nt-n_orig))
+        return 0
 
     def have_label(self, label):
         """Do we appear to have a 'label' data obj?"""

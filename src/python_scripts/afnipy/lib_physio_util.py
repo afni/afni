@@ -50,7 +50,7 @@ EPS : float
         ab.EP1("For EPS calc, bad (non-pos) fac: {}".format(fac))
         return BAD_RETURN
             
-    EPS = 1.1 * delt / 2.0
+    EPS = fac * delt / 2.0
 
     return 0, EPS
 

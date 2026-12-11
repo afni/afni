@@ -257,7 +257,7 @@ all_ind : list
     # slightly generous epsilon
     is_fail, EPS = lpu.calc_sample_series_eps( samp_delt )
     if is_fail :
-        return False
+        sys.exit(5)
 
     all_ind  = []                   # init: empty list of indices
     start    = 0                    # init: first index in tvals
