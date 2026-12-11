@@ -234,6 +234,7 @@ DOPTS = {
     'prefilt_win_card'  : DEF_prefilt_win_card,  # (num) window size for dnsmpl
     'prefilt_win_resp'  : DEF_prefilt_win_resp,  # (num) window size for dnsmpl
     'do_interact'       : 'No',      # (str) Yes/1 or No/0 -> bool after parsing
+    'do_pad_phys2epi'   : 'No',      # (str) allow padding to the EPI duration
     'do_slibase_out'    : 'No',      # (str) Yes/1 or No/0 -> bool after parsing
     'dset_epi'          : None,      # (str) name of MRI dset, for vol pars
     'dset_tr'           : None,      # (float) TR of MRI

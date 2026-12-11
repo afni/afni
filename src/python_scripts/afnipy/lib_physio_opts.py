@@ -154,6 +154,18 @@ off, if preferable.
                        a file containing a single column of slice times.
                        (def: {dset_slice_pattern})
 
+  -do_pad_phys2epi DPP :Allow extrapolation of short physio recordings to
+                       the end of the EPI duration by repeating the final
+                       physio sample value.
+                       With No, only one missing slice acquisition time is
+                       extrapolated automatically; more missing times cause
+                       an error. Simultaneous multiband slices count once.
+                       Extrapolation produces a warning. Existing samples
+                       are retained, and longer recordings are not trimmed.
+                       Probably only use for short extrapolation, if any.
+                       Allowed values are: Yes, 1, No, 0
+                       (def: '{do_pad_phys2epi}')
+
 
 * Main output options like directory and file naming:
 
@@ -1559,6 +1571,9 @@ class InOpts:
 
         self.add_opt('do_interact', 1, 'yesno',
                      'enable interactive peak/trough editing')
+
+        self.add_opt('do_pad_phys2epi', 1, 'yesno',
+                     'allow extrapolation of physio to the EPI duration')
 
         self.add_opt('do_slibase_out', 1, 'yesno',
                      'write old-style slibase regressors')
