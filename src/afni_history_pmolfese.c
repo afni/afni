@@ -84,13 +84,15 @@ afni_history_struct pmolfese_history[] = {
    "ties, edge normalization and NaN-preserving NIfTI input."
 } ,
 
-{ 10, DEC , 2026 , PJM , "3dNIFTItoAFNI" , SUPER , TYPE_NEW_PROG,
-   "Convert floating-point NIfTI to HEAD/BRIK while preserving NaNs.",
+{ 10, DEC , 2026 , PJM , "3dNIFTInonfinite" , SUPER , TYPE_NEW_PROG,
+   "Handle non-finite NIfTI values: validity masks and NaN preservation.",
    "Read scalar 3D or 4D float32/float64 .nii and .nii.gz images.\n"
    "Apply NIfTI scaling once and write float32 bricks so programs such as\n"
    "3dInSync can distinguish missing samples from genuine zeros.\n"
    "Use AFNI_FLOATSCAN=NO when reading the resulting HEAD/BRIK. Document\n"
-   "the standard -overwrite option in the help."
+   "the standard -overwrite option in the help. Write a 3D validity mask\n"
+   "with -mask, or exclude voxels non-finite at any TR with -mask_all.\n"
+   "Use 3dcopy for routine NIfTI-to-AFNI conversion."
 } ,
 
 /* PR #1067 */

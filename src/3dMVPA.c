@@ -271,7 +271,7 @@ static void usage_3dMVPA( void )
 "                         For imports (e.g., fMRIPrep derivatives) that use NaN/Inf\n"
 "                         as missing markers, ordinary NIfTI reads can yield zero.\n"
 "                         To preserve them for the finite-input check, convert with\n"
-"                         3dNIFTItoAFNI and read the .HEAD with AFNI_FLOATSCAN=NO.\n"
+"                         3dNIFTInonfinite and read the .HEAD with AFNI_FLOATSCAN=NO.\n"
 "                         A subject-level table with Xmat and whole-bucket\n"
 "                         InputFile columns is expanded to the same sample\n"
 "                         representation before analysis.\n"

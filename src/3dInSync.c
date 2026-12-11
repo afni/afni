@@ -153,7 +153,7 @@ static void usage_3dInSync(void)
 "  If your NIfTI files use NaN or Inf to mark missing samples, the standard\n"
 "  NIfTI reader can replace them with zero before -missing is applied.\n"
 "  Convert each such input first. For example, for sub01_bold.nii.gz run\n"
-"    3dNIFTItoAFNI -prefix sub01_bold sub01_bold.nii.gz\n"
+"    3dNIFTInonfinite -prefix sub01_bold sub01_bold.nii.gz\n"
 "  Use the resulting .HEAD file in your data table's InputFile column and\n"
 "  run 3dInSync with AFNI_FLOATSCAN=NO. This preserves the distinction\n"
 "  between missing samples and genuine zeros.\n"
