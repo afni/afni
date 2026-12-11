@@ -269,14 +269,20 @@ times can be useful in those calculations.
 
     @property
     def duration_ts_orig(self):
-        """The total amount of time (in sec) in the original time series."""
+        """Physio duration (s): number of samples times sampling interval."""
         return self.n_ts_orig * self.samp_delt
 
     @property
     def end_time(self):
-        """The end time (in sec) of the original time series, starting from
-        the start_time."""
+        """Physio recording end time (s): start_time plus duration_ts_orig."""
         return self.start_time + self.duration_ts_orig
+
+    @property
+    def last_sample_time(self):
+        """Time of last physio sample (s), relative to EPI start."""
+        if self.n_ts_orig == 0:
+            raise ValueError("An empty time series has no last sample")
+        return self.start_time + (self.n_ts_orig - 1) * self.samp_delt
 
     @property
     def start_phys_idx(self):
@@ -1037,11 +1043,10 @@ Each ts_obj is now held as a value to the data[LABEL] dictionary here
             return True
 
     def check_end_time_phys_ge_final_slice(self, label):
-        """Check if the 'label' physio time series's end time (which is offset
-        by the start_time parameter) is greater than or equal to the
-        time at which the final slice of the volumetric data (= MRI)
-        is acquired.  This essentially determines if it makes sense to
-        continue with the calculation.
+        """Check if the final EPI slice is covered by the label's physio
+        time series, using last_sample_time and the endpoint tolerance from
+        lpf.find_vol_slice_times(...). This essentially determines if it
+        makes sense to continue with the calculation.
         """
 
         if not(self.have_label(label)) :
@@ -1051,13 +1056,17 @@ Each ts_obj is now held as a value to the data[LABEL] dictionary here
         start_time    = self.start_time
         phys_end_time = self.data[label].end_time
         mri_end_time  = self.vol_final_slice_time
+        phys_last_sample_time = self.data[label].last_sample_time
+        is_fail, EPS = lpu.calc_sample_series_eps( self.data[label].samp_delt )
+        if is_fail :
+            return False
 
         print("++ ({}) Start time physio : {:0.6f}".format(label, start_time))
         print("++ ({}) End times of physio and MRI:".format(label))
-        print("   physio end time      : {:0.6f}".format(phys_end_time))
+        print("   physio last sample   : {:0.6f}".format(phys_last_sample_time))
         print("   final MRI slice time : {:0.6f}".format(mri_end_time))
 
-        if phys_end_time < mri_end_time :
+        if mri_end_time - phys_last_sample_time > EPS :
             ab.EP1(" -- Final duration problem ({}) -- ".format(label))
             return False
         else:

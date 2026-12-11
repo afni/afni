@@ -10,6 +10,53 @@ from   afnipy import lib_physio_outliers as lpo
 
 # ===========================================================================
 
+def calc_sample_series_eps(delt, fac=1.1):
+    """There is a criterion for checking if the physio data covers
+enough of the EPI data, by looking at the start times of the final
+physio sample and the final EPI slice. Basically, we want to see if
+the following is True, in which case there would be a failure to
+proceed:
+
+  EPI_end_time - phys_end_time > EPS
+
+... where EPS has to be defined.  This function defines EPS. It exists
+because that condition is used in a couple places.
+
+Parameters
+----------
+delt : float
+    physical value of a sampling interval (units: s), probably of physio
+    data
+fac : float
+    float factor to multiply the tolerance a bit; default is chosen to
+    be a bit generous for final matching
+
+Returns
+-------
+is_fail : int
+    0 for success, nonzero for failure
+EPS : float
+    epsilon value to be output, and used as described above
+
+    """
+
+    BAD_RETURN = (-1, 0.0)
+
+    if not(delt > 0.0 ) :
+        ab.EP1("For EPS calc, bad (non-pos) delt: {}".format(delt))
+        return BAD_RETURN
+
+    if not(fac > 0.0 ) :
+        ab.EP1("For EPS calc, bad (non-pos) fac: {}".format(fac))
+        return BAD_RETURN
+            
+    EPS = 1.1 * delt / 2.0
+
+    return 0, EPS
+
+
+# ===========================================================================
+
 def calc_interval_stats_perc(A, samp_delt=None, 
                              all_perc = (10, 25, 40, 50, 60, 75, 90),
                              verb=0 ):
