@@ -652,6 +652,7 @@ const char * THD_preprocess_name( int method )
    switch( method ){
      case THD_PREP_NONE:           return "none" ;
      case THD_PREP_FEATURE_ZSCORE: return "feature_zscore" ;
+     case THD_PREP_FEATURE_CENTER: return "feature_center" ;
      case THD_PREP_SAMPLE_CENTER:  return "sample_center" ;
      case THD_PREP_RUN_CENTER:     return "run_center" ;
    }
@@ -664,7 +665,7 @@ int THD_preprocess_parse( const char *name, int *method, char *err, int nerr )
    if( err!=NULL && nerr>0 ) err[0]='\0' ;
    if( name==NULL || method==NULL )
      return pp_error(err,nerr,"preprocessing needs a method name and output") ;
-   for( mm=THD_PREP_NONE ; mm<=THD_PREP_RUN_CENTER ; mm++ )
+   for( mm=THD_PREP_NONE ; mm<=THD_PREP_FEATURE_CENTER ; mm++ )
      if( strcasecmp(name,THD_preprocess_name(mm))==0 ){ *method=mm ; return 1 ; }
    return pp_error(err,nerr,"unknown preprocessing method '%s'",name) ;
 }
@@ -745,7 +746,7 @@ static int pp_refit( THD_preprocessor *p, int method, const float *x,
    p->ngroup=0 ; p->nconstant=0 ;
    if( method==THD_PREP_NONE || method==THD_PREP_SAMPLE_CENTER ) return 1 ;
 
-   if( method==THD_PREP_FEATURE_ZSCORE ){
+   if( method==THD_PREP_FEATURE_ZSCORE || method==THD_PREP_FEATURE_CENTER ){
      p->ngroup=1 ;
      memset(p->center,0,sizeof(double)*(size_t)nfeature) ;
      memset(p->constant,0,sizeof(unsigned char)*(size_t)nfeature) ;
@@ -754,6 +755,9 @@ static int pp_refit( THD_preprocessor *p, int method, const float *x,
        for( jj=0 ; jj<nfeature ; jj++ ) p->center[jj]+=row[jj] ;
      }
      for( jj=0 ; jj<nfeature ; jj++ ) p->center[jj]/=(double)nfit ;
+     /* 2026.12.11: Center-only fits stop at the training means, which
+        preserves the units of held-out deviations even for flat training features. */
+     if( method==THD_PREP_FEATURE_CENTER ) return 1 ;
      for( jj=0 ; jj<nfeature ; jj++ ){
        double ss=0.0,tol ;
        for( ii=0 ; ii<nfit ; ii++ ){
@@ -904,6 +908,7 @@ static int pp_apply( const THD_preprocessor *p, const float *x,
      for( jj=0 ; jj<nfeature ; jj++ ){
        double value ;
        if( p->method==THD_PREP_NONE ) value=row[jj] ;
+       else if( p->method==THD_PREP_FEATURE_CENTER ) value=(double)row[jj]-p->center[jj] ;
        else if( p->method==THD_PREP_FEATURE_ZSCORE )
          value=p->constant[jj]?0.0:((double)row[jj]-p->center[jj])/p->scale[jj] ;
        else if( p->method==THD_PREP_SAMPLE_CENTER ) value=(double)row[jj]-rowmean ;
@@ -2087,10 +2092,17 @@ static int frozen_alloc_fields(THD_mvpa_frozen_ridge *m)
 #undef FALLOC
    return 1;
 }
+/* A saved model can apply these transforms without a test sample's run ID. */
+static int frozen_scale_supported(int scale)
+{
+   return scale==THD_PREP_NONE || scale==THD_PREP_FEATURE_CENTER ||
+          scale==THD_PREP_FEATURE_ZSCORE || scale==THD_PREP_SAMPLE_CENTER;
+}
+
 static THD_mvpa_frozen_ridge *frozen_alloc(int p,int q,int k,int scale,int ns,int pc,int ncomp)
 {
    THD_mvpa_frozen_ridge *m;size_t width=pc?(ncomp?ncomp:1):ns;
-   if(p<1 || q<1 || k<0 || ns<1 || ns>p || pc<0 || pc>1 || ncomp<0 || ncomp>ns || (!pc && ncomp) || scale<0 || scale>THD_PREP_SAMPLE_CENTER ||
+   if(p<1 || q<1 || k<0 || ns<1 || ns>p || pc<0 || pc>1 || ncomp<0 || ncomp>ns || (!pc && ncomp) || !frozen_scale_supported(scale) ||
       (size_t)p>SIZE_MAX/sizeof(double)/(size_t)(k?k:1) || (size_t)ns>SIZE_MAX/sizeof(double)/(size_t)(ncomp?ncomp:1) || width>SIZE_MAX/sizeof(double)/(size_t)q)return NULL;
    m=calloc(1,sizeof(*m));if(!m)return NULL;
    m->p=p;m->q=q;m->k=k;m->scale=scale;m->ns=ns;m->pc=pc;m->ncomp=ncomp;m->width=(int)width;
@@ -2108,7 +2120,8 @@ static THD_mvpa_frozen_ridge *freeze_pipeline(const THD_preprocessor *prep,
    if(!m){pp_error(err,nerr,"cannot allocate frozen pipeline");return NULL;}
    for(i=0;i<p;i++){
       m->constant[i]=prep->method==THD_PREP_FEATURE_ZSCORE?prep->constant[i]:0;
-      m->center[i]=prep->method==THD_PREP_FEATURE_ZSCORE?prep->center[i]:0;
+      if(prep->method==THD_PREP_FEATURE_ZSCORE || prep->method==THD_PREP_FEATURE_CENTER)
+         m->center[i]=prep->center[i];
       m->sd[i]=prep->method==THD_PREP_FEATURE_ZSCORE?prep->scale[i]:1;
    }
    for(i=0;i<ns;i++)m->index[i]=selection?selection->indices[i]:i;
@@ -2152,6 +2165,7 @@ static int frozen_predict_rows(const THD_mvpa_frozen_ridge *m,const float *x,int
       for(j=0;j<p;j++){
          double v=row[j];
          if(m->scale==THD_PREP_FEATURE_ZSCORE)v=m->constant[j]?0:((double)row[j]-m->center[j])/m->sd[j];
+         else if(m->scale==THD_PREP_FEATURE_CENTER)v-=m->center[j];
          else if(m->scale==THD_PREP_SAMPLE_CENTER)v-=mean;
          if(!isfinite(v) || fabs(v)>FLT_MAX){pp_error(err,nerr,"saved-model scaling exceeds float range");return 0;}
          row[j]=(float)v;
@@ -2283,7 +2297,7 @@ static int model_validate(const THD_mvpa_model *m)
    for(i=0;i<m->nunit;i++){
       const THD_mvpa_model_unit *u=m->unit+i;const THD_mvpa_frozen_ridge *a=u->fit;
       if(!a || !u->label || !*u->label || strlen(u->label)>65535 || !u->feature || u->nfeature<1 || u->nfeature>nvox ||
-         a->p!=u->nfeature || a->q!=m->nresponse || a->k!=m->ncovariate || a->scale<0 || a->scale>THD_PREP_SAMPLE_CENTER ||
+         a->p!=u->nfeature || a->q!=m->nresponse || a->k!=m->ncovariate || !frozen_scale_supported(a->scale) ||
          a->ns<1 || a->ns>a->p || a->pc<0 || a->pc>1 || a->ncomp<0 || a->ncomp>a->ns || (!a->pc && a->ncomp) ||
          a->width!=(a->pc?(a->ncomp?a->ncomp:1):a->ns) || (a->pc && (m->ntrain<2 || a->ncomp>=m->ntrain)) || !model_unique_indices(u->feature,u->nfeature,nvox) || !model_unique_indices(a->index,a->ns,a->p))return 0;
       for(j=0;j<a->p;j++)if(a->constant[j]<0 || a->constant[j]>1 || !isfinite(a->sd[j]) || a->sd[j]<=0)return 0;
@@ -2348,7 +2362,7 @@ static int model_read_body(FILE *fp,THD_mvpa_model *m,int version)
       if(!model_tag(fp,"UNIT") || !model_int(fp,&u->id) || !model_int(fp,&u->nfeature) || u->nfeature<1 || !model_room(fp,u->nfeature) || !(u->label=model_string(fp)))return 0;
       u->feature=malloc(sizeof(int)*(size_t)u->nfeature);if(!u->feature || !model_int_array(fp,"FEATURES",u->feature,u->nfeature,0) || !model_tag(fp,"PIPELINE"))return 0;
       for(j=0;j<7;j++)if(!model_int(fp,d+j))return 0;
-      if(d[0]!=u->nfeature || d[1]!=m->nresponse || d[2]!=m->ncovariate || d[3]>THD_PREP_SAMPLE_CENTER || d[4]<1 || d[4]>d[0] || d[5]>1 || d[6]>d[4] || (!d[5] && d[6]))return 0;
+      if(d[0]!=u->nfeature || d[1]!=m->nresponse || d[2]!=m->ncovariate || !frozen_scale_supported(d[3]) || d[4]<1 || d[4]>d[0] || d[5]>1 || d[6]>d[4] || (!d[5] && d[6]))return 0;
       width=d[5]?(d[6]?d[6]:1):d[4];
       /* Check each product against available file bytes before any large allocation. */
       if(!model_room(fp,(size_t)d[0]*d[2]) || !model_room(fp,(size_t)d[4]*d[6]) || !model_room(fp,width*d[1]))return 0;
@@ -2451,9 +2465,10 @@ int THD_mvpa_run_ridge_permutations(THD_mvpa_ridge_workspace *w,
    minimizes .5*(||w||^2+b^2) + C*sum(max(0,1-y*(Xw+b))^2).
    Appending a constant 1 gives a penalized intercept. The nonnegative dual
    has Hessian y_i*y_j*(x_i.x_j+1) + I/(2*C). Exact cyclic coordinate updates
-   maintain w,b. When n>p+1, shared primal Newton-CG avoids slow cancellation
+   maintain w,b. For tall and near-square fits, primal Newton-CG avoids slow cancellation
    in the dual. Both routes explicitly certify the same dual KKT tolerance.
-   No kernel matrix, random state, warm starts or per-fit allocations. */
+   Wide fits can refine their own dual iterate with bounded Newton steps.
+   No kernel matrix, random state or initialization from an earlier fit. */
 struct THD_svm_model {
    int maxn,maxp,nclass,p,fitted,max_iterations;
    double residual;
@@ -2482,10 +2497,11 @@ THD_svm_model *THD_svm_alloc(int n,int p,int nc,char *err,int nerr)
    m->weight=malloc(sizeof(double)*(size_t)(p+1)*nc);
    m->alpha=malloc(sizeof(double)*(size_t)n);m->diagonal=malloc(sizeof(double)*(size_t)n);
    m->count=malloc(sizeof(int)*(size_t)nc);
-   /* Feature selection/PCA can make an initially wide workspace tall. Reserve
-      only the largest primal dimension that can satisfy n>p+1. */
-   if(n>2)m->primal=THD_margin_alloc(n,p<n-1?p:n-2);
-   if(!m->weight || !m->alpha || !m->diagonal || !m->count || (n>2 && !m->primal)){
+   /* 2026.12.11: Selection or PCA can move a wide input into the Newton
+      regime. Size scratch for the widest eligible fold. */
+   int limit=THD_margin_primal_limit(n);
+   m->primal=THD_margin_alloc(n,p<limit?p:limit);
+   if(!m->weight || !m->alpha || !m->diagonal || !m->count || !m->primal){
       THD_svm_free(m);pp_error(err,nerr,"cannot allocate SVM buffers");return NULL;
    }
    return m;
@@ -2541,11 +2557,12 @@ int THD_svm_fit(THD_svm_model *m,const float *x,const int *classes,int n,int p,
    }
    for(c=0;c<m->nclass;c++){
       double *weight=m->weight+(size_t)c*(p+1),residual=HUGE_VAL;
-      if(p<n-1){
-         THD_margin_problem problem={0};THD_margin_result result;char why[512];
-         problem.xf=x;problem.classes=classes;problem.positive_class=c;
-         problem.n=n;problem.p=p;problem.cost=cost;
-         if(!THD_margin_fit(m->primal,&problem,tol,maxiter,&result,why,sizeof(why)))
+      THD_margin_problem problem={0};THD_margin_result result;
+      problem.xf=x;problem.classes=classes;problem.positive_class=c;
+      problem.n=n;problem.p=p;problem.cost=cost;
+      if(p<=THD_margin_primal_limit(n)){
+         char why[512];
+         if(!THD_margin_fit(&m->primal,&problem,tol,maxiter,&result,why,sizeof(why)))
             return pp_error(err,nerr,"SVM class %d: %s",c+1,why);
          memcpy(weight,result.weight,sizeof(double)*(size_t)(p+1));
          if(result.iterations>m->max_iterations)m->max_iterations=result.iterations;
@@ -2574,8 +2591,18 @@ int THD_svm_fit(THD_svm_model *m,const float *x,const int *classes,int n,int p,
             if(pg>residual)residual=pg;
          }
          if(residual<=tol)break;
+         int budget=THD_margin_polish_budget(iteration+1,maxiter);
+         if(budget){
+            problem.initial_weight=weight;problem.weight_stride=1;problem.initial_bias=weight[p];
+            int ok=THD_margin_fit(&m->primal,&problem,tol,budget,&result,NULL,0);
+            iteration+=result.iterations;
+            if(ok){
+               memcpy(weight,result.weight,sizeof(double)*(size_t)(p+1));
+               residual=result.residual;break;
+            }
+         }
       }
-      if(iteration==maxiter)return pp_error(err,nerr,"SVM class %d did not converge after %d sweeps (KKT residual %.9g > %.9g); increase -svm_max_iter, rescale, or reduce C",c+1,maxiter,residual,tol);
+      if(iteration==maxiter)return pp_error(err,nerr,"SVM class %d did not converge after %d iterations (KKT residual %.9g > %.9g); increase -svm_max_iter, rescale, or reduce C",c+1,maxiter,residual,tol);
       if(iteration+1>m->max_iterations)m->max_iterations=iteration+1;
       if(residual>m->residual)m->residual=residual;
    }

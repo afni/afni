@@ -401,6 +401,14 @@ extern void          THD_perm_result_free( PERM_result *pr ) ;
 
 extern void THD_perm_result_finish( PERM_result *pr, unsigned char *mask ) ;
 
+/*! Finish the same permutation tests, displaying upper-tail p-values as
+    nonnegative FIZT evidence for the AFNI absolute threshold. */
+extern void THD_perm_result_finish_fizt( PERM_result *pr, unsigned char *mask ) ;
+
+/*! Nonnegative Z for an empirical p: 2*Q(Z)=p, with exact zero at p=1.
+    Invalid probabilities yield zero, matching THD_perm_signed_z. */
+extern float THD_perm_evidence_z( float pval ) ;
+
 /*! Upper-tail empirical p-value of obs against an ascending sorted null. */
 
 extern float THD_perm_emp_pvalue( float *sorted, int nperm, float obs ) ;

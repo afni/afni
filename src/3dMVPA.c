@@ -268,6 +268,10 @@ static void usage_3dMVPA( void )
 "                         to match within-subject or held-out-subject prediction.\n"
 "                         InputFile must select one sub-brick when its dataset\n"
 "                         has more than one, except with -time_resolved.\n"
+"                         For imports (e.g., fMRIPrep derivatives) that use NaN/Inf\n"
+"                         as missing markers, ordinary NIfTI reads can yield zero.\n"
+"                         To preserve them for the finite-input check, convert with\n"
+"                         3dNIFTItoAFNI and read the .HEAD with AFNI_FLOATSCAN=NO.\n"
 "                         A subject-level table with Xmat and whole-bucket\n"
 "                         InputFile columns is expanded to the same sample\n"
 "                         representation before analysis.\n"
@@ -502,10 +506,12 @@ static void usage_3dMVPA( void )
 "                         PREFIX.tuning.1D records all candidate losses.\n"
 "  -svm_tol T            Absolute projected-dual-gradient tolerance [1e-6],\n"
 "                         range [1e-12,1e-2]. Deterministic primal Newton-CG\n"
-"                         is used when training rows > fitted features + 1;\n"
-"                         otherwise cyclic dual coordinate descent is used.\n"
+"                         is used up to two fitted features per training row;\n"
+"                         wider fits start with cyclic dual coordinate descent.\n"
+"                         After 256 sweeps, try up to 64 Newton updates within\n"
+"                         the iteration budget. Resume dual sweeps if needed.\n"
 "                         Both verify the same dual KKT residual for every class.\n"
-"  -svm_max_iter N       Maximum Newton updates or dual sweeps per class\n"
+"  -svm_max_iter N       Total budget for Newton updates and dual sweeps per class\n"
 "                         [10000]. Nonconvergence is an error; increase this\n"
 "                         limit, rescale, or reduce C.\n"
 "                         Fold audits append C, InnerNFold, InnerLoss, maximum\n"
@@ -533,6 +539,8 @@ static void usage_3dMVPA( void )
 "                         Tiny lambda relative to centered design energy uses\n"
 "                         a thin SVD instead of normal equations; singular\n"
 "                         values <= eps*max(NTrain,NFeature)*smax are omitted.\n"
+"                         A new design costs an SVD. Tiny penalties on the same\n"
+"                         centered training matrix reuse its factors.\n"
 "                         Use -lambda auto for nested grouped selection.\n"
 "  -lambda_grid L1,L2,... Positive distinct candidates; enables nested tuning\n"
 "                         [auto default: 0.01,0.1,1,10,100]. Cannot accompany\n"
@@ -688,8 +696,12 @@ static void usage_3dMVPA( void )
 "                         General residual permutations are not implemented.\n"
 "                         -save_coefficients is unavailable with this option\n"
 "                         because that export lacks nuisance-fit parameters.\n"
-"  -scale S               feature_zscore [default], sample_center, run_center,\n"
-"                         or none. All learned values are training-fold only.\n"
+"  -scale S               feature_zscore [default], feature_center, sample_center,\n"
+"                         run_center, or none. In each training split,\n"
+"                         feature_center learns one mean per predictor and\n"
+"                         subtracts it from training and test values. This\n"
+"                         removes offsets while keeping the predictor's units.\n"
+"                         feature_zscore also divides by the training SD.\n"
 "                         run_center requires a run role and cannot be applied\n"
 "                         to a run absent from that fold's training data.\n"
 "  -metric M              balanced_accuracy [default] or accuracy. This selects\n"
@@ -729,7 +741,9 @@ static void usage_3dMVPA( void )
 "                         Alpha differs from ridge's unnormalized lambda:\n"
 "                         at R=0, equivalent ridge lambda=NTrain*A.\n"
 "                         For R>0, each fit descends a local penalty path to A;\n"
-"                         -reg_max_iter bounds total sweeps across all stages.\n"
+"                         Warm starts use at most 10%% of -reg_max_iter. The\n"
+"                         remaining sweeps fit the requested alpha. Outer-fit\n"
+"                         Iterations includes WarmSweeps and FinalSweeps.\n"
 "                         Grids form the Cartesian product in supplied order,\n"
 "                         alpha first, mixing ratio second. No multitask penalty.\n"
 "                         Original-feature sparsity requires no PCA. Nuisance\n"
@@ -780,17 +794,21 @@ static void usage_3dMVPA( void )
 "                         Objective per response: (||beta||^2+intercept^2)/2 +\n"
 "                         C*sum(max(0,abs(y-prediction)-E)^2). Intercept IS\n"
 "                         penalized (constant feature=1); loss is not divided by N.\n"
+"                         For large predictor offsets, -scale feature_center\n"
+"                         puts the intercept at the training predictor means\n"
+"                         and keeps each predictor in its original units.\n"
 "                         No target centering/scaling; separate response fits.\n"
-"                         Deterministic primal Newton-CG is used when training\n"
-"                         rows > fitted features + 1; otherwise signed dual\n"
-"                         coordinate descent is used. Both verify the maximum\n"
+"                         Deterministic primal Newton-CG is used up to two\n"
+"                         fitted features per training row. Wider fits start\n"
+"                         with signed dual sweeps and use the same bounded\n"
+"                         Newton fallback as SVM. Both verify the maximum\n"
 "                         absolute dual KKT residual. This differs\n"
 "                         from classification SVM and nonsquared epsilon loss.\n"
 "                         Voxelwise encoding is not exposed pending cost assessment.\n"
 "\n"
 "  -reg_tol T             Solver tolerance [1e-7], range 1e-12 through 1e-2.\n"
 "  -reg_max_iter N        Iteration limit [10000]. Failure to converge is an error.\n"
-"                         SVR counts Newton updates or dual sweeps per response.\n"
+"                         SVR counts Newton updates and dual sweeps together per response.\n"
 "                         Elastic net checks max absolute KKT; SVR checks dual\n"
 "                         KKT; PLS checks weight-vector change. Banded ridge uses\n"
 "                         a direct solve and reports normal-equation residual.\n"
@@ -957,9 +975,10 @@ static void usage_3dMVPA( void )
 "                         y = intercept + sum(preprocessed_X * coefficient).\n"
 "                         Weights use the requested -scale predictor units;\n"
 "                         responses are unscaled (class responses: 0/1).\n"
-"                         feature_zscore uses full-data population SD; sample_\n"
-"                         center subtracts each row mean; run_center subtracts\n"
-"                         full-data subject/run means recorded in preprocessing.\n"
+"                         feature_center subtracts each full-data predictor mean.\n"
+"                         feature_zscore also divides by its population SD.\n"
+"                         sample_center subtracts each row mean. run_center\n"
+"                         subtracts the recorded full-data subject/run means.\n"
 "                         These are descriptive predictive weights, NOT held-out\n"
 "                         scores, activation/Haufe maps, or significance tests.\n"
 "                         Correlated features and scaling affect weight values.\n"
@@ -1077,7 +1096,8 @@ static void usage_3dMVPA( void )
 "                         kept in memory until the model is published atomically.\n"
 "                         Export excludes encoding, surface inputs, ordinary multi-\n"
 "                         fold CV exports, run_center and -save_coefficients.\n"
-"                         Supported scales: none, feature_zscore, sample_center.\n"
+"                         Supported scales include none, feature_center,\n"
+"                         feature_zscore and sample_center.\n"
 "  3dMVPA -apply_model FILE -dataTableFile NEW_TABLE -prefix OUT\n"
 "                         Standalone: -apply_model must be first. Also accepts\n"
 "                         -dataTable @FILE, -sample_column and -subject_column.\n"
@@ -1600,23 +1620,6 @@ static float mvpa_parse_positive_float( const char *opt, const char *arg )
 static void mvpa_nuisance_header(FILE *fp,const char *columns)
 {
    if(fp && columns)fprintf(fp,"# Nuisance: predictors_only_OLS; columns=%s; intercept=yes; fit=each_training_split; order=nuisance_then_scale; targets=original_units\n# Nuisance permutation contract: covariates fixed within exchangeability blocks; no residual-permutation or causal interpretation.\n",columns);
-}
-
-/* 2026-12-08: Convert one-sided permutation probabilities to nonnegative FIZT
-   evidence displays. AFNI's two-sided normal tail is 2*Q(|z|), so Q^-1(p/2)
-   recovers the original p without making p near 1 look strongly negative.
-   This changes only the display arrays, not the test tail, p-values or effects.
-   Neutral/invalid observations already have p=1 and therefore remain z=0. */
-static void mvpa_inference_z_display(PERM_result *pr)
-{
-   int i;
-   for(i=0;i<pr->nelem;i++){
-      /* qginv(.5) has a small approximation residual: keep p=1 exactly zero. */
-      pr->z_unc[i]=pr->p_unc[i]==1.0f ? 0.0f :
-         THD_perm_signed_z(pr->p_unc[i],1.0f,PERM_TAIL_TWO);
-      pr->z_fwe[i]=pr->p_fwe[i]==1.0f ? 0.0f :
-         THD_perm_signed_z(pr->p_fwe[i],1.0f,PERM_TAIL_TWO);
-   }
 }
 
 static void mvpa_inference_z_header(FILE *fp)
@@ -2562,7 +2565,9 @@ static void mvpa_reg_open(mvpa_reg_options *a,const char *prefix,int nested,int 
       if((j==1 && a->config.method!=THD_REG_ELASTIC_NET) || (j==2 && a->config.method!=THD_REG_BANDED_RIDGE) || (j==3 && !nested))continue;
       sprintf(name,"%s.%s.1D",prefix,suffix[j]);*files[j]=mvpa_open_audit(name,"regression audit");mvpa_reg_header(*files[j],a);
    }free(name);
-   fputs("# Observed outer fits; component diagnostics are joint for PLS, repeated by response.\n# Columns: Unit\tResponse\tCVFold\tCVStratum\tCandidate\tNTrain\tNTest\tIterations\tResidual\tObjective\tComponents\tNonzero\tCVR2\tMAE\tRMSE\n",a->fits);
+   fputs("# Observed outer fits; component diagnostics are joint for PLS, repeated by response.\n# Columns: Unit\tResponse\tCVFold\tCVStratum\tCandidate\tNTrain\tNTest\tIterations\tResidual\tObjective\tComponents\tNonzero\tCVR2\tMAE\tRMSE",a->fits);
+   if(a->config.method==THD_REG_ELASTIC_NET) fputs("\tWarmSweeps\tFinalSweeps",a->fits);
+   fputc('\n',a->fits);
    fputs("# Pooled held-out scores by response; undefined correlations/CVR2 are NaN. Each baseline is its training-fold response mean.\n# Columns: Unit\tResponse\tNTest\tPEARSON\tSPEARMAN\tCVR2\tMAE\tRMSE\n",a->scores);
    if(a->features)fputs("# All original predictors, including zero coefficients; coefficients are in fold-preprocessed units. Selected=nonzero fitted coefficient. No activation/significance inference.\n# Columns: Unit\tResponse\tCVFold\tCVStratum\tFeature\tSelected\tCoefficient\n",a->features);
    if(a->contributions)fputs("# Training-centered group scores: variance and covariance with total model score (NTrain-1 divisor). Covariances sum to total score variance; correlated groups may yield negative covariance. Descriptive, not unique/causal contributions or held-out incremental effects.\n# Columns: Unit\tResponse\tCVFold\tCVStratum\tGroup\tLambda\tScoreVariance\tCovarianceWithTotal\n",a->contributions);
@@ -2588,7 +2593,10 @@ static void mvpa_reg_write(const mvpa_reg_options *a,const THD_mvpa_ridge_worksp
          if(encoding)mvpa_neural_id(response,sizeof(response),mset,rl->vox[unit].ar[o]);else snprintf(response,sizeof(response),"%s",names[o]);
 #define REG_ROW(fp) do{fprintf(fp,"%d\t",rl->val[unit]);mvpa_1D_text(fp,response);fputc('\t',fp);mvpa_1D_text(fp,plan->name[f]);fputc('\t',fp);mvpa_1D_text(fp,plan->stratum_label[plan->fold_stratum[f]]);}while(0)
          REG_ROW(a->fits);
-         fprintf(a->fits,"\t%d\t%d\t%d\t%d\t%.17g\t%.17g\t%d\t%d\t%.17g\t%.17g\t%.17g\n",chosen+1,plan->ntrain[f],plan->ntest[f],dg->iterations,dg->residual,dg->objective,dg->components,dg->nonzero,s->cv_r2,s->mae,s->rmse);
+         fprintf(a->fits,"\t%d\t%d\t%d\t%d\t%.17g\t%.17g\t%d\t%d\t%.17g\t%.17g\t%.17g",chosen+1,plan->ntrain[f],plan->ntest[f],dg->iterations,dg->residual,dg->objective,dg->components,dg->nonzero,s->cv_r2,s->mae,s->rmse);
+         if(a->config.method==THD_REG_ELASTIC_NET)
+            fprintf(a->fits,"\t%d\t%d",dg->warm_sweeps,dg->iterations-dg->warm_sweeps);
+         fputc('\n',a->fits);
          if(a->features)for(j=0;j<p;j++){
             char feature[256];double b=w->reg_coef[((size_t)f*w->max_feature+j)*w->max_output+o];
             if(encoding)snprintf(feature,sizeof(feature),"%s",names[j]);else mvpa_neural_id(feature,sizeof(feature),mset,rl->vox[unit].ar[j]);
@@ -2962,12 +2970,13 @@ static void mvpa_continuous_analysis(THD_sampleset *ss,const THD_foldplan *plan,
          int nvalid=0;
          for(ww=0;ww<nworker;ww++)THD_max_accum(np,pr->max_null,max_null[ww]+(size_t)o*np);
          for(ip=0;ip<np;ip++)if(pr->max_null[ip]==-FLT_MAX)pr->max_null[ip]=0;
-         THD_perm_result_finish(pr,valid+(size_t)o*rl->nroi);
+         THD_perm_result_finish_fizt(pr,valid+(size_t)o*rl->nroi);
          /* 2026-12-08: The min-p null stores negative local probabilities,
             so compare it to -PVAL, not the raw directed error statistic. */
-         if(error_minp)for(r=0;r<rl->nroi;r++)if(valid[(size_t)o*rl->nroi+r])
+         if(error_minp)for(r=0;r<rl->nroi;r++)if(valid[(size_t)o*rl->nroi+r]){
             pr->p_fwe[r]=THD_perm_emp_pvalue(pr->max_null,np,-pr->p_unc[r]);
-         mvpa_inference_z_display(pr);
+            pr->z_fwe[r]=THD_perm_evidence_z(pr->p_fwe[r]);
+         }
          /* 2026-12-08: BH uses the same valid locations as permutation/FWE
             inference; excluded p=1 locations must not inflate its family. */
          THD_bh_fdr_masked(rl->nroi,pr->p_unc,valid+(size_t)o*rl->nroi,qval+(size_t)o*rl->nroi);
@@ -3210,6 +3219,8 @@ static void mvpa_descriptive_coefficients(THD_sampleset *ss,THD_3dim_dataset *ms
    fprintf(table,"# Columns: Unit\tFeature\tResponse\tCoefficient\tIntercept\tLambda\tNFit\tMapPrefix\tMapBrick\n");
    sprintf(fname,"%s.preprocessing.1D",prefix);prepfile=mvpa_open_audit(fname,"descriptive preprocessing");
    fprintf(prepfile,"# scale=%s; feature_zscore: (x-center)/scale (population SD); constant features become zero.\n",THD_preprocess_name(preprocess));
+   if(preprocess==THD_PREP_FEATURE_CENTER)
+      fputs("# feature_center subtracts the full-data predictor mean and retains the predictor's units.\n",prepfile);
    fprintf(prepfile,"# none: x unchanged; sample_center: subtract each sample's own mean across this unit's predictors.\n");
    fprintf(prepfile,"# run_center: subtract full-data subject/run feature means; Group is SubjectRunID below.\n");
    if(groups)for(i=0;i<n;i++){
@@ -3242,6 +3253,7 @@ static void mvpa_descriptive_coefficients(THD_sampleset *ss,THD_3dim_dataset *ms
          for(g=0;g<(preprocess==THD_PREP_RUN_CENTER?prep->ngroup:1);g++){
             double center=0,scale=1;int constant=0;
             if(preprocess==THD_PREP_FEATURE_ZSCORE){center=prep->center[j];scale=prep->scale[j];constant=prep->constant[j];}
+            if(preprocess==THD_PREP_FEATURE_CENTER)center=prep->center[j];
             if(preprocess==THD_PREP_RUN_CENTER)center=prep->center[(size_t)g*p+j];
             fprintf(prepfile,"%d\t",rl->val[r]);mvpa_1D_text(prepfile,feature_id);
             if(preprocess==THD_PREP_RUN_CENTER)fprintf(prepfile,"\t%d",prep->group_value[g]);
@@ -4389,7 +4401,7 @@ int main( int argc, char **argv )
        if(nuisance_columns)ERROR_exit(PROGRAM_NAME ": -nuisance_columns was specified twice");
        nuisance_columns=argv[nopt++];
      }
-     else if( IS("-scale") ){ NEEDARG("none, feature_zscore, sample_center, or run_center") ; scale_name=argv[nopt++] ; }
+     else if( IS("-scale") ){ NEEDARG("none, feature_center, feature_zscore, sample_center, or run_center") ; scale_name=argv[nopt++] ; }
      else if( IS("-metric") ){ NEEDARG("a prediction metric") ; metric_name=argv[nopt++] ; }
      else if( IS("-nperm") ){ NEEDARG("a nonnegative count") ; nperm=(int)mvpa_parse_long("-nperm",argv[nopt++],0,INT_MAX) ; }
      else if( IS("-seed") ){ NEEDARG("an integer seed") ; seed=mvpa_parse_long("-seed",argv[nopt++],LONG_MIN,LONG_MAX) ; }
@@ -5565,8 +5577,7 @@ int main( int argc, char **argv )
        THD_max_accum(perm_set->nperm,perm_result->max_null,perm_max[ww]) ;
      for( ip=0 ; ip<perm_set->nperm ; ip++ )
        if( perm_result->max_null[ip]==-FLT_MAX ) perm_result->max_null[ip]=0.0f ;
-     THD_perm_result_finish(perm_result,NULL) ;
-     mvpa_inference_z_display(perm_result) ;
+     THD_perm_result_finish_fizt(perm_result,NULL) ;
      THD_bh_fdr_masked(rl->nroi,perm_result->p_unc,NULL,qval) ;
    }
 

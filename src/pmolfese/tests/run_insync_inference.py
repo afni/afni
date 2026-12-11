@@ -48,7 +48,7 @@ def main():
             nonlocal checked
             checked+=1
             assert abs(a-b)<=tol,(a,b,tol)
-        def check(prefix,method='pairwise',metric='pearson',blocks=None,blockkind='median',tail='two',censor=False,taper=False):
+        def check(prefix,method='pairwise',metric='pearson',blocks=None,blockkind='median',tail='two',censor=False,taper=False,condition_tail='two'):
             out=outputs(prefix); selections=sorted({k[0] for k in out}); windows=blocks or [[[t for t in range(start,start+12)]] for start in (0,24)]
             if censor:
                 keep=[int(x) for x in (root/'common.censor.1D').read_text().split()]
@@ -103,7 +103,8 @@ def main():
                         for e,label in enumerate(('A','B','GxCond')): families[1][sid,'C1-C2_'+label,v]=null[e]
             for ci,family in enumerate(families):
                 if not family: continue
-                twosided=ci or tail=='two'; bisided=not ci and tail=='bisided'
+                family_tail=condition_tail if ci else tail
+                twosided=family_tail=='two'; bisided=family_tail=='bisided'
                 maxima=[max(abs(n[d]) if twosided else n[d] for n in family.values()) for d in range(len(next(iter(family.values()))))]
                 negative=[max(-n[d] for n in family.values()) for d in range(len(maxima))]
                 pvals={}
@@ -120,6 +121,11 @@ def main():
                     if abs(out[sid,prefix+'P_'+stem][v]-p)>2e-6: print('mismatch',method,metric,key,obs,null,out[sid,prefix+'P_'+stem][v],p)
                     close(out[sid,prefix+'P_'+stem][v],p); close(out[sid,prefix+'PFWE_'+stem][v],pf)
                     assert out[sid,prefix+'P_'+stem][v]>0
+                    if family_tail=='one':
+                        for label,prob in [(prefix+'Z_',p),(prefix+'ZFWE_',pf)]:
+                            z=out[sid,label+stem][v]
+                            assert z>=0
+                            close(math.erfc(z/math.sqrt(2)),prob)
                     pvals[key]=p
                 ordered=sorted(pvals,key=pvals.get); q=1
                 for rank in range(len(ordered),0,-1):
@@ -139,6 +145,7 @@ def main():
             p=run(opts); a=check(p,method,censor=censor,taper=True)
             assert a==outputs(run(opts,threads=2))
         for tail in ('one','bisided'): check(run(base+['-tail',tail]),tail=tail)
+        check(run(base+['-condition_tail','one']),condition_tail='one')
         # [2026.12.10] Identical varying series give a defined ISC in both groups. Every
         # assignment has difference zero, so each valid voxel has PFWE = 1.
         tied=['Subj Group InputFile']+[f's{i} {"AB"[i//3]} s01.nii' for i in range(6)]
@@ -146,9 +153,9 @@ def main():
         tied_run=run(['-run_starts','0','-exact','-tail','1sided'],table='tied.txt')
         tied_maps=outputs(tied_run)
         for v in (0,2,3):
-            for label,expected in [('InferValid',1),('GroupDiff',0),('PFWE',1),('ZFWE',-13)]:
+            for label,expected in [('InferValid',1),('GroupDiff',0),('PFWE',1),('ZFWE',0)]:
                 close(tied_maps['sel000001',label+'_All_A-B'][v],expected,0)
-        assert 'PFWE = 1 gives ZFWE = -13' in (root/(tied_run+'.inference.tsv')).read_text()
+        assert 'PFWE = 1 gives ZFWE = 0' in (root/(tied_run+'.inference.tsv')).read_text()
         # Component-first block aggregation, including bootstrap and swaps.
         lines=['Subj Group Condition Selection Segment Run StartTR StopTR InputFile']
         for s in range(6):
@@ -167,7 +174,9 @@ def main():
         # [2026.12.10] With the same seed, a full-length selection and the whole-input
         # driver must use the same subject-score draws within each group.
         opts=['-isc_method','loo','-summary','fisher_mean','-nboot','100','-seed','17']
-        selected=outputs(run(['-run_starts','0',*opts],table='subjects.txt'))
+        selected_run=run(['-run_starts','0',*opts],table='subjects.txt')
+        assert 'CI conditional on the observed leave-one-out references' in (root/(selected_run+'.inference.tsv')).read_text()
+        selected=outputs(selected_run)
         subprocess.run([program,'-quiet','-mask','small.nii','-prefix','whole.nii',
                         *opts,'-dataTableFile','subjects.txt'],cwd=root,check=True,
                        capture_output=True,env=dict(os.environ,OMP_NUM_THREADS='1'))

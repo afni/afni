@@ -1239,7 +1239,7 @@ static void insync_write_edge_outputs(
        if( nvalid<1 ) ERROR_exit(PROGRAM_NAME ": no valid edge-null cells") ;
        for( ss=0 ; ss<eo->nnull ; ss++ )
          if( eres->max_null[ss]==-FLT_MAX ) eres->max_null[ss]=0.0f ;
-       THD_perm_result_finish(eres,evalid) ;
+       THD_perm_result_finish_fizt(eres,evalid) ;
        qval=(float *)malloc(sizeof(float)*nelem) ;
        THD_bh_fdr_masked((int)nelem,eres->p_unc,evalid,qval) ;
        if( !quiet ) INFO_message(PROGRAM_NAME ": edge-null family contains %lu valid "
@@ -1413,7 +1413,7 @@ static void insync_write_edge_outputs(
          }
        }
        if( usenull ){
-         THD_perm_result_finish(vres,vvalid) ;
+         THD_perm_result_finish_fizt(vres,vvalid) ;
          THD_bh_fdr_masked((int)nel,vres->p_unc,vvalid,v_q) ;
        }
        free(hi) ; free(vt) ;
@@ -1773,19 +1773,23 @@ static void insync_pair_mask_name(char *name,size_t size,const char *prefix,
    if(len<0 || (size_t)len>=size) ERROR_exit("3dInSync: pair mask path too long");
 }
 
-/* [2026.12.10] Paint model support onto the output grid, including compact and ROI modes.
+/* [2026.12.11] Count exclusions within the supplied mask while painting model support.
    Input validity has one byte per work unit and is borrowed from the caller. */
 static void insync_write_pair_mask(char *name,THD_3dim_dataset *reference,
-                                   const byte *valid,const int *vmap,int nvox)
+                                   const byte *valid,const int *vmap,const byte *mask,int nvox,int quiet)
 {
-   int v;
+   int v, analyzed=0, excluded=0;
    byte *grid=calloc((size_t)nvox,sizeof(*grid));
    THD_3dim_dataset *out=EDIT_empty_copy(reference);
    niftiwr_opts_t options={0,name};
    if(!grid || !out) ERROR_exit("3dInSync: cannot allocate pair mask");
    for(v=0;v<nvox;v++){
       int unit=vmap?vmap[v]:v;
-      if(unit>=0) grid[v]=valid[unit];
+      if(unit>=0 && (!mask || mask[v])){
+         grid[v]=valid[unit];
+         analyzed++;
+         if(!grid[v]) excluded++;
+      }
    }
    EDIT_dset_items(out,ADN_prefix,name,ADN_nvals,1,ADN_ntt,0,ADN_brick_fac,NULL,
                    ADN_datum_all,MRI_byte,ADN_none);
@@ -1795,6 +1799,8 @@ static void insync_write_pair_mask(char *name,THD_3dim_dataset *reference,
    THD_set_dataset_attributes(out);
    if(THD_write_nifti(out,options) || !THD_is_file(name))
       ERROR_exit("3dInSync: cannot write model mask %s",name);
+   if(!quiet) INFO_message("3dInSync: %s excluded %d of %d analyzed voxels from the pair model",
+                           name,excluded,analyzed);
    DSET_delete(out);
 }
 
@@ -1846,7 +1852,7 @@ static void insync_missing_destination(const INSYNC_options *o,const INSYNC_sche
 static void insync_missing_models(INSYNC_model *model,const INSYNC_options *o,
    const INSYNC_schedule *s,const INSYNC_src *src,int id,int aggregate,
    int nsub,int ncond,const int *sources,int nvox,int nvoxelwork,int nroi,
-   const int *widx,THD_roilist *rois,const int *roi_ids,THD_3dim_dataset *reference)
+   const int *widx,THD_roilist *rois,const int *roi_ids,THD_3dim_dataset *reference,int analyzed)
 {
    int i,j,c,d,t,b,w,p,nb=0,nt=s->ntime,ns=2*nsub,nedge=nsub*(nsub-1)/2;
    int nwork=o->roi_only?nroi:nvoxelwork,nmap=nvox+(o->roi_only?nroi:0);
@@ -1919,7 +1925,7 @@ static void insync_missing_models(INSYNC_model *model,const INSYNC_options *o,
          insync_selection_expand(maps,nedge,nvox,nroi,rois,roi_ids);
          insync_selection_expand(support,nsupport,nvox,nroi,rois,roi_ids);
       }
-      INSYNC_model_job(model,id,c,d,reference,maps,mask,support,nsupport,nvalid,rows);
+      INSYNC_model_job(model,id,c,d,reference,maps,mask,support,nsupport,nvalid,analyzed,rows);
       for(i=0;i<nedge;i++) free(maps[i]);
       for(i=0;i<nsupport;i++) free(support[i]);
       free(maps); free(support); free(mask);
@@ -1936,8 +1942,11 @@ static void insync_selection_models(INSYNC_model *model,const INSYNC_options *o,
    int nsub,int ncond,const int *sources,int nvox,int nvoxelwork,int nroi,
    const int *widx,THD_roilist *rois,const int *roi_ids,THD_3dim_dataset *reference,int nthread)
 {
+   /* ROI-only exports paint parcel estimates over the selected atlas voxels. */
+   int analyzed=nvoxelwork;
+   if(o->roi_only) for(int r=0;r<nroi;r++) analyzed+=rois->vox[roi_ids[r]].nar;
    if(INSYNC_MISSING_LOCAL(o->missing_policy)){
-      insync_missing_models(model,o,s,src,id,aggregate,nsub,ncond,sources,nvox,nvoxelwork,nroi,widx,rois,roi_ids,reference);
+      insync_missing_models(model,o,s,src,id,aggregate,nsub,ncond,sources,nvox,nvoxelwork,nroi,widx,rois,roi_ids,reference,analyzed);
       return;
    }
    int i,c,d,nb=0,nt=s->ntime,nseries=2*nsub,nedge=nsub*(nsub-1)/2;
@@ -2031,8 +2040,7 @@ static void insync_selection_models(INSYNC_model *model,const INSYNC_options *o,
          insync_selection_expand(mm,1,nvox,nroi,rois,roi_ids);
          insync_selection_expand(support,nsupport,nvox,nroi,rois,roi_ids);
       }
-      INSYNC_model_job(model,id,c,d,reference,maps,mask,support,nsupport,nvalid,rows);
-      if(!o->quiet) INFO_message("3dInSync: model sel%06d conditions %d/%d: %d pairs, %d/%d grid voxels valid",id,c+1,d+1,nedge,nvalid,nvox);
+      INSYNC_model_job(model,id,c,d,reference,maps,mask,support,nsupport,nvalid,analyzed,rows);
       for(i=0;i<nedge;i++) free(maps[i]);
       for(i=0;i<nsupport;i++) free(support[i]);
       free(maps); free(support); free(mask);
@@ -4245,7 +4253,7 @@ int INSYNC_run( const INSYNC_options *opts, THD_datatable *tab,
        for( ii=0 ; ii<pset->nperm ; ii++ )
          if( group_max_neg[ii]==-FLT_MAX ) group_max_neg[ii]=0.0f ;
        insync_finish_bisided(presult,infer_valid,group_max_neg) ;
-     } else THD_perm_result_finish(presult,infer_valid) ;
+     } else THD_perm_result_finish_fizt(presult,infer_valid) ;
      qval=(float *)malloc(sizeof(float)*(size_t)nelem) ;
      THD_bh_fdr_masked(nelem,presult->p_unc,infer_valid,qval) ;
      for( cc=0 ; cc<ncond ; cc++ ){
@@ -4264,7 +4272,7 @@ int INSYNC_run( const INSYNC_options *opts, THD_datatable *tab,
      for( ii=0 ; ii<nelem ; ii++ ) if( temporal_valid[ii] ) nvalid++ ;
      if( nvalid<1 ) ERROR_exit(PROGRAM_NAME ": no valid temporal-null cells") ;
      for( ii=0 ; ii<nnull ; ii++ ) if( tresult->max_null[ii]==-FLT_MAX ) tresult->max_null[ii]=0.0f ;
-     THD_perm_result_finish(tresult,temporal_valid) ; temporal_qval=(float *)malloc(sizeof(float)*(size_t)nelem) ;
+     THD_perm_result_finish_fizt(tresult,temporal_valid) ; temporal_qval=(float *)malloc(sizeof(float)*(size_t)nelem) ;
      THD_bh_fdr_masked(nelem,tresult->p_unc,temporal_valid,temporal_qval) ;
      for( cc=0 ; cc<ncond ; cc++ ) for( kk=0 ; kk<ngroup ; kk++ ){
        size_t off=(size_t)(cc*ngroup+kk)*nwork ;
@@ -4282,7 +4290,7 @@ int INSYNC_run( const INSYNC_options *opts, THD_datatable *tab,
      for( ii=0 ; ii<nelem ; ii++ ) if( condition_valid[ii] ) nvalid++ ;
      if( nvalid<1 ) ERROR_exit(PROGRAM_NAME ": no valid condition-swap cells") ;
      for( ii=0 ; ii<cset->nperm ; ii++ ) if( cresult->max_null[ii]==-FLT_MAX ) cresult->max_null[ii]=0.0f ;
-     THD_perm_result_finish(cresult,condition_valid) ; condition_qval=(float *)malloc(sizeof(float)*(size_t)nelem) ;
+     THD_perm_result_finish_fizt(cresult,condition_valid) ; condition_qval=(float *)malloc(sizeof(float)*(size_t)nelem) ;
      THD_bh_fdr_masked(nelem,cresult->p_unc,condition_valid,condition_qval) ;
      for( kk=0 ; kk<neffect ; kk++ ){
        size_t off=(size_t)kk*nwork ;
@@ -4325,6 +4333,7 @@ int INSYNC_run( const INSYNC_options *opts, THD_datatable *tab,
    EDIT_dset_items(out,ADN_prefix,prefix,ADN_nvals,nout,ADN_ntt,0,ADN_brick_fac,NULL,
                    ADN_type,HEAD_FUNC_TYPE,ADN_func_type,FUNC_BUCK_TYPE,ADN_datum_all,MRI_float,ADN_none) ;
    tross_Copy_History(first,out) ; tross_Make_History(PROGRAM_NAME,argc,argv,out) ;
+   if( nboot && method==INSYNC_METHOD_LOO ) tross_Append_History(out,INSYNC_LOO_CI_NOTE) ;
    for( cc=0 ; cc<ncond ; cc++ ) for( kk=0 ; kk<ngroup ; kk++ ){
      char who[256] ;
      char label[64] ;
@@ -4396,7 +4405,7 @@ int INSYNC_run( const INSYNC_options *opts, THD_datatable *tab,
        char name[THD_MAX_NAME];
        insync_pair_mask_name(name,sizeof(name),pair_prefix,ncond,clabel,cc,jj);
        /* [2026.12.10] Write the support mask for the corresponding ordered 3dISC table. */
-       insync_write_pair_mask(name,out,pair_valid+((size_t)cc*ncond+jj)*nwork,vmap,nvox);
+       insync_write_pair_mask(name,out,pair_valid+((size_t)cc*ncond+jj)*nwork,vmap,mask,nvox,quiet);
      }
      free(pair_valid);
      if( vmap!=NULL ){

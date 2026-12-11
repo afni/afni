@@ -16,6 +16,7 @@
 #define THD_PREP_FEATURE_ZSCORE   1
 #define THD_PREP_SAMPLE_CENTER    2
 #define THD_PREP_RUN_CENTER       3
+#define THD_PREP_FEATURE_CENTER   4
 
 #define THD_METRIC_ACCURACY              0
 #define THD_METRIC_BALANCED_ACCURACY     1
@@ -79,13 +80,13 @@ typedef struct THD_nuisance THD_nuisance;
 /* Native one-vs-rest linear squared-hinge SVM. Each binary problem minimizes
    .5*(||weight||^2+intercept^2) + C*sum(max(0,1-y*decision)^2).
    Intercept is penalized (constant feature = 1); no class weighting.
-   Fits start from zero: primal Newton-CG for n>p+1, cyclic dual coordinate
-   descent otherwise. Both verify max absolute projected dual gradient <=
-   tolerance, or fail without a usable model. max_iterations bounds Newton
-   updates or dual sweeps per class. Tolerance is in [1e-12,1e-2].
-   Identical-pattern fits use an exact scalar reduction. No allocations during
-   fit/predict. Raw argmax decisions are not probabilities; exact ties select
-   the lowest class ID. */
+   Fits start from zero: primal Newton-CG for p<=2*n, cyclic dual coordinate
+   descent with a bounded Newton fallback otherwise. Both verify max absolute
+   projected dual gradient <= tolerance, or fail without a usable model.
+   max_iterations bounds the total updates per class. Tolerance is in [1e-12,1e-2].
+   Identical-pattern fits use an exact scalar reduction. The first Newton
+   attempt at a larger width grows reusable scratch. Raw decisions are not
+   probabilities. Exact argmax ties select the lowest class ID. */
 extern THD_svm_model *THD_svm_alloc(int max_sample,int max_feature,int nclass,
    char *err,int nerr);
 extern int THD_svm_fit(THD_svm_model *m,const float *x,const int *classes,
@@ -642,15 +643,16 @@ extern int THD_mvpa_score_continuous(
                                   THD_mvpa_continuous_score *score,
                                   char *err, int nerr ) ;
 
-/*! Exact public option names: none, feature_zscore, sample_center, run_center. */
+/*! Exact public option names for the THD_PREP_* methods. */
 extern const char * THD_preprocess_name( int method ) ;
 extern int THD_preprocess_parse( const char *name, int *method,
                                  char *err, int nerr ) ;
 
 /*! Fit using only fit_index[0..nfit-1].  x is [nsample][nfeature].
-    group_id[nsample] is required only for run_center.  feature_zscore uses
-    the population standard deviation of the training rows.  A feature that
-    is constant to numerical precision in training is mapped to zero. */
+    group_id[nsample] is required only for run_center.  feature_center
+    subtracts each feature's training mean and preserves its units.
+    feature_zscore divides centered values by the training population SD
+    and maps a feature constant to numerical precision in training to zero. */
 extern THD_preprocessor * THD_preprocess_fit(
                                       int method, const float *x,
                                       int nsample, int nfeature,

@@ -84,6 +84,7 @@ int main(int argc, char **argv)
              "  -zero_nan        Write each input NaN as 0.0 in the output BRIK.\n"
              "                   By default, NaNs are preserved. Finite values and\n"
              "                   infinities follow the usual NIfTI scaling in both modes.\n"
+             "  -overwrite       Allow replacement of an existing output dataset.\n"
              "  -help, -h        Show this help and the compile date.\n"
              "\n"
              "NOTES\n"

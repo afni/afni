@@ -21,6 +21,6 @@ typedef struct {
 } INSYNC_model;
 INSYNC_model *INSYNC_model_preflight(const INSYNC_options *,THD_datatable *,const INSYNC_schedule *,int,int,const int *,char **);
 void INSYNC_model_begin(INSYNC_model *);
-void INSYNC_model_job(INSYNC_model *,int,int,int,THD_3dim_dataset *,float **,float *,float **,int,int,const int *);
+void INSYNC_model_job(INSYNC_model *,int,int,int,THD_3dim_dataset *,float **,float *,float **,int,int,int,const int *);
 void INSYNC_model_finish(INSYNC_model *);
 #endif

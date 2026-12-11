@@ -40,10 +40,10 @@ def main():
             _,flat=image(root/(f's{si+1:02d}'+('_C2' if ci else '')+'.nii'))
             subjects.append([[flat[t*24+v] for t in range(48)] for v in range(24)])
         data.append(subjects)
-    def run(opts=(),table='subjects.txt',error=None,partial=False,export=True,threads=2,pairprefix=None):
+    def run(opts=(),table='subjects.txt',error=None,partial=False,export=True,threads=2,pairprefix=None,quiet=True):
         nonlocal count
         count+=1; prefix=f'm{count:03d}'; pp=pairprefix or prefix+'_pairs'
-        cmd=[program,'-quiet','-prefix',prefix]+(['-save_pairwise',pp] if export else [])+list(opts)+['-dataTableFile',table]
+        cmd=[program]+(['-quiet'] if quiet else [])+['-prefix',prefix]+(['-save_pairwise',pp] if export else [])+list(opts)+['-dataTableFile',table]
         result=subprocess.run(cmd,cwd=root,env=dict(os.environ,OMP_NUM_THREADS=str(threads),AFNI_DECONFLICT='NO',AFNI_NOMMAP='YES'),capture_output=True,text=True)
         bundle=root/(pp+'.isc')
         if error:
@@ -143,8 +143,9 @@ def main():
     _,b,_=run(['-atlas','atlas.nii','-roi_only','-window','12','-step','24','-correlation','spearman'])
     oracle(b,windows,'spearman',series=[means])
     # Compact-mask indexing and atlas template space reach all model outputs.
-    _,b,_=run(['-window','12','-step','24','-mask','mask.nii'])
+    _,b,result=run(['-window','12','-step','24','-mask','mask.nii'],quiet=False)
     _,analysis_mask=image(root/'mask.nii')
+    assert f'excluded 0 of {sum(bool(v) for v in analysis_mask)} analyzed voxels' in result.stderr
     for job in read_table(b/'jobs.tsv'):
         _,modelmask=image(b/job['Mask']); _,pairvalues=image(b/job['Pairs'])
         assert modelmask==analysis_mask

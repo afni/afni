@@ -40,8 +40,9 @@ THD_roilist * THD_roilist_from_dset( THD_3dim_dataset *mset , char *roi_sel )
    if( fac != 1.0f ) for( ii=0 ; ii < nvox ; ii++ ) mar[ii] *= fac ;
 
    for( ii=0 ; ii < nvox ; ii++ ){
-     /* 2026-12-08: Warn about fractional ROI labels after applying brick
-        scaling, while retaining the established rintf grouping and exclusions. */
+      /* 2026.12.11: Warn about fractional ROI labels after applying brick
+        scaling. Preserve the input atlas and existing nearest-integer grouping.
+        Users are responsible for checking that labels identify the intended ROIs. */
      if( isfinite(mar[ii]) && mar[ii]!=rintf(mar[ii]) ){
        if( !nfractional ) example=mar[ii] ;
        nfractional++ ;

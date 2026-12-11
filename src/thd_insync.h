@@ -33,6 +33,7 @@ extern "C" {
    borrowed from the caller and must remain valid for the entire run. */
 #define INSYNC_METHOD_PAIRWISE 1
 #define INSYNC_METHOD_LOO      2
+#define INSYNC_LOO_CI_NOTE "BootLo/BootHi: subject-bootstrap percentile CI conditional on the observed leave-one-out references."
 #define INSYNC_TNULL_NONE      0
 #define INSYNC_TNULL_TIMESHIFT 1
 #define INSYNC_TNULL_PHASE     2

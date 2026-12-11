@@ -271,12 +271,11 @@ static void init_result(PERM_result **r,unsigned char **valid,float **q,int nc,i
    *valid=allocate(nc,1); *q=allocate(nc,sizeof(float));
    for(i=0;i<nd;i++) (*r)->max_null[i]=-FLT_MAX;
 }
-/* [2026.12.10] Explain why PFWE = 1 yields ZFWE = -13 on a valid upper-tail test. */
+/* 2026.12.11: Record the absolute-Z threshold convention with the empirical maps. */
 static void write_upper_tail_note(FILE *fp,const char *pmap,const char *zmap)
 {
-   fprintf(fp,"# For FWE alpha = 0.05, select %s <= 0.05 or threshold only the positive tail of %s at about +1.645. "
-              "For valid tests, %s = 1 gives %s = -13. An absolute-Z threshold would select these nonsignificant cells.\n",
-              pmap,zmap,pmap,zmap);
+   fprintf(fp,"# Upper-tail inference: %s = 1 gives %s = 0. Use AFNI absolute (two-sided) Z thresholding. "
+              "%s <= 0.05 corresponds to %s >= 1.96 (approximately).\n",pmap,zmap,pmap,zmap);
 }
 
 /* Allocate inference accumulators and per-thread scratch after preflight;
@@ -295,7 +294,7 @@ void INSYNC_infer_begin(INSYNC_infer *x)
    if(x->o->temporal_mode && x->o->temporal_tail==PERM_TAIL_ONE)
       write_upper_tail_note(x->manifest,"TPFWE","TZFWE");
    if(x->boot_set && x->o->method==INSYNC_METHOD_LOO)
-      fprintf(x->manifest,"# LOO bootstrap: pointwise percentile interval over observed subject scores, conditional on observed references.\n");
+      fprintf(x->manifest,"# %s\n",INSYNC_LOO_CI_NOTE);
    if(INSYNC_MISSING_LOCAL(x->o->missing_policy))
       fprintf(x->manifest,"# Pairwise missingness: LOO bootstrap resamples observed scores and their coverage weights. Other draws recompute component support and eligibility; distinct valid people gate -loo_min_others. Bootstrap CIs require every draw finite plus observed validity. Permutation failures count as exceedances/unresolved maxima; observed-invalid cells remain in the family at p=1. Common-support statements above apply only to legacy policies.\n");
    if(x->o->temporal_mode) fprintf(x->manifest,"# Temporal family: all selections x conditions x groups x analyzed space units. Independent subject/run surrogates; synchronized across conditions and selections. Validity follows the declared temporal censor policy. TemporalTail: %d\n",x->o->temporal_tail);
@@ -809,7 +808,7 @@ static void finish_family(PERM_result *r,unsigned char *valid,float *q,float *ne
    int i,n=0; if(!r) return;
    for(i=0;i<r->nelem;i++) if(valid[i]) n++;
    if(!n && !full_family) IF_FAIL("no %s cells in %s family",full_family?"observed-valid":"complete finite-null",what);
-   if(tail!=INSYNC_TAIL_BI) THD_perm_result_finish(r,valid);
+   if(tail!=INSYNC_TAIL_BI) THD_perm_result_finish_fizt(r,valid);
    else {
       qsort(r->max_null,r->nperm,sizeof(float),float_cmp); qsort(negative,r->nperm,sizeof(float),float_cmp);
       for(i=0;i<r->nelem;i++){
@@ -865,6 +864,7 @@ void INSYNC_infer_finish(INSYNC_infer *x,FILE *brick_index)
       }
       output_path(path,x,id,"infer.nii.gz");
       EDIT_dset_items(out,ADN_prefix,path,ADN_nvals,x->nout,ADN_ntt,0,ADN_brick_fac,NULL,ADN_type,HEAD_FUNC_TYPE,ADN_func_type,FUNC_BUCK_TYPE,ADN_datum_all,MRI_float,ADN_none); tross_Copy_History(x->reference,out);
+      if(x->boot_set && x->o->method==INSYNC_METHOD_LOO) tross_Append_History(out,INSYNC_LOO_CI_NOTE);
       for(b=0;b<x->nout;b++){
          full[b]=allocate(h->nvox,sizeof(float));
          for(w=0;w<h->nvoxelwork;w++) full[b][h->widx[w]]=maps[(size_t)b*h->nwork+w];

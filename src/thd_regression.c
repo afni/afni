@@ -68,6 +68,23 @@ void THD_margin_free(THD_margin_workspace *w)
    free(w->active); free(w);
 }
 
+/* 2026.12.11: Near-square correlated designs can exhaust the dual sweep
+   budget. Use matrix-free Newton up to two features per training row;
+   start wider designs in the dual. Leave room for the bias. */
+int THD_margin_primal_limit(int n)
+{
+   return n > (INT_MAX - 1) / 2 ? INT_MAX - 1 : 2 * n;
+}
+
+/* 2026.12.11: Give wide fits 256 cheap dual sweeps, then try up to 64
+   Newton updates. An uncertified attempt leaves the dual iterate intact. */
+int THD_margin_polish_budget(int completed, int limit)
+{
+   const int trial_sweeps = 256, max_newton_steps = 64;
+   if (completed != trial_sweeps || completed >= limit) return 0;
+   return limit - completed < max_newton_steps ? limit - completed : max_newton_steps;
+}
+
 THD_margin_workspace *THD_margin_alloc(int n, int p)
 {
    THD_margin_workspace *w;
@@ -235,9 +252,10 @@ static double margin_change(const THD_margin_workspace *w,
    return change;
 }
 
-int THD_margin_fit(THD_margin_workspace *w, const THD_margin_problem *a,
+int THD_margin_fit(THD_margin_workspace **scratch, const THD_margin_problem *a,
    double tol, int maxiter, THD_margin_result *out, char *err, int nerr)
 {
+   THD_margin_workspace *w = scratch ? *scratch : NULL;
    int i, j, it;
    /* Sufficient decrease and a bounded number of step halvings. These are
       line-search safeguards, separate from the caller's dual KKT tolerance. */
@@ -245,19 +263,29 @@ int THD_margin_fit(THD_margin_workspace *w, const THD_margin_problem *a,
    const int max_backtracks = 50;
    if (out) memset(out, 0, sizeof(*out));
    if (!w || !a || !out || a->n < 2 || a->n > w->maxn ||
-       a->p < 1 || a->p > w->maxp || ((a->xf == NULL) == (a->xd == NULL)) ||
+       a->p < 1 || ((a->xf == NULL) == (a->xd == NULL)) ||
+       (a->initial_weight && a->weight_stride < 1) ||
        (!a->classes && (!a->y || a->y_stride < 1)) ||
        !isfinite(a->cost) || a->cost <= 0 || !isfinite(2 * a->cost) ||
        !isfinite(a->epsilon) || a->epsilon < 0 ||
        !isfinite(tol) || tol <= 0 || maxiter < 1)
       return reg_error(err, nerr, "invalid primal margin solver inputs");
-   memset(w->weight, 0, sizeof(double) * (size_t)(a->p + 1));
+   if (a->p > w->maxp) {
+      THD_margin_workspace *larger = THD_margin_alloc(w->maxn, a->p);
+      if (!larger) return reg_error(err,nerr,"cannot grow wide margin solver workspace");
+      THD_margin_free(w);
+      *scratch = w = larger;
+   }
+   if (a->initial_weight) {
+      for (j = 0; j < a->p; j++) w->weight[j] = a->initial_weight[(size_t)j*a->weight_stride];
+      w->weight[a->p] = a->initial_bias;
+   } else memset(w->weight, 0, sizeof(double) * (size_t)(a->p + 1));
    for (it = 0; ; it++) {
       double slope = 0, norm = 0, step = 1;
       int backtrack;
+      out->iterations = it;
       if (!margin_evaluate(w, a, &out->residual))
          return reg_error(err, nerr, "primal margin solver is nonfinite; rescale inputs or reduce C");
-      out->iterations = it;
       if (out->residual <= tol) {
          out->weight = w->dual_weight;
          return 1;
@@ -285,7 +313,19 @@ int THD_margin_fit(THD_margin_workspace *w, const THD_margin_problem *a,
       }
       if (backtrack == max_backtracks)
          return reg_error(err, nerr, "primal margin line search failed; rescale inputs or reduce C");
-      for (j = 0; j <= a->p; j++) w->weight[j] += step * w->step[j];
+      /* 2026.12.11: If rounding leaves every coefficient identical, another deterministic
+         iteration would repeat the same failed KKT check and Newton step. */
+      int changed = 0;
+      for (j = 0; j <= a->p; j++) {
+         double previous = w->weight[j];
+         w->weight[j] += step * w->step[j];
+         if (w->weight[j] != previous) changed = 1;
+      }
+      if (!changed)
+         return reg_error(err, nerr,
+            "primal margin solver stalled at machine precision after %d Newton steps "
+            "(dual KKT %.9g > %.9g); check feature offsets or scaling",
+            it + 1, out->residual, tol);
    }
 }
 
@@ -330,6 +370,9 @@ int THD_regression_spd_solve(double *a, double *b, int d, int q)
 struct THD_ridge_workspace {
    int maxn, maxp, maxq, n, p, q, fitted;
    double *factor, *rhs, *coef, *xm, *ym;
+   double *centered;
+   size_t centered_capacity;
+   THD_numeric_svd *svd;
 };
 
 void THD_ridge_free(THD_ridge_workspace *w)
@@ -341,6 +384,8 @@ void THD_ridge_free(THD_ridge_workspace *w)
    free(w->coef);
    free(w->xm);
    free(w->ym);
+   free(w->centered);
+   THD_numeric_svd_free(w->svd);
    free(w);
 }
 
@@ -387,28 +432,42 @@ THD_ridge_workspace *THD_ridge_alloc(int n, int p, int q, char *err, int nerr)
    coefficients because forming a Gram matrix squares the design condition.
    Solve in the thin singular basis instead, sharing factors across responses.
    Directions below eps*max(n,p)*smax are numerically unresolved and omitted;
-   retained directions use the requested lambda, without a penalty floor.
-   Own and release temporary centered data/factors within this exceptional fit. */
+   retained directions use the requested lambda, without a penalty floor. */
 static int ridge_svd_fit(THD_ridge_workspace *w, const float *x, const float *y,
                           int n, int p, int q, double lambda,
                           const double *penalties, char *err, int nerr)
 {
-   THD_numeric_svd *s;
-   double *centered;
+   THD_numeric_svd *s = w->svd;
+   int same_design = s && s->n == n && s->p == p;
+   size_t cells;
    int i, j, k, o, finite = 1;
    if ((size_t)n > SIZE_MAX / sizeof(double) / (size_t)p)
       return reg_error(err, nerr, "ridge SVD dimensions are too large");
-   centered = malloc(sizeof(double) * (size_t)n * p);
-   if (!centered)
-      return reg_error(err, nerr, "out of memory allocating ridge SVD");
+   /* 2026.12.11: Tiny penalties on the same fold share an SVD. CV reuses
+      the input buffer across folds and searchlights, so compare the actual
+      centered values. Each worker owns one cache, allocated on first use. */
+   cells = (size_t)n * p;
+   if (cells > w->centered_capacity) {
+      double *larger = realloc(w->centered, cells * sizeof(double));
+      if (!larger)
+         return reg_error(err, nerr, "out of memory allocating ridge SVD");
+      w->centered = larger;
+      w->centered_capacity = cells;
+   }
    for (i = 0; i < n; i++)
-      for (j = 0; j < p; j++)
-         centered[(size_t)i*p+j] = x[(size_t)i*p+j] - w->xm[j];
-   s = THD_numeric_svd_prepare(centered, n, p,
-                               DBL_EPSILON * (n > p ? n : p), err, nerr);
-   free(centered);
-   if (!s)
-      return 0;
+      for (j = 0; j < p; j++) {
+         size_t ij = (size_t)i * p + j;
+         double v = x[ij] - w->xm[j];
+         if (same_design && v != w->centered[ij]) same_design = 0;
+         w->centered[ij] = v;
+      }
+   if (!same_design) {
+      THD_numeric_svd_free(w->svd);
+      w->svd = THD_numeric_svd_prepare(w->centered, n, p,
+                                       DBL_EPSILON * (n > p ? n : p), err, nerr);
+      s = w->svd;
+      if (!s) return 0;
+   }
    memset(w->coef, 0, sizeof(double) * (size_t)p * q);
    for (k = 0; k < s->r; k++) {
       double singular = s->s[k];
@@ -424,7 +483,6 @@ static int ridge_svd_fit(THD_ridge_workspace *w, const float *x, const float *y,
             w->coef[(size_t)j*q+o] += s->v[(size_t)j*s->r+k] * projection;
       }
    }
-   THD_numeric_svd_free(s);
    for (j = 0; j < p; j++)
       for (o = 0; o < q; o++)
          finite = finite && isfinite(w->coef[(size_t)j*q+o]);
@@ -740,8 +798,9 @@ static int regression_alloc_fields(THD_regression *m, int n, int p, int q,
    REG_ALLOC(residual, n);
    REG_ALLOC(norm, p > n ? p : n);
    REG_ALLOC(dual, n);
-   if (cfg->method == THD_REG_SVR && n > 2) {
-      m->primal = THD_margin_alloc(n, p < n - 1 ? p : n - 2);
+   if (cfg->method == THD_REG_SVR) {
+      int limit = THD_margin_primal_limit(n);
+      m->primal = THD_margin_alloc(n, p < limit ? p : limit);
       if (!m->primal) return 0;
    }
    if (cfg->method == THD_REG_PLS) {
@@ -852,7 +911,7 @@ static double reg_kkt(double gradient, double beta, double l1)
 static int elastic_solve(const double *x, const double *y, int n, int p, int q,
                          int o, const double *norm, double *coef,
                          double *residual, double lambda, double rho,
-                         double tol, int maxit, THD_regression_diagnostic *dg,
+                         double tol, int maxit, int warm_stage, THD_regression_diagnostic *dg,
                          char *err, int nerr)
 {
    int i, j, it;
@@ -863,7 +922,7 @@ static int elastic_solve(const double *x, const double *y, int n, int p, int q,
       for (j = 0; j < p; j++)
          residual[i] -= x[(size_t)i * p + j] * coef[(size_t)j * q + o];
    }
-   for (it = 1; it <= maxit; it++) {
+   for (it = 0; it < maxit; it++) {
       for (j = 0; j < p; j++) {
          double old = coef[(size_t)j * q + o], v = 0;
          double den = norm[j] + l2, b;
@@ -892,16 +951,19 @@ static int elastic_solve(const double *x, const double *y, int n, int p, int q,
          dg->residual =
              fmax(dg->residual, reg_kkt(g, coef[(size_t)j * q + o], l1));
       }
+      dg->iterations = it + 1;
       if (dg->residual <= tol)
          break;
    }
-   if (it > maxit)
+   /* Intermediate coefficients only initialize the requested fit. The last
+      warm stage may hand off at its budget even if its own KKT check failed. */
+   if (warm_stage) return 1;
+   if (dg->residual > tol)
       return reg_error(
           err, nerr,
           "elastic-net did not converge: response %d KKT %.9g exceeds "
           "%.9g after %d sweeps",
           o + 1, dg->residual, tol, maxit);
-   dg->iterations = it;
    for (i = 0; i < n; i++)
       dg->objective += residual[i] * residual[i] / (2.0 * n);
    for (j = 0; j < p; j++) {
@@ -940,6 +1002,8 @@ static int reg_elastic(THD_regression *m, int candidate, char *err, int nerr)
       {
          double stage = rho > 0 ? scale / rho : a;
          int used = 0;
+         /* 2026.12.11: Reserve at least 90% of the sweeps for the requested penalty. */
+         const int warm_budget = m->config.max_iterations / 10;
          /* 2026-12-08: Descend from the zero-solution penalty to stabilize
             small-alpha fits. Warm starts belong only to this response/fit;
             candidate order, folds and permutations cannot supply state.
@@ -947,27 +1011,24 @@ static int reg_elastic(THD_regression *m, int candidate, char *err, int nerr)
             All stages share the user's sweep budget; only the final stage
             can publish a fit, after checking the requested alpha and tol. */
          if (isfinite(stage))
-            while (stage > a && used < m->config.max_iterations) {
+            while (stage > a && used < warm_budget) {
                stage = fmax(a, stage * .5);
                if (stage == a)
                   break;
                if (!elastic_solve(m->xx, m->yy, n, p, q, o, m->norm,
                                   m->coef, m->residual, stage, rho,
                                   fmax(tol, .01 * stage * rho),
-                                  m->config.max_iterations - used,
+                                  warm_budget - used, 1,
                                   m->diagnostic + o, err, nerr))
                   return 0;
                used += m->diagnostic[o].iterations;
             }
-         if (used == m->config.max_iterations)
-            return reg_error(err, nerr,
-                             "elastic-net did not converge: warm path exhausted "
-                             "%d sweeps before the requested alpha", used);
          if (!elastic_solve(m->xx, m->yy, n, p, q, o, m->norm, m->coef,
                             m->residual, a, rho, tol,
-                            m->config.max_iterations - used,
+                            m->config.max_iterations - used, 0,
                             m->diagnostic + o, err, nerr))
             return 0;
+         m->diagnostic[o].warm_sweeps = used;
          m->diagnostic[o].iterations += used;
       }
    }
@@ -1056,7 +1117,7 @@ static int reg_banded(THD_regression *m, int candidate, char *err, int nerr)
    return 1;
 }
 /* 2026-12-08: Solve squared epsilon-insensitive SVR one response at a time by
-   primal Newton-CG when n>p+1, or dual coordinates otherwise.
+   primal Newton-CG up to the shared feature limit, or dual coordinates otherwise.
    The extra 1 in the coordinate norm represents the constant bias feature;
    this bias is penalized, unlike the centered legacy ridge intercept.
    Reconstruct primal values each sweep, then test all dual KKT conditions. */
@@ -1074,18 +1135,18 @@ static int reg_svr(THD_regression *m, int candidate, char *err, int nerr)
    for (o = 0; o < q; o++) {
       THD_regression_diagnostic *dg = m->diagnostic + o;
       double scale = 0, tol;
+      THD_margin_problem problem = {0};
+      THD_margin_result result;
+      problem.xd = m->xx; problem.y = m->yy + o; problem.y_stride = q;
+      problem.n = n; problem.p = p; problem.cost = c; problem.epsilon = eps;
       /* 2026-12-08: Apply the same target-relative dual KKT threshold in both
          SVR solvers. Zero targets have the exact zero solution; retain a positive
          tolerance for that case. Diagnostics still report the raw residual. */
       for (i = 0; i < n; i++)scale=fmax(scale,fabs(m->yy[(size_t)i*q+o]));
       tol=m->config.tolerance*(scale>0?fmin(1.0,scale):1.0);
-      if (p < n - 1) {
-         THD_margin_problem problem = {0};
-         THD_margin_result result;
+      if (p <= THD_margin_primal_limit(n)) {
          char why[512];
-         problem.xd = m->xx; problem.y = m->yy + o; problem.y_stride = q;
-         problem.n = n; problem.p = p; problem.cost = c; problem.epsilon = eps;
-         if (!THD_margin_fit(m->primal, &problem, tol,
+         if (!THD_margin_fit(&m->primal, &problem, tol,
                              m->config.max_iterations, &result, why, sizeof(why)))
             return reg_error(err, nerr, "SVR response %d: %s", o + 1, why);
          for (j = 0; j < p; j++) m->coef[(size_t)j * q + o] = result.weight[j];
@@ -1095,7 +1156,7 @@ static int reg_svr(THD_regression *m, int candidate, char *err, int nerr)
       } else {
          memset(m->dual, 0, sizeof(double) * (size_t)n);
          m->intercept[o] = 0;
-         for (it = 1; it <= m->config.max_iterations; it++) {
+         for (it = 0; it < m->config.max_iterations; it++) {
             for (i = 0; i < n; i++) {
                double pred = m->intercept[o], g, old = m->dual[i], v, delta;
                for (j = 0; j < p; j++)
@@ -1130,14 +1191,27 @@ static int reg_svr(THD_regression *m, int candidate, char *err, int nerr)
                return reg_error(err, nerr, "SVR nonfinite dual KKT residual");
             if (dg->residual <= tol)
                break;
+            int budget = THD_margin_polish_budget(it + 1, m->config.max_iterations);
+            if (budget) {
+               problem.initial_weight = m->coef + o; problem.weight_stride = q;
+               problem.initial_bias = m->intercept[o];
+               int ok = THD_margin_fit(&m->primal, &problem, tol, budget, &result, NULL, 0);
+               it += result.iterations;
+               if (ok) {
+                  for (j=0; j<p; j++) m->coef[(size_t)j*q+o] = result.weight[j];
+                  m->intercept[o] = result.weight[p];
+                  dg->residual = result.residual;
+                  break;
+               }
+            }
          }
-         if (it > m->config.max_iterations)
+         if (it == m->config.max_iterations)
             return reg_error(err, nerr,
                              "SVR did not converge: response %d dual KKT %.9g "
-                             "exceeds %.9g after %d sweeps",
+                             "exceeds %.9g after %d iterations",
                              o + 1, dg->residual, tol,
                              m->config.max_iterations);
-         dg->iterations = it;
+         dg->iterations = it + 1;
       }
       dg->objective = m->intercept[o] * m->intercept[o] / 2;
       for (j = 0; j < p; j++) {
@@ -1641,7 +1715,7 @@ int THD_elastic_fit(THD_elastic_workspace *w, const double *y, int q,
       if (!elastic_solve(d->x, y, d->n, d->p, q, o, d->norm, w->theta,
                          w->residual, lambda[o], d->config.rho,
                          d->config.tolerance, d->config.max_iterations,
-                         &dg->solver, err, nerr))
+                         0, &dg->solver, err, nerr))
          return 0;
       for (j = 0; j < d->p; j++) {
          double covariance = 0;
@@ -2016,16 +2090,23 @@ THD_numeric_svd *THD_numeric_svd_prepare(const double *x, int n, int p,
             for (k = 0; k < r; k++)
                s->v[(size_t)j * r + k] =
                    n >= p ? v[(size_t)k * r + j] : a[(size_t)k * p + j];
-         /* Check reconstruction before accepting this platform's SVD result. */
-         for (i = 0; i < n; i++)
-            for (j = 0; j < p; j++) {
-               double z = 0, target = x[(size_t)i * p + j] / scale;
-               for (k = 0; k < r; k++)
-                  z += s->u[(size_t)i * r + k] * s->s[k] *
-                       s->v[(size_t)j * r + k];
-               res = hypot(res, z - target);
+         /* 2026.12.11: Check every entry in the factored (tall) orientation.
+            Accumulating a reconstructed row streams each column of EISPACK's
+            V contiguously and reuses each scaled U value across that row. */
+         const double *left = n >= p ? s->u : s->v;
+         for (i = 0; i < tall; i++) {
+            memset(work, 0, (size_t)r * sizeof(*work));
+            for (k = 0; k < r; k++) {
+               double amplitude = left[(size_t)i * r + k] * s->s[k];
+               const double *column = v + (size_t)k * r;
+               for (j = 0; j < r; j++) work[j] += amplitude * column[j];
+            }
+            for (j = 0; j < r; j++) {
+               double target = (n >= p ? x[(size_t)i*p+j] : x[(size_t)j*p+i]) / scale;
+               res = hypot(res, work[j] - target);
                norm = hypot(norm, target);
             }
+         }
          if (!isfinite(res) || res > 1e-8 * norm)
             ok = svd_error(err, nerr, "SVD reconstruction check failed");
          for (k = 0; k < r; k++) {

@@ -346,8 +346,8 @@ done:
    classes and reuse a workspace sized for a much wider initial feature set. */
 static int svm_primal_test(void)
 {
-   enum { N=200, P=33, D=P+1 };
-   float x[N*P],base[P];double a[D*D],b[D],decision[N*4],saved[N*4];
+   enum { N=200, P=33, D=P+1, WIDE=2*N+1 };
+   float x[N*P],base[P],padded[N*WIDE];double a[D*D],b[D],decision[N*4],saved[N*4];
    double costs[]={.001,1,100};int labels[N],pred[N],i,j,k,c,nc,ci,fail=0;
    unsigned int state=17;char err[512];THD_svm_model *m=NULL;
    for(i=0;i<N;i++){
@@ -366,7 +366,7 @@ static int svm_primal_test(void)
    }
    for(nc=2;nc<=4;nc+=2){
       for(i=0;i<N;i++)labels[i]=i%nc;
-      m=THD_svm_alloc(N,N+10,nc,err,sizeof(err));CHECK(m,err);
+      m=THD_svm_alloc(N,WIDE,nc,err,sizeof(err));CHECK(m,err);
       for(ci=0;ci<3;ci++){
          double cost=costs[ci];
          CHECK(THD_svm_fit(m,x,labels,N,P,cost,1e-8,10000,err,sizeof(err)),err);
@@ -391,6 +391,17 @@ static int svm_primal_test(void)
       CHECK(THD_svm_fit(m,x,labels,N,P,100,1e-8,10000,err,sizeof(err)),err);
       CHECK(THD_svm_predict(m,x,N,P,pred,decision,err,sizeof(err)),err);
       CHECK(!memcmp(saved,decision,sizeof(double)*(size_t)N*nc),"primal SVM cold refits are deterministic");
+      /* 2026.12.11: Zero padding preserves the certified decisions but takes
+         this high-C fit across the former solver boundary. */
+      int widths[]={N+3,WIDE};
+      for(j=0;j<2;j++){
+         int width=widths[j];
+         memset(padded,0,sizeof(padded));
+         for(i=0;i<N;i++)memcpy(padded+i*width,x+i*P,P*sizeof(float));
+         CHECK(THD_svm_fit(m,padded,labels,N,width,100,1e-8,320,err,sizeof(err)),err);
+         CHECK(THD_svm_predict(m,padded,N,width,pred,decision,err,sizeof(err)),err);
+         for(i=0;i<N*nc;i++)CHECK(fabs(decision[i]-saved[i])<1e-7,"near-square and wide SVM preserve dense-reference margins");
+      }
       CHECK(!THD_svm_fit(m,x,labels,N,P,1,1e-12,1,err,sizeof(err)) && strstr(err,"did not converge"),
             "one Newton update cannot certify the correlated fixture");
       CHECK(!THD_svm_predict(m,x,N,P,pred,decision,err,sizeof(err)),"failed primal SVM invalidates predictions");
@@ -441,7 +452,8 @@ static int svm_test(void)
    CHECK(THD_svm_fit(m,wide,classes,2,64,1,1e-10,10000,err,sizeof(err)),err);
    CHECK(THD_svm_predict(m,wide,2,64,pred,decision,err,sizeof(err)),err);
    CHECK(CLOSE(decision[0],.8) && CLOSE(decision[3],.8),"SVM handles p much greater than n and zero-variance redundant features");
-   CHECK(!THD_svm_fit(m,shifted,classes,2,1,1,1e-12,1,err,sizeof(err)) && strstr(err,"did not converge"),
+   wide[0]=shifted[0];wide[64]=shifted[1];
+   CHECK(!THD_svm_fit(m,wide,classes,2,64,1,1e-12,1,err,sizeof(err)) && strstr(err,"did not converge"),
          "unfinished coordinate descent fails explicitly");
    CHECK(!THD_svm_predict(m,x,2,1,pred,decision,err,sizeof(err)),"failed SVM refit invalidates old fitted state");
    CHECK(!THD_svm_fit(m,x,classes,2,1,0,1e-6,10000,err,sizeof(err)),"SVM rejects nonpositive C");
@@ -1088,6 +1100,15 @@ int main( void )
    CHECK(CLOSE(test_out[0],100) && CLOSE(test_out[1],100) && CLOSE(test_out[2],0) &&
          CLOSE(test_out[3],-100) && CLOSE(test_out[4],-100) && CLOSE(test_out[5],0),
          "held-out values do not influence z-score parameters") ;
+   THD_preprocess_free(p) ; p=NULL ;
+   CHECK(THD_preprocess_fold(&plan,0,THD_PREP_FEATURE_CENTER,zmat,3,NULL,
+                             train_out,test_out,&p,err,sizeof(err)),err) ;
+   CHECK(CLOSE(train_out[0],-1) && CLOSE(train_out[1],-2) && CLOSE(train_out[2],0) &&
+         CLOSE(train_out[3],1) && CLOSE(train_out[4],2) && CLOSE(train_out[5],0),
+         "feature_center subtracts each training mean in the original units") ;
+   CHECK(CLOSE(test_out[0],100) && CLOSE(test_out[1],200) && CLOSE(test_out[2],495) &&
+         CLOSE(test_out[3],-100) && CLOSE(test_out[4],-200) && CLOSE(test_out[5],-505),
+         "held-out deviations use training means even for a constant training feature") ;
    THD_preprocess_free(p) ; p=NULL ;
    CHECK(THD_preprocess_fit(THD_PREP_FEATURE_ZSCORE,badmat,4,3,tr2,2,NULL,err,sizeof(err))==NULL &&
          strstr(err,"not finite")!=NULL,"non-finite training data are rejected") ;
