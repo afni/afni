@@ -672,7 +672,7 @@ void THD_roi_mean_ts_zmask( THD_3dim_dataset *dset , intvec *vox ,
    THD_roi_mean_ts_internal(dset,vox,polort,out,keep) ;
 }
 
-static int thd_roi_brick_pattern( THD_3dim_dataset *dset, int bb,
+int THD_roi_brick_pattern( THD_3dim_dataset *dset, int bb,
                                   const intvec *vox, float *out )
 {
    int nvx=vox->nar , ii ;
@@ -745,7 +745,7 @@ void THD_roi_pattern( THD_3dim_dataset *dset , intvec *vox , float *out )
       These voxel indices have already been validated while the ROI list was
       built, so dispatch once per brick and walk its typed array directly. */
    for( bb=0 ; bb<nvals ; bb++ )
-     (void)thd_roi_brick_pattern(dset,bb,vox,out+(size_t)bb*nvx) ;
+     (void)THD_roi_brick_pattern(dset,bb,vox,out+(size_t)bb*nvx) ;
 }
 
 int THD_roi_samples( const THD_sampleset *ss,
@@ -805,7 +805,7 @@ int THD_roi_samples( const THD_sampleset *ss,
        return 0 ;
      }
      dst=out+(size_t)ii*nvx ;
-     if( !thd_roi_brick_pattern(dset,bb,vox,dst) ){
+     if( !THD_roi_brick_pattern(dset,bb,vox,dst) ){
        const char *name=(ss->dset_name!=NULL && ss->dset_name[dd]!=NULL)
                         ? ss->dset_name[dd] : "unnamed dataset" ;
        thd_patterns_error(err,errlen,

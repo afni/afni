@@ -824,6 +824,86 @@ static double rsa_dset_bytes( THD_3dim_dataset *ds )
    return nb ;
 }
 
+/* 2026.12.12: The voxel list uses original grid indices. Its inverse is
+   needed only while converting neighborhood members to packed indices.
+   Center indices and reported node IDs always stay in the output grid. */
+typedef struct {
+   intvec vox ;
+   int *index ;
+   double native, packed, load_peak, map_bytes ;
+} RSA_mean_store ;
+
+/* 2026.12.12: Choose one representation for modalities sharing neighborhoods.
+   Compare the actual loading order, including the current native dataset and
+   the temporary index maps, to keeping the native inputs in memory. */
+static void rsa_plan_mean_store( RSA_mean_store *plan, THD_roilist *targets,
+                                 THD_roilist *seed, int nvox, THD_3dim_dataset **dset,
+                                 int nmain, RSA_model *mod, int nmod, int nsub )
+{
+   THD_roilist *lists[2]={targets,seed} ;
+   int group,k,v,j,b,nwork=0 ;
+   int *index=(int *)calloc((size_t)nvox,sizeof(int)) ;
+   if( !index ) ERROR_exit("3dRSA: cannot allocate searchlight voxel index") ;
+   for( group=0 ; group<2 ; group++ ) if( lists[group] ){
+     for( k=0 ; k<lists[group]->nroi ; k++ ){
+       intvec *members=lists[group]->vox+k ;
+       for( j=0 ; j<members->nar ; j++ ) index[members->ar[j]]=1 ;
+     }
+   }
+   for( v=0 ; v<nvox ; v++ ) nwork+=index[v] ;
+   plan->map_bytes=((double)nwork+nvox)*sizeof(int) ;
+   for( group=-1 ; group<nmod ; group++ ){
+     if( group>=0 && mod[group].kind!=MODK_DSET ) continue ;
+     int count=group<0 ? nmain : nsub ;
+     THD_3dim_dataset **rows=group<0 ? dset : mod[group].dset ;
+     for( j=0 ; j<count ; j++ ){
+       THD_3dim_dataset *ds=rows[j] ;
+       double native=rsa_dset_bytes(ds) ;
+       for( b=0 ; b<DSET_NVALS(ds) ; b++ ){
+         /* 2026.12.12: Scalar patterns use the same float conversion and scale
+            as the native mean kernel. Leave other datatype conventions intact. */
+         switch( DSET_BRICK_TYPE(ds,b) ){
+           case MRI_byte: case MRI_short: case MRI_int: case MRI_float: case MRI_double: break ;
+           default: free(index) ; return ;
+         }
+       }
+       plan->native+=native ;
+       plan->packed+=(double)nwork*DSET_NVALS(ds)*sizeof(float) ;
+       plan->load_peak=MAX(plan->load_peak,plan->packed+native) ;
+     }
+   }
+   if( nwork==0 || plan->load_peak+plan->map_bytes>=plan->native ){
+     free(index) ; return ;
+   }
+   plan->index=index ;
+   plan->vox.ar=(int *)malloc(sizeof(int)*(size_t)nwork) ;
+   if( !plan->vox.ar ) ERROR_exit("3dRSA: cannot allocate searchlight voxel list") ;
+   for( v=0 ; v<nvox ; v++ ) if( index[v] ){
+     index[v]=plan->vox.nar ; plan->vox.ar[plan->vox.nar++]=v ;
+   }
+}
+
+/* 2026.12.12: Replace a loaded scalar input by an owned in-memory dataset
+   with one row per selected voxel. Existing mean, detrending and zero-frame
+   kernels can then read it directly with their original summation order. */
+static void rsa_load_searchlight_input( THD_3dim_dataset **slot, const intvec *vox )
+{
+   THD_3dim_dataset *src=*slot, *packed ;
+   THD_ivec3 dims ; int b ;
+   DSET_load(src) ; CHECK_LOAD_ERROR(src) ;
+   if( !vox->nar ) return ;
+   packed=EDIT_empty_copy(NULL) ;
+   LOAD_IVEC3(dims,vox->nar,1,1) ;
+   if( !packed || EDIT_dset_items(packed,ADN_nxyz,dims,ADN_nvals,DSET_NVALS(src),ADN_none) )
+     ERROR_exit("3dRSA: cannot construct packed time series for %s",DSET_HEADNAME(src)) ;
+   for( b=0 ; b<DSET_NVALS(src) ; b++ ){
+     EDIT_substitute_brick(packed,b,MRI_float,NULL) ;
+     if( !DSET_ARRAY(packed,b) || !THD_roi_brick_pattern(src,b,vox,DSET_ARRAY(packed,b)) )
+       ERROR_exit("3dRSA: cannot pack brick %d of %s",b,DSET_HEADNAME(src)) ;
+   }
+   DSET_delete(src) ; *slot=packed ;
+}
+
 /*! Strict numeric option readers: consume the whole token and reject overflow
     or non-finite floating-point input. */
 static long rsa_parse_long( const char *opt, const char *arg, long lo, long hi )
@@ -937,7 +1017,7 @@ static void rsa_searchlight_memory_preflight(
    int nloo, int nloofam, int do_nc,
    int noise_norm, int do_dset, int cmp, int joint, int subject_nout,
    double limit_gib, int limit_given,
-   int memory_override, int quiet, int searchlight )
+   int memory_override, int quiet, int searchlight, const RSA_mean_store *store )
 {
    const double GIB=1073741824.0 , FS=(double)sizeof(float) ;
    THD_memory_plan me ;
@@ -990,6 +1070,11 @@ static void rsa_searchlight_memory_preflight(
          me.shared += (double)(nsub-1)*nitem*nitem*FS
                     + (double)nsub*ntri*FS ;
      }
+   }
+
+   if( store->vox.nar ){
+     me.input+=store->packed-store->native ;
+     me.geometry+=store->map_bytes ;
    }
 
    /* Searchlight neighborhood lists are already resident at preflight time. */
@@ -1209,7 +1294,18 @@ static void rsa_searchlight_memory_preflight(
      if( load_peak>me.total ) me.total=load_peak ;
    }
 
+   /* 2026.12.12: Count the source volume while its packed copy is being filled.
+      Worker scratch and packing are separate phases; enforce the larger peak. */
+   if( store->vox.nar ){
+     transient=store->load_peak-store->packed ;
+     double load_peak=me.input+me.geometry+me.shared+me.output+transient ;
+     if( load_peak>me.total ) me.total=load_peak ;
+   }
    if( !quiet ){
+     if( store->vox.nar )
+       INFO_message("3dRSA: continuous searchlight data held as exact float32 over %d of %d voxels/nodes:\n"
+                    "       %.3f GiB compact store (native full-grid inputs %.3f GiB)",
+                    store->vox.nar,DSET_NVOX(mset),store->packed/GIB,store->native/GIB) ;
      if( runset!=NULL && runset->store_nvox>0 )
        INFO_message("3dRSA: runwise data held as exact float32 over %d of %d voxels/nodes:\n"
                     "       %.3f GiB compact store (full-grid datasets would need %.3f GiB)",
@@ -1457,9 +1553,11 @@ void usage_3dRSA(int detail)
 "                      when conditions have independent repeated estimates.\n"
 "                 Both reuse the usual subject test/FDR/max-FWE path.\n"
 "                 Searchlights keep their needed input values resident. Runwise\n"
-"                 input is compacted to the analyzed voxel/node union; other\n"
-"                 full-res input -- and IS-RSA '-model_dset', which keeps a\n"
-"                 second modality resident -- can still be large. '-model_dset' IS\n"
+"                 and continuous mean-feature inputs support exact float32\n"
+"                 storage over the analyzed voxel/node union. Continuous\n"
+"                 searchlights include any seed and -model_dset inputs and\n"
+"                 choose packing automatically when the loading peak is smaller.\n"
+"                 Other full-resolution inputs can still be large. -model_dset is\n"
 "                 supported: the\n"
 "                 cross-modal model is rebuilt from that other modality in each\n"
 "                 moving sphere, so you get a whole-brain map of where the two\n"
@@ -1525,6 +1623,16 @@ void usage_3dRSA(int detail)
 "  -polort m    = Detrend each feature vector with a polynomial of order m,\n"
 "                 m = -1..9.  Default -1, meaning NO detrending, assuming\n"
 "                 your data are preprocessed.  Only for IS-RSA mean features.\n"
+"\n"
+"  -skip_undefined = In continuous mean-feature IS-RSA searchlights with corr or\n"
+"                 scorr, omit a center if any subject has a constant processed\n"
+"                 sphere-mean time series. With separate/mean run analysis,\n"
+"                 every run must have variation. In concatenate mode the joined\n"
+"                 series is checked. Incompatible with pairwise -zcensor.\n"
+"                 Preserves all subjects and the original sphere neighborhoods.\n"
+"                 Only retained centers enter the table, FDR and max-FWE. The\n"
+"                 final tested_center map marks them with 1 (0 elsewhere).\n"
+"                 Nonfinite input and other errors still stop the analysis.\n"
 "\n"
 "  -zcensor     = For continuous IS-RSA mean features, omit a TR from each\n"
 "                 SUBJECT PAIR's neural correlation when either subject's\n"
@@ -2657,7 +2765,7 @@ void usage_3dRSA(int detail)
 "stop inference instead of entering the permutation count. Degenerate bootstrap\n"
 "regressions also stop rather than contributing artificial zero betas. RDM numeric\n"
 "entries use nine significant digits for float-exact round trips.\n"
-"For these modes, one invalid ROI/searchlight stops the run. Use a mask of\n"
+"By default, one invalid ROI/searchlight stops the run. Use a mask of\n"
 "coverage shared by every subject (e.g., 3dmask_tool -frac 1.0 applied to\n"
 "subject coverage masks). Coverage alone does not guarantee nonconstant\n"
 "features after preprocessing; inspect the named subject and location.\n"
@@ -2777,6 +2885,7 @@ void usage_3dRSA(int detail)
 "                 dataset 'PPP', in which each ROI is painted with its own\n"
 "                 result: two sub-bricks per model, the effect and a z-score\n"
 "                 marked as such so it thresholds in the AFNI GUI.\n"
+"                 Dataset history begins with the current 3dRSA command.\n"
 "                 Default prefix is 'RSA'. Existing tables and saved matrices\n"
 "                 are refused unless AFNI overwrite is enabled (-overwrite).\n"
 "                 A failed -save_rdm write terminates with a nonzero status.\n"
@@ -3773,6 +3882,82 @@ static int rsa_roilist_exclude_seed( THD_roilist *rl , intvec *seed , int nvox )
    return nex ;
 }
 
+/* 2026.12.12: Test the exact feature used by the neural correlation. For
+   concatenation, different constant run baselines can give a varying joined
+   series. For run-specific fits each run must vary. Scratch holds one run. */
+static int rsa_constant_subject( THD_3dim_dataset **dset, intvec *vox, int subj,
+                                 RSA_series_runs *runs, int polort, int norm,
+                                 int resolved, float *scratch )
+{
+   int run,tt,nrun=runs ? runs->nrun : 1 ;
+   float first=0.0f ;
+   for( run=0 ; run<nrun ; run++ ){
+     int row=runs ? runs->row_of[subj*nrun+run] : subj ;
+     int nt=DSET_NVALS(dset[row]), varies=0 ;
+     THD_roi_mean_ts(dset[row],vox,polort,scratch) ;
+     if( runs ) rsa_run_normalize(scratch,nt,norm) ;
+     if( run==0 || resolved ) first=scratch[0] ;
+     for( tt=0 ; tt<nt ; tt++ ){
+       if( scratch[tt]!=first ){ varies=1 ; break ; }
+     }
+     if( resolved && !varies ) return 1 ;
+     if( !resolved && varies ) return 0 ;
+   }
+   return !resolved ;
+}
+
+/* 2026.12.12: Prune centers before allocating model and null results so every
+   correction uses the tested domain. Transfer ownership of intact neighborhoods
+   in original order; excluded centers may still be members of another sphere. */
+static int rsa_prune_constant_centers( THD_roilist *rl, THD_3dim_dataset **dset,
+                                       int nsub, RSA_series_runs *runs,
+                                       int polort, int norm, int resolved )
+{
+   int kk,out=0,nold=rl->nroi,ntmax=DSET_NVALS(dset[0]) ;
+   byte *omit=(byte *)calloc(nold,sizeof(byte)) ;
+   if( !omit ) ERROR_exit("3dRSA: cannot allocate center coverage flags") ;
+   if( runs ) for( kk=0 ; kk<runs->nrun ; kk++ )
+     if( runs->run_nval[kk]>ntmax ) ntmax=runs->run_nval[kk] ;
+#pragma omp parallel
+   {
+     int center,subj ;
+     float *scratch=(float *)malloc(sizeof(float)*(size_t)ntmax) ;
+     if( !scratch ) ERROR_exit("3dRSA: cannot allocate time-series coverage buffer") ;
+#pragma omp for schedule(dynamic,16)
+     for( center=0 ; center<nold ; center++ ){
+       for( subj=0 ; subj<nsub ; subj++ ){
+         if( rsa_constant_subject(dset,rl->vox+center,subj,runs,polort,norm,resolved,scratch) ){
+           omit[center]=1 ; break ;
+         }
+       }
+     }
+     free(scratch) ;
+   }
+   for( kk=0 ; kk<nold ; kk++ ){
+     if( omit[kk] ){
+       free(rl->vox[kk].ar) ; free(rl->lab[kk]) ;
+     } else {
+       rl->val[out]=rl->val[kk] ; rl->vox[out]=rl->vox[kk] ;
+       rl->lab[out]=rl->lab[kk] ; rl->center[out]=rl->center[kk] ;
+       out++ ;
+     }
+   }
+   free(omit) ; rl->nroi=out ;
+   return nold-out ;
+}
+
+/* 2026.12.12: Identify tested center voxels/nodes even when an effect is zero. */
+static void rsa_mark_tested_centers( THD_3dim_dataset *oset, int brick, THD_roilist *rl )
+{
+   int kk ;
+   float *tested ;
+   EDIT_substitute_brick(oset,brick,MRI_float,NULL) ;
+   tested=(float *)DSET_ARRAY(oset,brick) ;
+   for( kk=0 ; kk<rl->nroi ; kk++ ) tested[rl->center[kk]]=1 ;
+   EDIT_BRICK_LABEL(oset,brick,"tested_center") ;
+   EDIT_BRICK_FACTOR(oset,brick,0.0) ;
+}
+
 /*! Extract one subject's condition patterns in the declared model-matrix
     order.  Ordinary input stores all conditions as bricks in dset[jj].  A
     condition-indexed long table stores one selected brick per canonical
@@ -4641,7 +4826,7 @@ static void rsa_subject_analysis(RSA_subject_design *design,int outcome,
    if(oset) {
      THD_copy_labeltable_atr(oset->dblk,mset->dblk);
      if(!THD_copy_surface_node_domain(oset,mset,err,sizeof(err))) ERROR_exit("3dRSA: %s",err);
-     tross_Copy_History(mset,oset); tross_Make_History("3dRSA",argc,argv,oset);
+     tross_Make_History("3dRSA",argc,argv,oset);
      DSET_write(oset); if(!quiet) INFO_message("3dRSA: wrote %s",DSET_BRIKNAME(oset));
      DSET_delete(oset);
    }
@@ -4749,7 +4934,7 @@ static char *rsa_options[] = {
    "-model_contrast" , "-contrast_hypothesis" , "-model_commonality" , "-group_test" , "-classic_null" ,
    "-noise_ceiling" , "-nc_split" , "-loo" , "-block" ,
    "-neural_metric" , "-condition_metric" , "-metric" , "-nperm" , "-null" , "-min_shift" ,
-   "-zcensor" ,
+   "-zcensor" , "-skip_undefined" ,
    "-bootstrap" , "-cond_bootstrap" ,
    "-cond_group" , "-boot_ci" , "-seed" ,
    "-prefix" , "-no_dset" , "-save_rdm" , "-quiet" , "-progress" ,
@@ -4768,6 +4953,7 @@ int main( int argc , char *argv[] )
    int subject_outcome=0 ; RSA_subject_design *subject_design=NULL ;
    THD_datatable_index *condition_index=NULL ;
    RSA_series_runs *series_runs=NULL ;
+   RSA_mean_store mean_store={0} ;
    char *maskname=NULL , *prefix="RSA" , *save_rdm=NULL , *roi_sel=NULL ;
    char domain_err[1024] ;
    char *seed_mask=NULL , *seed_roi_sel=NULL ;
@@ -4788,6 +4974,7 @@ int main( int argc , char *argv[] )
    int neu_metric=SIM_PEARSON , cond_metric=SIM_PEARSON , cond_metric_given=0 ;
    int cmp_metric=CMP_SPEARMAN ;
    int nperm=5000 , nboot=0 , ncboot=0 , dualboot=0 , boot_ci_given=0 , polort=-1 ;
+   int skip_undefined=0, nskipped=0 ;
    int zcensor=0 ;                                  /* pairwise local zero censor */
    int null_mode=NULL_LABELS , min_shift=1 , min_shift_given=0 ;
    int do_dset=1 , quiet=0 , progress_mode=RSA_PROGRESS_AUTO , joint=0 , regout=0 ;
@@ -5068,6 +5255,9 @@ int main( int argc , char *argv[] )
         if( ++nopt >= argc ) ERROR_exit("3dRSA: need an argument after -polort") ;
         polort = (int)rsa_parse_long("-polort",argv[nopt],-1,9) ;
         nopt++ ; continue ;
+      }
+      if( strcasecmp(argv[nopt],"-skip_undefined") == 0 ){
+        skip_undefined=1 ; nopt++ ; continue ;
       }
       if( strcasecmp(argv[nopt],"-zcensor") == 0 ){
         zcensor=1 ; polort=-1 ; nopt++ ; continue ;
@@ -5788,6 +5978,10 @@ int main( int argc , char *argv[] )
    } else {
      mode = (feat_override >= 0) ? feat_override : MODE_CONT ;
    }
+   if( skip_undefined && (!sl_nbhd || rdm_over!=RDM_SUBJ || mode!=MODE_CONT ||
+                          zcensor || (neu_metric!=SIM_PEARSON && neu_metric!=SIM_SPEARMAN)) )
+     ERROR_exit("3dRSA: -skip_undefined requires a continuous IS-RSA searchlight, "
+                "corr/scorr neural metric, and uncensored pairwise correlations") ;
    if( zcensor ){
      if( rdm_over!=RDM_SUBJ || mode!=MODE_CONT )
        ERROR_exit("3dRSA: -zcensor requires continuous IS-RSA:\n"
@@ -7255,6 +7449,9 @@ int main( int argc , char *argv[] )
      int sc=THD_runset_plan_store(runset,rl,seedrl,noise_norm!=NN_NONE) ;
      if( sc<0 ) ERROR_exit("3dRSA: cannot plan the runwise compact voxel store") ;
    }
+   if( streaming && rdm_over==RDM_SUBJ && mode==MODE_CONT && !runset )
+     rsa_plan_mean_store(&mean_store,rl,seedrl,nvox,dset,
+                         series_runs ? series_runs->nrow : nsub,mod,nmod,nsub) ;
    if( streaming || runset!=NULL || subject_outcome )
      rsa_searchlight_memory_preflight(
        mset,rl,dset,runset,series_runs,condition_index,run_analysis,nrunconspec,mod,nmod,nort,nsub,mode,rdm_over,nitem,nvals,
@@ -7262,7 +7459,40 @@ int main( int argc , char *argv[] )
        do_loo,nloo,nloofam,do_nc,
        noise_norm,do_dset,
        cmp_metric,joint,subject_outcome?(subject_outcome==RSA_SUBJECT_STABILITY?1:nmod):0,
-       memory_limit_gib,memory_limit_given,memory_override,quiet,streaming ) ;
+       memory_limit_gib,memory_limit_given,memory_override,quiet,streaming,&mean_store ) ;
+
+   if( streaming && !runset ){
+     int nmain=series_runs?series_runs->nrow:
+               condition_index?condition_index->ncell:nsub, nload=nmain ;
+     for( mm=0 ; mm<nmod ; mm++ ) if( mod[mm].kind==MODK_DSET ) nload+=nsub ;
+     rsa_progress_init(&progress,progress_mode,quiet,3,"Loading searchlight data",
+                       nload,"datasets") ;
+     for( jj=0 ; jj < nmain ; jj++ ){
+       rsa_load_searchlight_input(dset+jj,&mean_store.vox) ;
+       rsa_progress_advance(&progress) ;
+     }
+     /* keep any -model_dset modality loaded too, to reduce each sphere on the fly */
+     for( mm=0 ; mm < nmod ; mm++ ){
+       if( mod[mm].kind != MODK_DSET ) continue ;
+       for( jj=0 ; jj < nsub ; jj++ ){
+         rsa_load_searchlight_input(mod[mm].dset+jj,&mean_store.vox) ;
+         rsa_progress_advance(&progress) ;
+       }
+     }
+     /* 2026.12.12: Only neighborhood members address packed inputs. Keep
+        centers on the original grid for maps and sparse surface node IDs. */
+     if( mean_store.index ){
+       THD_roilist *lists[2]={rl,seedrl} ; int g,k,v ;
+       for( g=0 ; g<2 ; g++ ) if( lists[g] )
+         for( k=0 ; k<lists[g]->nroi ; k++ ){
+           intvec *members=lists[g]->vox+k ;
+           for( v=0 ; v<members->nar ; v++ )
+             members->ar[v]=mean_store.index[members->ar[v]] ;
+         }
+       free(mean_store.index) ; mean_store.index=NULL ;
+       free(mean_store.vox.ar) ; mean_store.vox.ar=NULL ;
+     }
+   }
 
    /* Build the seed once, before any atlas continuous-data reduction unloads
       subject datasets.  Searchlights retain the fixed seed geometry while
@@ -7284,7 +7514,7 @@ int main( int argc , char *argv[] )
            } else { DSET_load(runset->resid[rw]) ; CHECK_LOAD_ERROR(runset->resid[rw]) ; }
          }
        }
-     } else {
+     } else if( !streaming ){
        int nmain=condition_index?condition_index->ncell:nsub ;
        for( jj=0 ; jj<nmain ; jj++ ){
          DSET_load(dset[jj]) ; CHECK_LOAD_ERROR(dset[jj]) ;
@@ -7356,25 +7586,7 @@ int main( int argc , char *argv[] )
                          "       covariance per subject and location.  Benchmark this\n"
                          "       analysis, or consider -noise_norm diag or smaller ROIs.",mv) ;
      }
-   } else if( streaming ){
-     int nmain=series_runs?series_runs->nrow:
-               condition_index?condition_index->ncell:nsub, nload=nmain ;
-     for( mm=0 ; mm<nmod ; mm++ ) if( mod[mm].kind==MODK_DSET ) nload+=nsub ;
-     rsa_progress_init(&progress,progress_mode,quiet,3,"Loading searchlight data",
-                       nload,"datasets") ;
-     for( jj=0 ; jj < nmain ; jj++ ){
-       DSET_load(dset[jj]) ; CHECK_LOAD_ERROR(dset[jj]) ;
-       rsa_progress_advance(&progress) ;
-     }
-     /* keep any -model_dset modality loaded too, to reduce each sphere on the fly */
-     for( mm=0 ; mm < nmod ; mm++ ){
-       if( mod[mm].kind != MODK_DSET ) continue ;
-       for( jj=0 ; jj < nsub ; jj++ ){
-         DSET_load(mod[mm].dset[jj]) ; CHECK_LOAD_ERROR(mod[mm].dset[jj]) ;
-         rsa_progress_advance(&progress) ;
-       }
-     }
-   } else if( mode == MODE_CONT ){
+   } else if( !streaming && mode == MODE_CONT ){
      int nmain=series_runs?series_runs->nrow:
                condition_index?condition_index->ncell:nsub, nreduce=nmain ;
      for( mm=0 ; mm<nmod ; mm++ ) if( mod[mm].kind==MODK_DSET ) nreduce+=nsub ;
@@ -7432,7 +7644,7 @@ int main( int argc , char *argv[] )
          rsa_progress_advance(&progress) ;
        }
      }
-   } else {
+   } else if( !streaming ){
      int nmain=condition_index?condition_index->ncell:nsub, nload=nmain ;
      for( mm=0 ; mm<nmod ; mm++ ) if( mod[mm].kind==MODK_DSET ) nload+=nsub ;
      rsa_progress_init(&progress,progress_mode,quiet,3,"Loading pattern data",
@@ -7448,6 +7660,15 @@ int main( int argc , char *argv[] )
          rsa_progress_advance(&progress) ;
        }
      }
+   }
+
+   if( skip_undefined ){
+     if( !quiet ) INFO_message("3dRSA: checking subject time courses for constant searchlight means...") ;
+     nskipped=rsa_prune_constant_centers(rl,dset,nsub,series_runs,polort,run_normalize,run_resolved) ;
+     nroi=rl->nroi ;
+     if( !nroi ) ERROR_exit("3dRSA: -skip_undefined excluded all %d searchlight centers",nskipped) ;
+     if( !quiet ) INFO_message("3dRSA: -skip_undefined excluded %d centers; retaining %d",
+                               nskipped,nroi) ;
    }
 
    if( subject_outcome ){
@@ -9393,6 +9614,17 @@ int main( int argc , char *argv[] )
    }
    AFNI_OMP_END ;
 
+     /* 2026.12.12: Workers are finished with the packed time courses.
+        Release them before allocating the full-grid output maps. */
+     if( mean_store.vox.nar ){
+       int nn=series_runs ? series_runs->nrow : nsub ;
+       for( jj=0 ; jj<nn ; jj++ ){ DSET_delete(dset[jj]) ; dset[jj]=NULL ; }
+       for( mm=0 ; mm<nmod ; mm++ ) if( mod[mm].kind==MODK_DSET )
+         for( jj=0 ; jj<nsub ; jj++ ){
+           DSET_delete(mod[mm].dset[jj]) ; mod[mm].dset[jj]=NULL ;
+         }
+     }
+
      if( zcensor ){
        if( !quiet ) for( kk=0 ; kk<nroi ; kk++ )
          INFO_message("3dRSA: -zcensor ROI/searchlight %d retained at least %d of %d TRs\n"
@@ -9642,6 +9874,8 @@ int main( int argc , char *argv[] )
           }
           fprintf(fp,"\n# RDM validation: finite symmetric dissimilarities, zero diagonal; negative distances retained\n");
         }
+        if( skip_undefined )
+          fprintf(fp,"# -skip_undefined: %d centers excluded, %d tested (constant subject time-course check)\n",nskipped,nroi) ;
         fprintf(fp,"# mode     : %s%s\n",
                 (rdm_over==RDM_SUBJ)?"IS-RSA":"RSA",
                 (rdm_over==RDM_SUBJ && mode==MODE_BETA)?" (feature=pattern)":
@@ -10148,7 +10382,7 @@ int main( int argc , char *argv[] )
      if( do_dset && run_resolved ){
         int nbase=1+((run_analysis==RUN_ANALYSIS_SEPARATE)?series_runs->nrun:0) ;
         int nsumm=nbase+nrunconspec ;
-        int per=2+(do_fwe?1:0),nbrik=nmod*nsumm*per,bs=0,su ;
+        int per=2+(do_fwe?1:0),nbrik=nmod*nsumm*per+skip_undefined,bs=0,su ;
         int z_is_fizt=(nperm>0) ;
         oset=EDIT_empty_copy(mset) ;
         EDIT_dset_items(oset,ADN_prefix,prefix,ADN_nvals,nbrik,ADN_ntt,0,
@@ -10182,10 +10416,11 @@ int main( int argc , char *argv[] )
             EDIT_BRICK_TO_FIZT(oset,bs); EDIT_BRICK_FACTOR(oset,bs,0.0); bs++ ;
           }
         }
+        if( skip_undefined ) rsa_mark_tested_centers(oset,nbrik-1,rl) ;
         THD_copy_labeltable_atr(oset->dblk,mset->dblk) ;
         if( !THD_copy_surface_node_domain(oset,mset,domain_err,sizeof(domain_err)) )
           ERROR_exit("3dRSA: %s",domain_err) ;
-        tross_Copy_History(mset,oset); tross_Make_History("3dRSA",argc,argv,oset) ;
+        tross_Make_History("3dRSA",argc,argv,oset) ;
         DSET_write(oset); if( !quiet ) INFO_message("3dRSA: wrote dataset %s",DSET_BRIKNAME(oset)) ;
         do_dset=0 ;                    /* dedicated run-resolved writer handled it */
      }
@@ -10201,7 +10436,7 @@ int main( int argc , char *argv[] )
         int nbrik = base_nbrik + ((nboot > 0) ? 2*(nmod+ncon+ncomq+nloo) : 0)
                                 + ((ncboot > 0 && !dualboot) ? 2*nmod : 0)
                                 + 2*nfit + (do_fitfwe?nfit:0) + nfitw
-                                + 2*nfitcon + (do_fitconfwe?nfitcon:0) , bslot ;
+                                + 2*nfitcon + (do_fitconfwe?nfitcon:0) + skip_undefined , bslot ;
         /* The second brick per model is a calibrated z ONLY when a real test ran:
            a permutation z (nperm>0), or the classic-RSA parametric one-sample t
            across independent subjects (RDM_BRICK, even at nperm=0).  For IS-RSA at
@@ -10536,12 +10771,14 @@ int main( int argc , char *argv[] )
           }
         }
 
+        if( skip_undefined ) rsa_mark_tested_centers(oset,nbrik-1,rl) ;
         THD_copy_labeltable_atr( oset->dblk , mset->dblk ) ;
 
         if( !THD_copy_surface_node_domain(oset,mset,domain_err,sizeof(domain_err)) )
           ERROR_exit("3dRSA: %s",domain_err) ;
 
-        tross_Copy_History( mset , oset ) ;
+        /* 2026.12.12: The mask supplies the output grid. Start the result history
+           with the analysis command, which already identifies the mask. */
         tross_Make_History( "3dRSA" , argc , argv , oset ) ;
 
         DSET_write(oset) ;

@@ -116,6 +116,12 @@ extern void THD_roi_mean_ts_zmask( THD_3dim_dataset *dset , intvec *vox ,
                                    int polort , float *out ,
                                    unsigned char *keep ) ;
 
+/*! 2026.12.12: Gather one scaled brick into out[vox->nar] in voxel-list
+    order. Voxel indices must be in range. Returns 0 on an unsupported
+    brick or a load failure. */
+extern int THD_roi_brick_pattern( THD_3dim_dataset *dset, int brick,
+                                  const intvec *vox, float *out ) ;
+
 /*! The ROI's voxel patterns for every sub-brick: out[nvals*nvox], laid out
     as [sub-brick][voxel].  That single layout serves both readings --
 
