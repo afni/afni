@@ -195,6 +195,10 @@ def check_packed_searchlights(work, check):
                              '-nperm', 31, '-prefix', name] + opts, str(folder))
             packed = 'continuous searchlight data held as exact float32' in log
             check(f'{name}_automatic_storage_{width}', packed == (width == 120))
+            # 2026.12.12: Only the packed path combines the validation and I/O stages.
+            check(f'{name}_validation_stage_{width}',
+                  ('Loading and validating packed searchlight data' in log) == packed and
+                  ('Data validation:' in log) != packed)
             lines = (folder / (name + '.rsa.1D')).read_text().splitlines()
             rows = [line for line in lines if line and not line.startswith('#')]
             maps = read_1d(folder / (name + '.1D'))
@@ -204,6 +208,44 @@ def check_packed_searchlights(work, check):
                 refrows, refmaps = reference[name]
                 check(name + '_packed_table_and_maps', rows == refrows and
                       np.array_equal(maps[:8], refmaps) and not maps[8:].any())
+
+        # 2026.12.12: Finite stored values overflow only after applying the NIfTI
+        # scale. Report the first affected original voxel, even for a seed-only
+        # voxel or a different modality. Values outside the domain are irrelevant.
+        cases = [('runs', 1, 5, 'neural', 'Subj s2, Run 1'),
+                 ('seed', 0, 7, 'seed neural', 's2'),
+                 ('model', 1, 4, 'model dataset', 's2')]
+        if width == 120:
+            cases.append(('runs', 1, 119, None, None))
+        for mode, run, voxel, role, owner in cases:
+            path = folder / f's2_r{run}.nii'
+            original = path.read_bytes()
+            nt = 13 if run == 1 else 19
+            data = rng.normal(size=(width, 1, 1, nt)).astype(np.float32)
+            data[voxel, 0, 0, 2] = np.finfo(np.float32).max
+            if role:
+                data[voxel, 0, 0, 3] = np.finfo(np.float32).max
+            prefix = f'validation_{mode}_{voxel}'
+            try:
+                write_nifti(path, data)
+                with path.open('r+b') as f:
+                    f.seek(112)
+                    f.write(np.array([2], dtype='<f4').tobytes())
+                args = ['-mask', 'mask.nii', '-searchlight', 2, '-seed', 42,
+                        '-nperm', 31, '-prefix', prefix] + modes[mode]
+                res = subprocess.run([BIN, *map(str, args)], cwd=folder, capture_output=True,
+                                     text=True, env=dict(os.environ, OMP_NUM_THREADS='2'))
+                if role:
+                    expected = [f'non-finite {role} data', path.name, f'({owner}): brick 2',
+                                f'voxel/node {voxel}']
+                    check(f'{prefix}_{width}', res.returncode != 0 and
+                          all(msg in res.stderr for msg in expected) and
+                          not (folder / (prefix + '.rsa.1D')).exists(), error=res.stderr[-400:])
+                else:
+                    check('packed_ignores_overflow_outside_domain', res.returncode == 0,
+                          error=res.stderr[-400:])
+            finally:
+                path.write_bytes(original)
 
 
 def check_output_history(work, check):

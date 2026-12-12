@@ -883,10 +883,23 @@ static void rsa_plan_mean_store( RSA_mean_store *plan, THD_roilist *targets,
    }
 }
 
+/* 2026.12.12: Keep diagnostics in the input grid, including when the
+   offending value was found in a packed brick. */
+static void rsa_nonfinite_data( THD_3dim_dataset *ds, const char *role,
+                                const char *owner, int brick, int voxel )
+{
+   const char *lab=DSET_BRICK_LABEL(ds,brick) ;
+   ERROR_exit("3dRSA: non-finite %s data in '%s' (%s): brick %d%s%s, voxel/node %d",
+              role,DSET_HEADNAME(ds),owner,brick,(lab&&lab[0])?" label ":"",
+              (lab&&lab[0])?lab:"",voxel) ;
+}
+
 /* 2026.12.12: Replace a loaded scalar input by an owned in-memory dataset
    with one row per selected voxel. Existing mean, detrending and zero-frame
    kernels can then read it directly with their original summation order. */
-static void rsa_load_searchlight_input( THD_3dim_dataset **slot, const intvec *vox )
+static void rsa_load_searchlight_input( THD_3dim_dataset **slot, const intvec *vox,
+                                        const char *role, const char *owner,
+                                        const THD_roilist *seed )
 {
    THD_3dim_dataset *src=*slot, *packed ;
    THD_ivec3 dims ; int b ;
@@ -897,9 +910,20 @@ static void rsa_load_searchlight_input( THD_3dim_dataset **slot, const intvec *v
    if( !packed || EDIT_dset_items(packed,ADN_nxyz,dims,ADN_nvals,DSET_NVALS(src),ADN_none) )
      ERROR_exit("3dRSA: cannot construct packed time series for %s",DSET_HEADNAME(src)) ;
    for( b=0 ; b<DSET_NVALS(src) ; b++ ){
+     int j ;
+     float *values ;
      EDIT_substitute_brick(packed,b,MRI_float,NULL) ;
-     if( !DSET_ARRAY(packed,b) || !THD_roi_brick_pattern(src,b,vox,DSET_ARRAY(packed,b)) )
+     values=(float *)DSET_ARRAY(packed,b) ;
+     if( !values || !THD_roi_brick_pattern(src,b,vox,values) )
        ERROR_exit("3dRSA: cannot pack brick %d of %s",b,DSET_HEADNAME(src)) ;
+     /* 2026.12.12: Validate the scaled values just gathered. The voxel
+        list is sorted in original-grid order, including any disjoint seed. */
+     for( j=0 ; j<vox->nar ; j++ ) if( !isfinite(values[j]) ){
+       int v=vox->ar[j],k ;
+       if( seed ) for( k=0 ; k<seed->vox[0].nar ; k++ )
+         if( seed->vox[0].ar[k]==v ) rsa_nonfinite_data(src,"seed neural",owner,b,v) ;
+       rsa_nonfinite_data(src,role,owner,b,v) ;
+     }
    }
    DSET_delete(src) ; *slot=packed ;
 }
@@ -990,11 +1014,8 @@ static void rsa_validate_dset_domain( THD_3dim_dataset *ds, THD_roilist *rl,
 #endif
    AFNI_OMP_END ;
    if( bad!=LLONG_MAX ){
-     const char *lab ; bb=(int)(bad/nvox) ; ii=(int)(bad%nvox) ;
-     lab=DSET_BRICK_LABEL(ds,bb) ; free(use) ;
-     ERROR_exit("3dRSA: non-finite %s data in '%s'%s%s%s: brick %d%s%s, voxel/node %d",
-                role,DSET_HEADNAME(ds),owner?" (":"",owner?owner:"",owner?")":"",bb,
-                (lab&&lab[0])?" label ":"",(lab&&lab[0])?lab:"",ii) ;
+     bb=(int)(bad/nvox) ; ii=(int)(bad%nvox) ; free(use) ;
+     rsa_nonfinite_data(ds,role,owner,bb,ii) ;
    }
    free(use) ;
    /* Preserve the caller's residency state: in searchlight mode this check
@@ -7364,10 +7385,16 @@ int main( int argc , char *argv[] )
      }
    }
 
+   if( streaming && rdm_over==RDM_SUBJ && mode==MODE_CONT && !runset )
+     rsa_plan_mean_store(&mean_store,rl,seedrl,nvox,dset,
+                         series_runs ? series_runs->nrow : nsub,mod,nmod,nsub) ;
+
    /* Fail before parallel inference if any value that can enter an analyzed
       RDM is NaN or infinite.  The scan is over the union analysis domain;
       values outside all requested targets (and the optional seed) are ignored. */
-   { int nscan=0 ;
+   /* 2026.12.12: Packed inputs are validated during their single load below.
+      All other representations retain their existing domain validation. */
+   if( !mean_store.vox.nar ){ int nscan=0 ;
      if( runset!=NULL )
        nscan=runset->nrow*(1+(seedrl!=NULL)+
                           ((noise_norm!=NN_NONE)?(1+(seedrl!=NULL)):0)) ;
@@ -7449,9 +7476,6 @@ int main( int argc , char *argv[] )
      int sc=THD_runset_plan_store(runset,rl,seedrl,noise_norm!=NN_NONE) ;
      if( sc<0 ) ERROR_exit("3dRSA: cannot plan the runwise compact voxel store") ;
    }
-   if( streaming && rdm_over==RDM_SUBJ && mode==MODE_CONT && !runset )
-     rsa_plan_mean_store(&mean_store,rl,seedrl,nvox,dset,
-                         series_runs ? series_runs->nrow : nsub,mod,nmod,nsub) ;
    if( streaming || runset!=NULL || subject_outcome )
      rsa_searchlight_memory_preflight(
        mset,rl,dset,runset,series_runs,condition_index,run_analysis,nrunconspec,mod,nmod,nort,nsub,mode,rdm_over,nitem,nvals,
@@ -7465,17 +7489,26 @@ int main( int argc , char *argv[] )
      int nmain=series_runs?series_runs->nrow:
                condition_index?condition_index->ncell:nsub, nload=nmain ;
      for( mm=0 ; mm<nmod ; mm++ ) if( mod[mm].kind==MODK_DSET ) nload+=nsub ;
-     rsa_progress_init(&progress,progress_mode,quiet,3,"Loading searchlight data",
-                       nload,"datasets") ;
+     rsa_progress_init(&progress,progress_mode,quiet,3,
+                       mean_store.vox.nar ? "Loading and validating packed searchlight data"
+                                          : "Loading searchlight data",nload,"datasets") ;
      for( jj=0 ; jj < nmain ; jj++ ){
-       rsa_load_searchlight_input(dset+jj,&mean_store.vox) ;
+       const char *owner=NULL ; char who[256] ;
+       if( mean_store.vox.nar ){
+         if( series_runs ){
+           snprintf(who,sizeof(who),"Subj %s, %s %s",tab->subj[series_runs->row_sub[jj]],
+                    run_column,series_runs->run_label[series_runs->row_run[jj]]) ;
+           owner=who ;
+         } else owner=tab->subj[jj] ;
+       }
+       rsa_load_searchlight_input(dset+jj,&mean_store.vox,"neural",owner,seedrl) ;
        rsa_progress_advance(&progress) ;
      }
      /* keep any -model_dset modality loaded too, to reduce each sphere on the fly */
      for( mm=0 ; mm < nmod ; mm++ ){
        if( mod[mm].kind != MODK_DSET ) continue ;
        for( jj=0 ; jj < nsub ; jj++ ){
-         rsa_load_searchlight_input(mod[mm].dset+jj,&mean_store.vox) ;
+         rsa_load_searchlight_input(mod[mm].dset+jj,&mean_store.vox,"model dataset",tab->subj[jj],NULL) ;
          rsa_progress_advance(&progress) ;
        }
      }
