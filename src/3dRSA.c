@@ -559,20 +559,14 @@ static void rsa_progress_advance( RSA_progress *p )
 {
    int done,bucket ; double now,elapsed,rate,eta ; char ebuf[32],tbuf[32] ;
    if( !p->enabled ) return ;
-#ifdef USE_OMP
-#pragma omp critical(rsa_progress_count)
-   { done = ++p->done ; }
-#else
-   done = ++p->done ;
-#endif
-   if( done > p->total ) done=p->total ;
-
-   /* A location is the existing OpenMP scheduling unit.  Rendering once after
-      a location avoids atomics inside permutation/bootstrap kernels. */
+   /* 2026.12.12: Count and render under one lock so a slower worker cannot
+      print an earlier completion count after the final update. */
 #ifdef USE_OMP
 #pragma omp critical(rsa_progress_render)
 #endif
    {
+     done = ++p->done ;
+     if( done > p->total ) done=p->total ;
      now=0.001*(double)NI_clock_time() ; bucket=(10*done)/p->total ;
      if( done==p->total ||
          (p->mode==RSA_PROGRESS_BAR && now-p->last_report>=1.0) ||
@@ -3014,6 +3008,8 @@ void usage_3dRSA(int detail)
 "                 milestone lines when stderr is redirected.  Progress counts\n"
 "                 completed ROIs/searchlights and reports throughput, elapsed\n"
 "                 time, and an approximate ETA. '-quiet' overrides this option.\n"
+"                 With -skip_undefined, stage 3 counts every searchlight center\n"
+"                 checked for a constant time course, including excluded centers.\n"
 "\n"
 "------\n"
 "Notes:   ~1~\n"
@@ -3932,7 +3928,7 @@ static int rsa_constant_subject( THD_3dim_dataset **dset, intvec *vox, int subj,
    in original order; excluded centers may still be members of another sphere. */
 static int rsa_prune_constant_centers( THD_roilist *rl, THD_3dim_dataset **dset,
                                        int nsub, RSA_series_runs *runs,
-                                       int polort, int norm, int resolved )
+                                       int polort, int norm, int resolved, RSA_progress *progress )
 {
    int kk,out=0,nold=rl->nroi,ntmax=DSET_NVALS(dset[0]) ;
    byte *omit=(byte *)calloc(nold,sizeof(byte)) ;
@@ -3951,6 +3947,8 @@ static int rsa_prune_constant_centers( THD_roilist *rl, THD_3dim_dataset **dset,
            omit[center]=1 ; break ;
          }
        }
+       /* 2026.12.12: Both retained and excluded centers finish one check. */
+       rsa_progress_advance(progress) ;
      }
      free(scratch) ;
    }
@@ -7696,8 +7694,9 @@ int main( int argc , char *argv[] )
    }
 
    if( skip_undefined ){
-     if( !quiet ) INFO_message("3dRSA: checking subject time courses for constant searchlight means...") ;
-     nskipped=rsa_prune_constant_centers(rl,dset,nsub,series_runs,polort,run_normalize,run_resolved) ;
+     rsa_progress_init(&progress,progress_mode,quiet,3,"Checking searchlight centers for constant time courses",
+                       rl->nroi,"centers") ;
+     nskipped=rsa_prune_constant_centers(rl,dset,nsub,series_runs,polort,run_normalize,run_resolved,&progress) ;
      nroi=rl->nroi ;
      if( !nroi ) ERROR_exit("3dRSA: -skip_undefined excluded all %d searchlight centers",nskipped) ;
      if( !quiet ) INFO_message("3dRSA: -skip_undefined excluded %d centers; retaining %d",

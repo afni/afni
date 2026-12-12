@@ -117,11 +117,22 @@ def check_skip_undefined(work, check):
         name = mode + '_' + norm
         def result(maskname, suffix, extra):
             prefix = name + suffix
-            run_3drsa(args + ['-mask', maskname, '-prefix', prefix] + extra, str(work))
+            log = run_3drsa(args + ['-mask', maskname, '-prefix', prefix] + extra, str(work))
             lines = (work / (prefix + '.rsa.1D')).read_text().splitlines()
-            return [line for line in lines if line and not line.startswith('#')]
-        expected = result('reference.nii', '_ref', [])
-        got = result('full.nii', '_auto', ['-skip_undefined'])
+            return [line for line in lines if line and not line.startswith('#')], log
+        expected, _ = result('reference.nii', '_ref', [])
+        # 2026.12.12: The scan denominator includes excluded centers in every display mode.
+        display = {('concatenate', 'none'): 'line', ('concatenate', 'zscore'): 'bar',
+                   ('separate', 'none'): 'off', ('mean', 'none'): 'quiet'}[mode, norm]
+        opts = ['-quiet'] if display == 'quiet' else ['-progress', display]
+        got, log = result('full.nii', '_auto', ['-skip_undefined'] + opts)
+        label = '[3/5] Checking searchlight centers for constant time courses'
+        reports = [line for line in log.splitlines() if label in line]
+        if display in ('bar', 'line'):
+            check(name + '_progress', bool(reports) and '0/4' in reports[0] and
+                  '4/4' in reports[-1] and '100.0%' in reports[-1])
+        else:
+            check(name + '_progress_suppressed', not reports)
         check(name + '_valid_rows_and_spatial_corrections', got == expected and bool(got))
         # 2026.12.12: AFNI writes this 4 x 1 x 1 bucket as a text dataset.
         tested = read_1d(work / (name + '_auto.1D'))[:, -1]
