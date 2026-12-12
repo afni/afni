@@ -30,7 +30,7 @@ foreach(
   3dAFNIto3D
   3dAFNItoANALYZE
   3dAFNItoNIFTI
-  3dNIFTInonfinite
+  3dNIFTItoInfinityAndBeyond
   3dAFNItoNIML
   3dAFNItoRaw
   3dANALYZEtoAFNI

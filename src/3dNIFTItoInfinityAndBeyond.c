@@ -86,12 +86,12 @@ int main(int argc, char **argv)
    znzFile fp;
    char *prefix = NULL, *input;
    void *raw;
-   int nxyz, brick, arg, zero_nan = 0, mask_mode = 0;
+   int nxyz, brick, arg, zero_nan = 0, mask_mode = 0, invert = 0;
 
    if (argc == 1 || !strcmp(argv[1], "-help") || !strcmp(argv[1], "-h")) {
-      printf("Usage: 3dNIFTInonfinite [-zero_nan] -prefix PREFIX input.nii[.gz]\n"
-             "       3dNIFTInonfinite -mask     -prefix PREFIX input.nii[.gz]\n"
-             "       3dNIFTInonfinite -mask_all -prefix PREFIX input.nii[.gz]\n"
+      printf("Usage: 3dNIFTItoInfinityAndBeyond [-zero_nan] -prefix PREFIX input.nii[.gz]\n"
+             "       3dNIFTItoInfinityAndBeyond -mask [-invert] -prefix PREFIX input.nii[.gz]\n"
+             "       3dNIFTItoInfinityAndBeyond -mask_all [-invert] -prefix PREFIX input.nii[.gz]\n"
              "\n"
              "Handle non-finite values (NaN and +/-Inf) in floating-point NIfTI data.\n"
              "Use 3dcopy for routine NIfTI-to-AFNI conversion.\n"
@@ -119,9 +119,12 @@ int main(int argc, char **argv)
              "                   A single non-finite sample excludes that voxel\n"
              "                   from the mask used across the entire time series.\n"
              "                   A single-volume input is also accepted.\n"
-             "  These options are mutually exclusive and cannot be combined\n"
-             "  with -zero_nan. Finite zeros receive mask value 1; this is not\n"
-             "  a brain mask. No converted data copy is written in mask mode.\n"
+             "  -invert          Reverse the output of -mask or -mask_all.\n"
+             "                   With -mask, 1 marks NaN, +Inf, or -Inf.\n"
+             "                   With -mask_all, 1 marks a voxel with any such TR.\n"
+             "                   All other voxels receive 0.\n"
+             "  Choose one mask mode. Neither mode accepts -zero_nan.\n"
+             "  Finite zeros count as finite. Mask mode writes only the mask.\n"
              "  Masks test stored values before NIfTI scaling or float32 conversion.\n"
              "  AFNI_FLOATSCAN does not affect the mask. Input files are unchanged.\n"
              "\n"
@@ -152,14 +155,19 @@ int main(int argc, char **argv)
              "  conversion or masking to request native HEAD/BRIK output.\n"
              "\n"
              "EXAMPLES\n"
+             "  To infinity and beyond! For this mask, we'll stick to finite values.\n"
              "  Create a validity mask from a 3D image\n"
-             "    3dNIFTInonfinite -mask -prefix valid_3D image.nii.gz\n"
+             "    3dNIFTItoInfinityAndBeyond -mask -prefix valid_3D image.nii.gz\n"
              "\n"
+             "  Buzz checks for infinity. Woody checks every TR.\n"
              "  Exclude voxels with a non-finite value at any TR\n"
-             "    3dNIFTInonfinite -mask_all -prefix valid_all_TRs bold.nii.gz\n"
+             "    3dNIFTItoInfinityAndBeyond -mask_all -prefix valid_all_TRs bold.nii.gz\n"
+             "\n"
+             "  The Claw chooses the non-finite ones!\n"
+             "    3dNIFTItoInfinityAndBeyond -mask_all -invert -prefix any_bad_TR bold.nii.gz\n"
              "\n"
              "  Convert one subject's time series while preserving NaN and Inf\n"
-             "    3dNIFTInonfinite -prefix sub01_bold sub01_bold.nii.gz\n"
+             "    3dNIFTItoInfinityAndBeyond -prefix sub01_bold sub01_bold.nii.gz\n"
              "\n"
              "  For 3dInSync, convert each subject and put each resulting .HEAD\n"
              "  file in the InputFile column of subjects.txt. Then run\n"
@@ -167,16 +175,20 @@ int main(int argc, char **argv)
              "        -dataTableFile subjects.txt\n"
              "\n"
              "  To store zeros at the input NaN locations, use\n"
-             "    3dNIFTInonfinite -zero_nan -prefix sub01_zero sub01_bold.nii.gz\n"
+             "    3dNIFTItoInfinityAndBeyond -zero_nan -prefix sub01_zero sub01_bold.nii.gz\n"
              "\n"
-             "See also: 3dcopy for routine conversion; 3dAFNItoNIFTI for NIfTI output.\n");
+             "See also: 3dcopy for routine conversion; 3dAFNItoNIFTI for NIfTI output.\n"
+             "\n"
+             "You've got a friend in -help.\n");
       PRINT_COMPILE_DATE;
       return 0;
    }
-   mainENTRY("3dNIFTInonfinite"); machdep(); AFNI_logger("3dNIFTInonfinite",argc,argv);
+   mainENTRY("3dNIFTItoInfinityAndBeyond"); machdep(); AFNI_logger("3dNIFTItoInfinityAndBeyond",argc,argv);
    for (arg = 1; arg < argc && argv[arg][0] == '-'; arg++) {
       if (!strcmp(argv[arg], "-zero_nan"))
          zero_nan = 1;
+      else if (!strcmp(argv[arg], "-invert"))
+         invert = 1;
       else if (!strcmp(argv[arg], "-mask") || !strcmp(argv[arg], "-mask_all")) {
          if (mask_mode) ERROR_exit("Supply only one of -mask and -mask_all");
          mask_mode = !strcmp(argv[arg], "-mask") ? 1 : 2;
@@ -189,8 +201,10 @@ int main(int argc, char **argv)
          ERROR_exit("Unknown option: %s", argv[arg]);
    }
    if (!prefix || arg != argc - 1)
-      ERROR_exit("Usage: 3dNIFTInonfinite [-zero_nan | -mask | -mask_all] "
+      ERROR_exit("Usage: 3dNIFTItoInfinityAndBeyond [-zero_nan | (-mask | -mask_all) [-invert]] "
                  "-prefix PREFIX input.nii[.gz]");
+   if (invert && !mask_mode)
+      ERROR_exit("-invert requires -mask or -mask_all");
    if (mask_mode && zero_nan)
       ERROR_exit("Cannot combine -zero_nan with -mask or -mask_all");
    input = argv[arg];
@@ -224,23 +238,30 @@ int main(int argc, char **argv)
    if (!mask_mode && !THD_copy_labeltable_atr(out->dblk, header->dblk))
       ERROR_exit("Failed to copy label table from %s", input);
    tross_Copy_History(header, out);
-   tross_Make_History("3dNIFTInonfinite", argc, argv, out);
+   tross_Make_History("3dNIFTItoInfinityAndBeyond", argc, argv, out);
 
    raw = malloc((size_t)nxyz * nim->nbyper);
    if (!raw) ERROR_exit("Cannot allocate input buffer");
    if (mask_mode) {
       byte *mask = (byte *)malloc((size_t)nxyz);
+      const char *label = mask_mode == 1 ? "finite_mask" : "finite_all_TRs";
       if (!mask) ERROR_exit("Cannot allocate validity mask");
       memset(mask, 1, (size_t)nxyz);
       for (brick = 0; brick < MAX(nim->nt, 1); brick++)
          update_mask(fp, nim, nxyz, brick, raw, mask);
+      if (invert) {
+         int i;
+         /* Complement the intersection so a single non-finite TR selects the voxel. */
+         for (i = 0; i < nxyz; i++) mask[i] = !mask[i];
+         label = mask_mode == 1 ? "nonfinite_mask" : "nonfinite_any_TR";
+      }
       /* The result is one spatial mask, with no inherited time or statistics. */
       EDIT_dset_items(out, ADN_nvals, 1, ADN_ntt, 0,
                      ADN_type, HEAD_FUNC_TYPE, ADN_func_type, FUNC_FIM_TYPE,
                      ADN_none);
       EDIT_substitute_brick(out, 0, MRI_byte, mask);
       EDIT_BRICK_TO_NOSTAT(out, 0);
-      EDIT_BRICK_LABEL(out, 0, mask_mode == 1 ? "finite_mask" : "finite_all_TRs");
+      EDIT_BRICK_LABEL(out, 0, label);
       DSET_BRICK_FACTOR(out, 0) = 0.0f;
    } else {
       for (brick = 0; brick < DSET_NVALS(out); brick++) {
