@@ -429,6 +429,12 @@ def main(work):
     def run(args):
         return run_3drsa(args, str(work))
 
+    # 2026.12.12: The shared parser also knows "counter", outside 3dRSA's CLI.
+    unsupported = subprocess.run([BIN, '-progress', 'counter'], cwd=work,
+                                 capture_output=True, text=True)
+    check('reject_shared_only_progress_mode', unsupported.returncode != 0 and
+          '-progress must be auto, bar, line, or off' in unsupported.stderr)
+
     rng = np.random.default_rng(20261208)
     ns, nt = 9, 131
     series = rng.normal(size=(ns, nt)).astype(np.float32)

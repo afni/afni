@@ -4,6 +4,7 @@
 #include "thd_simmatrix.h"
 #include "thd_rsa.h"
 #include "thd_patterns.h"
+#include "thd_progress.h"
 #include <ctype.h>
 #include <errno.h>
 #include <unistd.h>
@@ -52,12 +53,6 @@
 /*--- what the rows/columns of the matrices are ---*/
 #define RDM_SUBJ  1     /* IS-RSA: rows are subjects */
 #define RDM_BRICK 2     /* classic RSA: rows are sub-bricks (conditions) */
-
-/*--- user-facing progress rendering ---*/
-#define RSA_PROGRESS_AUTO 0
-#define RSA_PROGRESS_BAR  1
-#define RSA_PROGRESS_LINE 2
-#define RSA_PROGRESS_OFF  3
 
 #define RUN_NORM_NONE    0
 #define RUN_NORM_DEMEAN  1
@@ -517,84 +512,6 @@ static int rsa_runresolved_regress(
    return THD_rsa_runresolved_regress(neural,nrun,models,nmod,cmp,pset,ws,
       ncon,cweight,rbeta,rpr,rpval,rzscr,mbeta,mpr,mpval,mzscr,
       cbeta,cpr,cpval,czscr,rnull,mnull,cnull);
-}
-
-typedef struct {
-   int enabled, mode, is_tty, stage, total, done, last_bucket ;
-   double start, last_report ;
-   const char *label, *unit ;
-} RSA_progress ;
-
-static void rsa_duration( double sec , char *buf , size_t nbuf )
-{
-   long ss=(long)((sec>0.0)?sec+0.5:0.0), hh=ss/3600, mm=(ss%3600)/60 ;
-   ss %= 60 ;
-   if( hh > 0 ) snprintf(buf,nbuf,"%ldh%02ldm%02lds",hh,mm,ss) ;
-   else if( mm > 0 ) snprintf(buf,nbuf,"%ldm%02lds",mm,ss) ;
-   else snprintf(buf,nbuf,"%lds",ss) ;
-}
-
-static void rsa_progress_init( RSA_progress *p, int mode, int quiet, int stage,
-                               const char *label, int total, const char *unit )
-{
-   memset(p,0,sizeof(*p)) ;
-   p->enabled = !quiet && mode != RSA_PROGRESS_OFF && total > 0 ;
-   p->is_tty = isatty(fileno(stderr)) ;
-   p->mode = (mode==RSA_PROGRESS_AUTO)
-           ? (p->is_tty ? RSA_PROGRESS_BAR : RSA_PROGRESS_LINE)
-           : mode ;
-   p->stage=stage ; p->label=label ; p->total=total ; p->unit=unit ;
-   p->start=p->last_report=0.001*(double)NI_clock_time() ;
-   if( !p->enabled ) return ;
-   if( p->mode == RSA_PROGRESS_BAR ){
-     fprintf(stderr,"++ 3dRSA [%d/5] %s [--------------------] 0/%d (0.0%%)",
-             stage,label,total) ;
-     fflush(stderr) ;
-   } else {
-     INFO_message("3dRSA [%d/5] %s: 0/%d %s complete",stage,label,total,unit) ;
-   }
-}
-
-static void rsa_progress_advance( RSA_progress *p )
-{
-   int done,bucket ; double now,elapsed,rate,eta ; char ebuf[32],tbuf[32] ;
-   if( !p->enabled ) return ;
-   /* 2026.12.12: Count and render under one lock so a slower worker cannot
-      print an earlier completion count after the final update. */
-#ifdef USE_OMP
-#pragma omp critical(rsa_progress_render)
-#endif
-   {
-     done = ++p->done ;
-     if( done > p->total ) done=p->total ;
-     now=0.001*(double)NI_clock_time() ; bucket=(10*done)/p->total ;
-     if( done==p->total ||
-         (p->mode==RSA_PROGRESS_BAR && now-p->last_report>=1.0) ||
-         (p->mode==RSA_PROGRESS_LINE && bucket>p->last_bucket) ){
-       elapsed=now-p->start ; rate=(elapsed>0.0)?done/elapsed:0.0 ;
-       eta=(rate>0.0)?(p->total-done)/rate:0.0 ;
-       rsa_duration(elapsed,ebuf,sizeof(ebuf)) ;
-       rsa_duration(eta,tbuf,sizeof(tbuf)) ;
-       if( p->mode==RSA_PROGRESS_BAR ){
-         int ii,fill=(20*done)/p->total ;
-         fprintf(stderr,"\r++ 3dRSA [%d/5] %s [",p->stage,p->label) ;
-         for( ii=0 ; ii<20 ; ii++ ) fputc((ii<fill)?'#':'-',stderr) ;
-         fprintf(stderr,"] %d/%d (%.1f%%) | %.2f %s/s | elapsed %s",
-                 done,p->total,100.0*done/p->total,rate,p->unit,ebuf) ;
-         if( done<p->total ) fprintf(stderr," | ETA ~%s",tbuf) ;
-         if( p->is_tty ) fputs("\033[K",stderr) ; /* erase an older, longer ETA */
-         if( done==p->total ) fprintf(stderr,"\n") ;
-         fflush(stderr) ;
-       } else {
-         INFO_message("3dRSA [%d/5] %s: %d/%d %s complete (%.1f%%); "
-                      "%.2f %s/s; elapsed %s%s%s",
-                      p->stage,p->label,done,p->total,p->unit,
-                      100.0*done/p->total,rate,p->unit,ebuf,
-                      (done<p->total)?"; ETA ~":"",(done<p->total)?tbuf:"") ;
-       }
-       p->last_report=now ; p->last_bucket=bucket ;
-     }
-   }
 }
 
 /*--- where a model matrix comes from ---*/
@@ -3928,7 +3845,7 @@ static int rsa_constant_subject( THD_3dim_dataset **dset, intvec *vox, int subj,
    in original order; excluded centers may still be members of another sphere. */
 static int rsa_prune_constant_centers( THD_roilist *rl, THD_3dim_dataset **dset,
                                        int nsub, RSA_series_runs *runs,
-                                       int polort, int norm, int resolved, RSA_progress *progress )
+                                       int polort, int norm, int resolved, THD_progress *progress )
 {
    int kk,out=0,nold=rl->nroi,ntmax=DSET_NVALS(dset[0]) ;
    byte *omit=(byte *)calloc(nold,sizeof(byte)) ;
@@ -3948,7 +3865,7 @@ static int rsa_prune_constant_centers( THD_roilist *rl, THD_3dim_dataset **dset,
          }
        }
        /* 2026.12.12: Both retained and excluded centers finish one check. */
-       rsa_progress_advance(progress) ;
+       THD_progress_advance(progress) ;
      }
      free(scratch) ;
    }
@@ -4633,8 +4550,10 @@ static int rsa_subject_ols(RSA_subject_design *d,float **data,int k,
    return isfinite(*beta) && isfinite(*se) && isfinite(*t) && *se>0.0f;
 }
 
-static void rsa_subject_progress(int done,int total,void *p)
-{ (void)done; (void)total; rsa_progress_advance((RSA_progress *)p); }
+/* 2026.12.12: The permutation callback supplies the location index. Workers
+   may finish out of order, so count each callback as one completed location. */
+static void rsa_subject_progress(int location,int total,void *p)
+{ (void)location; (void)total; THD_progress_advance((THD_progress *)p); }
 
 static FILE *rsa_subject_output(char *prefix,const char *suffix,char *path,size_t size)
 {
@@ -4650,14 +4569,14 @@ static void rsa_subject_analysis(RSA_subject_design *design,int outcome,
    THD_roilist *rl,THD_3dim_dataset *mset,THD_3dim_dataset **dset,
    THD_runset *rs,THD_datatable_index *ci,char **subj,int nc,
    RSA_model *mod,int nmod,int neural_metric,int metric,int center,int noise_norm,
-   int nperm,long seed,char *prefix,int do_dset,int quiet,int progress_mode,
+   int nperm,long seed,char *prefix,int do_dset,int quiet,THD_progress *progress,
    int argc,char **argv)
 {
    int ns=design->nsub,nr=rl->nroi,no=outcome==RSA_SUBJECT_STABILITY?1:nmod;
    int nt=THD_NTRI(nc),nvmax=THD_roilist_maxvox(rl),maxrun=0,maxnt=0,maxntot=0;
    int s,r,k,m,c,bs=0,nb=nperm>0?12:10; char path[THD_MAX_NAME],err[1024];
    float *values=malloc(sizeof(float)*(size_t)no*ns*nr),*modeltri=NULL;
-   PERM_set *ps=NULL; THD_3dim_dataset *oset=NULL; RSA_progress progress;
+   PERM_set *ps=NULL; THD_3dim_dataset *oset=NULL;
    FILE *subject_fp,*result_fp,*design_fp;
    const char *field[]={"beta","SE","t","p","q","partialR","intercept","n","valid","df","pFWE","zFWE"};
    if(!values) ERROR_exit("3dRSA: cannot allocate participant outcomes");
@@ -4682,7 +4601,8 @@ static void rsa_subject_analysis(RSA_subject_design *design,int outcome,
      ps=THD_perm_set_build(scheme); THD_perm_scheme_free(scheme);
      if(!ps) ERROR_exit("3dRSA: cannot build subject residual permutations");
    }
-   rsa_progress_init(&progress,progress_mode,quiet,4,"Participant outcomes",nr,"locations");
+   THD_progress_begin(progress,4,5,"Participant outcomes",
+                       "locations",nr,THD_PROGRESS_SHOW_DEFAULT);
 #ifdef USE_OMP
 #pragma omp parallel
 #endif
@@ -4738,7 +4658,7 @@ static void rsa_subject_analysis(RSA_subject_design *design,int outcome,
            THD_simmat_free(sm);
          }
        }
-       rsa_progress_advance(&progress);
+       THD_progress_advance(progress);
      }
      if(rs) for(rr=0;rr<maxrun;rr++) free(rpat[rr]);
      free(rpat);free(raw);free(pat);free(tri);free(sc1);free(sc2);
@@ -4813,9 +4733,10 @@ static void rsa_subject_analysis(RSA_subject_design *design,int outcome,
        } else out[k]=out[nr+k]=out[2*nr+k]=out[6*nr+k]=0.0f;
      }
      if(ps) {
-       rsa_progress_init(&progress,progress_mode,quiet,4,"Subject regression",nr,"locations");
+       THD_progress_begin(progress,4,5,"Subject regression",
+                       "locations",nr,THD_PROGRESS_SHOW_DEFAULT);
        pr=THD_permute_freedman_lane(data,ns,nr,valid,design->glm,ps,PERM_TAIL_TWO,
-                                   rsa_subject_progress,&progress);
+                                   rsa_subject_progress,progress);
        if(!pr) ERROR_exit("3dRSA: participant regression permutation failed");
        for(k=0;k<nr;k++) if(valid[k]) {
          out[3*nr+k]=pr->p_unc[k]; out[10*nr+k]=pr->p_fwe[k]; out[11*nr+k]=pr->z_fwe[k];
@@ -4996,7 +4917,7 @@ int main( int argc , char *argv[] )
    int skip_undefined=0, nskipped=0 ;
    int zcensor=0 ;                                  /* pairwise local zero censor */
    int null_mode=NULL_LABELS , min_shift=1 , min_shift_given=0 ;
-   int do_dset=1 , quiet=0 , progress_mode=RSA_PROGRESS_AUTO , joint=0 , regout=0 ;
+   int do_dset=1 , quiet=0 , progress_mode=THD_PROGRESS_AUTO , joint=0 , regout=0 ;
    float boot_ci=95.0f ;
    int do_nc=0 ;                        /* -noise_ceiling */
 #define NC_HALF       0
@@ -5088,7 +5009,7 @@ int main( int argc , char *argv[] )
    float *fcmx=NULL ; int do_fitconfwe=0 ;
    int do_fwe=0 , do_loofwe=0 , npfwe=0 ;  /* shared null-set length for FWE */
    int ii , jj , kk , mm ;
-   double program_start ; RSA_progress progress ;
+   double program_start ; THD_progress progress ;
 
    if( argc == 1 ){ usage_3dRSA(1) ; exit(0) ; }
 
@@ -5296,11 +5217,10 @@ int main( int argc , char *argv[] )
       if( strcasecmp(argv[nopt],"-quiet")         == 0 ){ quiet  =1 ; nopt++ ; continue ; }
       if( strcasecmp(argv[nopt],"-progress") == 0 ){
         if( ++nopt >= argc ) ERROR_exit("3dRSA: need auto, bar, line, or off after -progress") ;
-             if( strcasecmp(argv[nopt],"auto")==0 ) progress_mode=RSA_PROGRESS_AUTO ;
-        else if( strcasecmp(argv[nopt],"bar" )==0 ) progress_mode=RSA_PROGRESS_BAR ;
-        else if( strcasecmp(argv[nopt],"line")==0 ) progress_mode=RSA_PROGRESS_LINE ;
-        else if( strcasecmp(argv[nopt],"off" )==0 ) progress_mode=RSA_PROGRESS_OFF ;
-        else ERROR_exit("3dRSA: -progress must be auto, bar, line, or off") ;
+        /* 2026.12.12: Keep the four documented 3dRSA modes when parsing
+           with the shared reporter, which also serves other AFNI programs. */
+        if( !THD_progress_parse_mode(argv[nopt],&progress_mode) || progress_mode>THD_PROGRESS_OFF )
+          ERROR_exit("3dRSA: -progress must be auto, bar, line, or off") ;
         nopt++ ; continue ;
       }
       if( strcasecmp(argv[nopt],"-model_joint")   == 0 ){ joint  =1 ; nopt++ ; continue ; }
@@ -5597,7 +5517,10 @@ int main( int argc , char *argv[] )
      }
    }
 
-   if( !quiet && progress_mode!=RSA_PROGRESS_OFF )
+   /* 2026.12.12: One stderr display spans the analysis. Each counted phase
+      starts with its own total; only advances occur inside worker loops. */
+   THD_progress_config(&progress,PROGRAM_NAME,progress_mode,quiet) ;
+   if( !quiet && progress_mode!=THD_PROGRESS_OFF )
      INFO_message("3dRSA [1/5] Validating options and loading inputs...") ;
 #ifdef USE_OMP
    if( !quiet )
@@ -6300,7 +6223,7 @@ int main( int argc , char *argv[] )
 
    /*================== atlas ==================*/
 
-   if( !quiet && progress_mode!=RSA_PROGRESS_OFF )
+   if( !quiet && progress_mode!=THD_PROGRESS_OFF )
      INFO_message("3dRSA [2/5] Building the atlas/searchlight domain...") ;
 
    if(input_rdm){
@@ -7399,25 +7322,25 @@ int main( int argc , char *argv[] )
      else nscan=(series_runs?series_runs->nrow:
                  condition_index?condition_index->ncell:nsub)*(1+(seedrl!=NULL)) ;
      for( mm=0 ; mm<nmod ; mm++ ) if( mod[mm].kind==MODK_DSET ) nscan+=nsub ;
-     rsa_progress_init(&progress,progress_mode,quiet,3,"Data validation",
-                       nscan,"scans") ;
+     THD_progress_begin(&progress,3,5,"Data validation",
+                       "scans",nscan,THD_PROGRESS_SHOW_DEFAULT) ;
    if( runset!=NULL ){
      int rw ; char who[256] ;
      for( rw=0 ; rw<runset->nrow ; rw++ ){
        snprintf(who,sizeof(who),"Subj %s, Run %s",runset->subj[runset->row_sub[rw]],
                 runset->run_lab[rw]) ;
        rsa_validate_dset_domain(runset->betas[rw],rl,"runwise beta",who) ;
-       rsa_progress_advance(&progress) ;
+       THD_progress_advance(&progress) ;
        if( seedrl!=NULL ){
          rsa_validate_dset_domain(runset->betas[rw],seedrl,"seed beta",who) ;
-         rsa_progress_advance(&progress) ;
+         THD_progress_advance(&progress) ;
        }
        if( noise_norm!=NN_NONE ){
          rsa_validate_dset_domain(runset->resid[rw],rl,"residual",who) ;
-         rsa_progress_advance(&progress) ;
+         THD_progress_advance(&progress) ;
          if( seedrl!=NULL ){
            rsa_validate_dset_domain(runset->resid[rw],seedrl,"seed residual",who) ;
-           rsa_progress_advance(&progress) ;
+           THD_progress_advance(&progress) ;
          }
        }
      }
@@ -7433,17 +7356,17 @@ int main( int argc , char *argv[] )
                                   condition_column,condition_index->level[1][jj%ncondition_level]) ;
        else snprintf(who,sizeof(who),"%s",tab->subj[sj]) ;
        rsa_validate_dset_domain(dset[jj],rl,"neural",who) ;
-       rsa_progress_advance(&progress) ;
+       THD_progress_advance(&progress) ;
        if( seedrl!=NULL ){
          rsa_validate_dset_domain(dset[jj],seedrl,"seed neural",who) ;
-         rsa_progress_advance(&progress) ;
+         THD_progress_advance(&progress) ;
        }
      }
    }
    for( mm=0 ; mm<nmod ; mm++ ) if( mod[mm].kind==MODK_DSET )
      for( jj=0 ; jj<nsub ; jj++ ){
        rsa_validate_dset_domain(mod[mm].dset[jj],rl,"model dataset",tab->subj[jj]) ;
-       rsa_progress_advance(&progress) ;
+       THD_progress_advance(&progress) ;
      }
    }
 
@@ -7487,9 +7410,10 @@ int main( int argc , char *argv[] )
      int nmain=series_runs?series_runs->nrow:
                condition_index?condition_index->ncell:nsub, nload=nmain ;
      for( mm=0 ; mm<nmod ; mm++ ) if( mod[mm].kind==MODK_DSET ) nload+=nsub ;
-     rsa_progress_init(&progress,progress_mode,quiet,3,
+     THD_progress_begin(&progress,3,5,
                        mean_store.vox.nar ? "Loading and validating packed searchlight data"
-                                          : "Loading searchlight data",nload,"datasets") ;
+                                          : "Loading searchlight data",
+                       "datasets",nload,THD_PROGRESS_SHOW_DEFAULT) ;
      for( jj=0 ; jj < nmain ; jj++ ){
        const char *owner=NULL ; char who[256] ;
        if( mean_store.vox.nar ){
@@ -7500,14 +7424,14 @@ int main( int argc , char *argv[] )
          } else owner=tab->subj[jj] ;
        }
        rsa_load_searchlight_input(dset+jj,&mean_store.vox,"neural",owner,seedrl) ;
-       rsa_progress_advance(&progress) ;
+       THD_progress_advance(&progress) ;
      }
      /* keep any -model_dset modality loaded too, to reduce each sphere on the fly */
      for( mm=0 ; mm < nmod ; mm++ ){
        if( mod[mm].kind != MODK_DSET ) continue ;
        for( jj=0 ; jj < nsub ; jj++ ){
          rsa_load_searchlight_input(mod[mm].dset+jj,&mean_store.vox,"model dataset",tab->subj[jj],NULL) ;
-         rsa_progress_advance(&progress) ;
+         THD_progress_advance(&progress) ;
        }
      }
      /* 2026.12.12: Only neighborhood members address packed inputs. Keep
@@ -7586,22 +7510,22 @@ int main( int argc , char *argv[] )
      /* crossnobis reads condition patterns per run per ROI; load every run's
         InputFile, and its ResidFile too when noise-normalizing. */
      int rw ;
-     rsa_progress_init(&progress,progress_mode,quiet,3,"Loading runwise data",
-                       runset->nrow*(1+(noise_norm!=NN_NONE)),"datasets") ;
+     THD_progress_begin(&progress,3,5,"Loading runwise data",
+                       "datasets",runset->nrow*(1+(noise_norm!=NN_NONE)),THD_PROGRESS_SHOW_DEFAULT) ;
      for( rw=0 ; rw < runset->nrow ; rw++ ){
        if( runset->store_nvox>0 ){
          if( !THD_runset_load_store_row(runset,rw,0) )
            ERROR_exit("3dRSA: cannot compact beta data for Subj %s, Run %s",
                       runset->subj[runset->row_sub[rw]],runset->run_lab[rw]) ;
        } else { DSET_load(runset->betas[rw]) ; CHECK_LOAD_ERROR(runset->betas[rw]) ; }
-       rsa_progress_advance(&progress) ;
+       THD_progress_advance(&progress) ;
        if( noise_norm != NN_NONE ){
          if( runset->store_nvox>0 ){
            if( !THD_runset_load_store_row(runset,rw,1) )
              ERROR_exit("3dRSA: cannot compact residual data for Subj %s, Run %s",
                         runset->subj[runset->row_sub[rw]],runset->run_lab[rw]) ;
          } else { DSET_load(runset->resid[rw]) ; CHECK_LOAD_ERROR(runset->resid[rw]) ; }
-         rsa_progress_advance(&progress) ;
+         THD_progress_advance(&progress) ;
        }
      }
      if( noise_norm == NN_SHRINK ){
@@ -7621,8 +7545,8 @@ int main( int argc , char *argv[] )
      int nmain=series_runs?series_runs->nrow:
                condition_index?condition_index->ncell:nsub, nreduce=nmain ;
      for( mm=0 ; mm<nmod ; mm++ ) if( mod[mm].kind==MODK_DSET ) nreduce+=nsub ;
-     rsa_progress_init(&progress,progress_mode,quiet,3,"Atlas ROI reduction",
-                       nreduce,"datasets") ;
+     THD_progress_begin(&progress,3,5,"Atlas ROI reduction",
+                       "datasets",nreduce,THD_PROGRESS_SHOW_DEFAULT) ;
      cmean = (float **)malloc(sizeof(float *)*nroi) ;
      if( zcensor ) zkeep = (unsigned char **)malloc(sizeof(unsigned char *)*nroi) ;
      for( kk=0 ; kk < nroi ; kk++ )
@@ -7651,7 +7575,7 @@ int main( int argc , char *argv[] )
        }
        AFNI_OMP_END ;
        DSET_delete(dset[jj]) ; dset[jj] = NULL ;
-       rsa_progress_advance(&progress) ;
+       THD_progress_advance(&progress) ;
      }
 
      for( mm=0 ; mm < nmod ; mm++ ){
@@ -7672,30 +7596,30 @@ int main( int argc , char *argv[] )
                             mod[mm].cmean[kk] + (size_t)jj*mv ) ;
          AFNI_OMP_END ;
          DSET_delete(mod[mm].dset[jj]) ; mod[mm].dset[jj] = NULL ;
-         rsa_progress_advance(&progress) ;
+         THD_progress_advance(&progress) ;
        }
      }
    } else if( !streaming ){
      int nmain=condition_index?condition_index->ncell:nsub, nload=nmain ;
      for( mm=0 ; mm<nmod ; mm++ ) if( mod[mm].kind==MODK_DSET ) nload+=nsub ;
-     rsa_progress_init(&progress,progress_mode,quiet,3,"Loading pattern data",
-                       nload,"datasets") ;
+     THD_progress_begin(&progress,3,5,"Loading pattern data",
+                       "datasets",nload,THD_PROGRESS_SHOW_DEFAULT) ;
      for( jj=0 ; jj < nmain ; jj++ ){
        DSET_load(dset[jj]) ; CHECK_LOAD_ERROR(dset[jj]) ;
-       rsa_progress_advance(&progress) ;
+       THD_progress_advance(&progress) ;
      }
      for( mm=0 ; mm < nmod ; mm++ ){
        if( mod[mm].kind != MODK_DSET ) continue ;
        for( jj=0 ; jj < nsub ; jj++ ){
          DSET_load(mod[mm].dset[jj]) ; CHECK_LOAD_ERROR(mod[mm].dset[jj]) ;
-         rsa_progress_advance(&progress) ;
+         THD_progress_advance(&progress) ;
        }
      }
    }
 
    if( skip_undefined ){
-     rsa_progress_init(&progress,progress_mode,quiet,3,"Checking searchlight centers for constant time courses",
-                       rl->nroi,"centers") ;
+     THD_progress_begin(&progress,3,5,"Checking searchlight centers for constant time courses",
+                       "centers",rl->nroi,THD_PROGRESS_SHOW_DEFAULT) ;
      nskipped=rsa_prune_constant_centers(rl,dset,nsub,series_runs,polort,run_normalize,run_resolved,&progress) ;
      nroi=rl->nroi ;
      if( !nroi ) ERROR_exit("3dRSA: -skip_undefined excluded all %d searchlight centers",nskipped) ;
@@ -7706,7 +7630,7 @@ int main( int argc , char *argv[] )
    if( subject_outcome ){
      rsa_subject_analysis(subject_design,subject_outcome,rl,mset,dset,runset,condition_index,
        runset?runset->subj:tab->subj,nitem,mod,nmod,neu_metric,cmp_metric,center_conditions,
-       noise_norm,nperm,seed,prefix,do_dset,quiet,progress_mode,argc,argv) ;
+       noise_norm,nperm,seed,prefix,do_dset,quiet,&progress,argc,argv) ;
      rsa_subject_design_free(subject_design) ;
    } else {
 
@@ -8013,7 +7937,7 @@ int main( int argc , char *argv[] )
 
      regout = joint || (nort > 0) ;   /* output reports b/partial-r, not plain r */
 
-     if( !quiet && progress_mode!=RSA_PROGRESS_OFF )
+     if( !quiet && progress_mode!=THD_PROGRESS_OFF )
        INFO_message("3dRSA [3/5] Preparing synchronized null and bootstrap work...") ;
 
      /* Normalize -block once for both the label null and the stratified subject
@@ -8346,8 +8270,8 @@ int main( int argc , char *argv[] )
                          : group_test ? " (paired signed-rank)" : " (paired sign-flip)") ;
      }
 
-     rsa_progress_init(&progress,progress_mode,quiet,4,"Inference",nroi,
-                       streaming ? "searchlights" : "ROIs") ;
+     THD_progress_begin(&progress,4,5,"Inference",
+                       streaming ? "searchlights" : "ROIs",nroi,THD_PROGRESS_SHOW_DEFAULT) ;
 
    AFNI_OMP_START ;
   #pragma omp parallel
@@ -9559,7 +9483,7 @@ int main( int argc , char *argv[] )
          }
        }
 
-       rsa_progress_advance(&progress) ;
+       THD_progress_advance(&progress) ;
      } /* end ROI loop */
 
      /* fold this thread's private max-null into the shared one (same reduction
@@ -9669,7 +9593,7 @@ int main( int argc , char *argv[] )
        free(zcmin) ; zcmin=NULL ;
      }
 
-     if( !quiet && progress_mode!=RSA_PROGRESS_OFF )
+     if( !quiet && progress_mode!=THD_PROGRESS_OFF )
        INFO_message("3dRSA [5/5] Reducing FWE/FDR results and writing outputs...") ;
 
      /* F20: a model series declares time x space as one searched family.  Each
@@ -10966,9 +10890,10 @@ int main( int argc , char *argv[] )
    free(condition_level) ;
    THD_free_datatable(tab) ;
    THD_free_datatable(longtab) ;
-   if( !quiet && progress_mode!=RSA_PROGRESS_OFF ){
+   THD_progress_finish(&progress) ;
+   if( !quiet && progress_mode!=THD_PROGRESS_OFF ){
      char tbuf[32] ;
-     rsa_duration(0.001*(double)NI_clock_time()-program_start,tbuf,sizeof(tbuf)) ;
+     THD_progress_duration(0.001*(double)NI_clock_time()-program_start,tbuf,sizeof(tbuf)) ;
      INFO_message("3dRSA completed in %s",tbuf) ;
    }
    exit(0) ;
