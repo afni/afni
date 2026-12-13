@@ -15,9 +15,12 @@
  * unrelated diagnostics are not coordinated: use suspend()/resume() around
  * messages, and only one live in-place display on stderr at a time.
  *
- * Migration recipes (no command-line options or callers are changed here):
+ * Current caller (2026.12.12): 3dRSA configures one display per invocation,
+ * begins each counted phase with stage/nstage and SHOW_DEFAULT, and advances
+ * once per completed dataset, scan, or location (including excluded centers).
+ *
+ * Migration recipes for other programs:
  *   3dMVPA: AUTO, SHOW_DEFAULT, advance() per completed location.
- *   3dRSA: same, with stage/nstage and a new begin() for each phase.
  *   3dInSync: SHOW_PERCENT|SHOW_RATE, advance() per voxel.
  *   3dSRM: set(iter, objective_text), begin() per random start, then
  *          finish_status("converged") on early convergence.

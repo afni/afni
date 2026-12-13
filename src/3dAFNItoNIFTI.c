@@ -19,7 +19,7 @@ int main( int argc , char *argv[] )
              "   that AFNI can read directly (e.g., MINC-1).\n"
              "* AFNI programs can read .nii files directly. To convert a\n"
              "   floating-point NIfTI to native AFNI while preserving NaNs, use\n"
-             "     3dNIFTInonfinite -prefix ppp ppp.nii\n"
+             "     3dNIFTItoInfinityAndBeyond -prefix ppp ppp.nii\n"
              "   For routine NIfTI-to-AFNI conversion, use\n"
              "     3dcopy ppp.nii ppp\n"
              "\n"

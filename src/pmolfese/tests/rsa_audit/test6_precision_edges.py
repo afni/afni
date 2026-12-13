@@ -16,6 +16,7 @@ import tempfile
 
 import numpy as np
 import oracle as o
+from niftiio import write_nifti
 from harness import (BIN, make_models, read_1d, read_rsa_table, run_3drsa,
                      write_mask, write_model, write_patterns, write_timeseries)
 
@@ -85,6 +86,215 @@ def check_mantel_counts(work, check):
                         check(f'{prefix}_{label}_{suffix}',
                               np.allclose(values, expected / 720, atol=5e-7, rtol=0),
                               count=int(expected), actual=values.tolist())
+
+
+def check_skip_undefined(work, check):
+    """2026.12.12: Check the tested domain and spatial null using independent single-voxel spheres."""
+    work.mkdir(exist_ok=True)
+    rng = np.random.default_rng(1212)
+    full = np.ones((4, 1, 1), np.int16)
+    write_nifti(work / 'full.nii', full)
+    rows = ['Subj Run Score InputFile']
+    for subject in range(6):
+        for run in range(2):
+            ts = rng.normal(size=(12, 4))
+            if subject == 0:
+                ts[:, 0] = 0              # Constant in both runs and after concatenation.
+                ts[:, 1] = run             # Constant per run, different across runs.
+            name = f's{subject}_r{run}.nii'
+            write_timeseries(work / name, ts)
+            rows.append(f's{subject} {run} {subject} {name}')
+    (work / 'runs.txt').write_text('\n'.join(rows) + '\n')
+    for mode, norm, first in [('concatenate', 'none', 1), ('concatenate', 'zscore', 2),
+                               ('separate', 'none', 2), ('mean', 'none', 2)]:
+        # 2026.12.12: At this radius the reference mask changes only the tested centers.
+        mask = full.copy()
+        mask[:first] = 0
+        write_nifti(work / 'reference.nii', mask)
+        args = ['-dataTableFile', 'runs.txt', '-run_column', 'Run', '-run_analysis', mode,
+                '-run_normalize', norm, '-model', 'm', 'Score:nn', '-searchlight', 1,
+                '-seed', 1212, '-nperm', 120]
+        name = mode + '_' + norm
+        def result(maskname, suffix, extra):
+            prefix = name + suffix
+            log = run_3drsa(args + ['-mask', maskname, '-prefix', prefix] + extra, str(work))
+            lines = (work / (prefix + '.rsa.1D')).read_text().splitlines()
+            return [line for line in lines if line and not line.startswith('#')], log
+        expected, _ = result('reference.nii', '_ref', [])
+        # 2026.12.12: The scan denominator includes excluded centers in every display mode.
+        display = {('concatenate', 'none'): 'line', ('concatenate', 'zscore'): 'bar',
+                   ('separate', 'none'): 'off', ('mean', 'none'): 'quiet'}[mode, norm]
+        opts = ['-quiet'] if display == 'quiet' else ['-progress', display]
+        got, log = result('full.nii', '_auto', ['-skip_undefined'] + opts)
+        label = '[3/5] Checking searchlight centers for constant time courses'
+        reports = [line for line in log.splitlines() if label in line]
+        if display in ('bar', 'line'):
+            check(name + '_progress', bool(reports) and '0/4' in reports[0] and
+                  '4/4' in reports[-1] and '100.0%' in reports[-1])
+        else:
+            check(name + '_progress_suppressed', not reports)
+        check(name + '_valid_rows_and_spatial_corrections', got == expected and bool(got))
+        # 2026.12.12: AFNI writes this 4 x 1 x 1 bucket as a text dataset.
+        tested = read_1d(work / (name + '_auto.1D'))[:, -1]
+        check(name + '_tested_center_map', np.array_equal(tested, mask.ravel()))
+
+    # 2026.12.12: A skipped center can still contribute signal to a valid
+    # neighbor. Center 0 cancels for subject 0, but center 1 uses all three voxels.
+    write_mask(work / 'overlap.nii', 3)
+    rows = ['Subj Score InputFile']
+    for subject in range(6):
+        ts = rng.normal(size=(17, 3))
+        if subject == 0:
+            ts[:, 1] = -ts[:, 0]
+        name = f'overlap{subject}.nii'
+        write_timeseries(work / name, ts)
+        rows.append(f's{subject} {subject} {name}')
+    (work / 'overlap.txt').write_text('\n'.join(rows) + '\n')
+    args = ['-mask', 'overlap.nii', '-dataTableFile', 'overlap.txt',
+            '-model', 'm', 'Score:nn', '-neural_metric', 'scorr', '-seed', 1212,
+            '-nperm', 120, '-no_dset']
+    run_3drsa(args + ['-searchlight', 2, '-skip_undefined', '-prefix', 'overlap_sl'], str(work))
+    run_3drsa(args + ['-prefix', 'overlap_roi'], str(work))
+    sl = read_rsa_table(work / 'overlap_sl.rsa.1D')
+    roi = read_rsa_table(work / 'overlap_roi.rsa.1D')
+    check('skip_keeps_neighbor_geometry', np.array_equal(sl['ROI'], [1, 2]) and
+          all(sl[field][0] == roi[field][0] for field in ['m_r', 'm_p']))
+
+
+def check_packed_searchlights(work, check):
+    """2026.12.12: Padding outside the mask switches storage without changing any analyzed data."""
+    reference = {}
+    for width in (8, 120):
+        folder = work / str(width)
+        folder.mkdir(parents=True)
+        rng = np.random.default_rng(1212)
+        mask = np.zeros((width, 1, 1), np.int16)
+        mask[[1, 2, 4, 5, 6]] = 1
+        write_nifti(folder / 'mask.nii', mask)
+        mask[:] = 0
+        mask[[0, 7]] = 1
+        write_nifti(folder / 'seed.nii', mask)
+        runs = ['Subj Run Score InputFile']
+        single = ['Subj Score Modality InputFile']
+        # 2026.12.12: Unequal run lengths and non-unit scale factors exercise
+        # brick offsets and the native conversion to float32.
+        for subj in range(6):
+            for run, nt in enumerate([19, 13]):
+                data = np.zeros((width, 1, 1, nt), np.int16)
+                data[:8, 0, 0] = rng.integers(-500, 500, size=(8, nt))
+                data[:8, 0, 0, 1] = 0  # all-zero frame for the -zcensor comparison
+                name = f's{subj}_r{run}.nii'
+                path = folder / name
+                write_nifti(path, data)
+                with path.open('r+b') as f:
+                    f.seek(112)  # NIfTI scl_slope, varying by subject and run
+                    f.write(np.array([0.31 + 0.05 * (subj + run)], dtype='<f4').tobytes())
+                runs.append(f's{subj} {run} {subj} {name}')
+            single.append(f's{subj} {subj} s{subj}_r1.nii s{subj}_r0.nii')
+        (folder / 'runs.txt').write_text('\n'.join(runs) + '\n')
+        (folder / 'single.txt').write_text('\n'.join(single) + '\n')
+        score = ['-model', 'm', 'Score:nn']
+        modes = {
+            'runs': ['-run_column', 'Run', '-run_analysis', 'separate', '-skip_undefined',
+                     '-polort', 1, '-dataTableFile', 'runs.txt'] + score,
+            'censor': ['-zcensor', '-dataTableFile', 'single.txt'] + score,
+            'seed': ['-seed_mask', 'seed.nii', '-dataTableFile', 'single.txt'],
+            'model': ['-model_dset', 'other', 'Modality', '-dataTableFile', 'single.txt'] + score,
+        }
+        for name, opts in modes.items():
+            log = run_3drsa(['-mask', 'mask.nii', '-searchlight', 2, '-seed', 42,
+                             '-nperm', 31, '-prefix', name] + opts, str(folder))
+            packed = 'continuous searchlight data held as exact float32' in log
+            check(f'{name}_automatic_storage_{width}', packed == (width == 120))
+            # 2026.12.12: Only the packed path combines the validation and I/O stages.
+            check(f'{name}_validation_stage_{width}',
+                  ('Loading and validating packed searchlight data' in log) == packed and
+                  ('Data validation:' in log) != packed)
+            lines = (folder / (name + '.rsa.1D')).read_text().splitlines()
+            rows = [line for line in lines if line and not line.startswith('#')]
+            maps = read_1d(folder / (name + '.1D'))
+            if width == 8:
+                reference[name] = (rows, maps)
+            else:
+                refrows, refmaps = reference[name]
+                check(name + '_packed_table_and_maps', rows == refrows and
+                      np.array_equal(maps[:8], refmaps) and not maps[8:].any())
+
+        # 2026.12.12: Finite stored values overflow only after applying the NIfTI
+        # scale. Report the first affected original voxel, even for a seed-only
+        # voxel or a different modality. Values outside the domain are irrelevant.
+        cases = [('runs', 1, 5, 'neural', 'Subj s2, Run 1'),
+                 ('seed', 0, 7, 'seed neural', 's2'),
+                 ('model', 1, 4, 'model dataset', 's2')]
+        if width == 120:
+            cases.append(('runs', 1, 119, None, None))
+        for mode, run, voxel, role, owner in cases:
+            path = folder / f's2_r{run}.nii'
+            original = path.read_bytes()
+            nt = 13 if run == 1 else 19
+            data = rng.normal(size=(width, 1, 1, nt)).astype(np.float32)
+            data[voxel, 0, 0, 2] = np.finfo(np.float32).max
+            if role:
+                data[voxel, 0, 0, 3] = np.finfo(np.float32).max
+            prefix = f'validation_{mode}_{voxel}'
+            try:
+                write_nifti(path, data)
+                with path.open('r+b') as f:
+                    f.seek(112)
+                    f.write(np.array([2], dtype='<f4').tobytes())
+                args = ['-mask', 'mask.nii', '-searchlight', 2, '-seed', 42,
+                        '-nperm', 31, '-prefix', prefix] + modes[mode]
+                res = subprocess.run([BIN, *map(str, args)], cwd=folder, capture_output=True,
+                                     text=True, env=dict(os.environ, OMP_NUM_THREADS='2'))
+                if role:
+                    expected = [f'non-finite {role} data', path.name, f'({owner}): brick 2',
+                                f'voxel/node {voxel}']
+                    check(f'{prefix}_{width}', res.returncode != 0 and
+                          all(msg in res.stderr for msg in expected) and
+                          not (folder / (prefix + '.rsa.1D')).exists(), error=res.stderr[-400:])
+                else:
+                    check('packed_ignores_overflow_outside_domain', res.returncode == 0,
+                          error=res.stderr[-400:])
+            finally:
+                path.write_bytes(original)
+
+
+def check_output_history(work, check):
+    """2026.12.12: Use a mask with identifiable history and verify the result's own command."""
+    work.mkdir(exist_ok=True)
+    rng = np.random.default_rng(1212)
+    write_nifti(work / 'grid.nii', np.ones((3, 2, 2), dtype=np.int16))
+    rows = ['Subj Run Score InputFile']
+    for subj in range(6):
+        for run in range(2):
+            name = f's{subj}_r{run}.nii'
+            write_nifti(work / name, rng.normal(size=(3, 2, 2, 12)))
+            rows.append(f's{subj} {run} {subj} {name}')
+    (work / 'runs.txt').write_text('\n'.join(rows) + '\n')
+    args = ['-searchlight', 1, '-dataTableFile', 'runs.txt', '-run_column', 'Run',
+            '-skip_undefined', '-model', 'm', 'Score:nn', '-nperm', 0]
+    run_3drsa(args + ['-mask', 'grid.nii', '-prefix', 'ancestor_mask'], str(work))
+    source = next(work.glob('ancestor_mask+*.HEAD'))
+    original = source.read_bytes()
+    check('mask_has_source_command', b'-prefix ancestor_mask' in original)
+    (work / 'patterns.txt').write_text('Subj InputFile\n' + ''.join(
+        f's{s} s{s}_r0.nii\n' for s in range(6)))
+    (work / 'people.txt').write_text('Subj Score\n' + ''.join(
+        f's{s} {s}\n' for s in range(6)))
+    write_model(work / 'condition_model.1D', np.abs(np.subtract.outer(np.arange(12), np.arange(12))))
+    classic = ['-mode', 'RSA', '-searchlight', 4, '-dataTableFile', 'patterns.txt',
+               '-model_mat', 'm', 'condition_model.1D', '-nperm', 0]
+    subject = classic + ['-subject_outcome', 'model_fit', '-subject_table', 'people.txt',
+                         '-subject_predictor', 'Score']
+    for mode, opts in [('concatenate', args), ('separate', args + ['-run_analysis', 'separate']),
+                       ('classic', classic), ('subject', subject)]:
+        prefix = 'history_' + mode
+        run_3drsa(opts + ['-mask', source.name + '[tested_center]', '-prefix', prefix], str(work))
+        header = next(work.glob(prefix + '+*.HEAD')).read_text()
+        history = header.split('name = HISTORY_NOTE\n', 1)[1].split('~', 1)[0]
+        check(prefix, history.count('3dRSA ') == 1 and '-prefix ancestor_mask' not in history and
+              '-prefix ' + prefix in history and source.name in history)
+    check('source_mask_history_preserved', source.read_bytes() == original)
 
 
 def check_rank_contrast_counts(work, check):
@@ -218,6 +428,12 @@ def main(work):
 
     def run(args):
         return run_3drsa(args, str(work))
+
+    # 2026.12.12: The shared parser also knows "counter", outside 3dRSA's CLI.
+    unsupported = subprocess.run([BIN, '-progress', 'counter'], cwd=work,
+                                 capture_output=True, text=True)
+    check('reject_shared_only_progress_mode', unsupported.returncode != 0 and
+          '-progress must be auto, bar, line, or off' in unsupported.stderr)
 
     rng = np.random.default_rng(20261208)
     ns, nt = 9, 131
@@ -436,6 +652,12 @@ def main(work):
         '-neural_metric', 'corr', '-zcensor', '-nperm', 19, '-prefix', 'bad_censored'],
         'constant series')
 
+    reject_with('skip_undefined_requires_valid_center', base + [
+        '-searchlight', 2, '-skip_undefined', '-prefix', 'skip_all'],
+        '-skip_undefined excluded all')
+    check_skip_undefined(work / 'skip_undefined', check)
+    check_packed_searchlights(work / 'packed_searchlights', check)
+    check_output_history(work / 'output_history', check)
     check_mantel_counts(work, check)
     check_rank_contrast_counts(work / 'rank_contrasts', check)
     check_commonality_projection(work / 'commonality_projection', check)

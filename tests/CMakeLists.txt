@@ -436,7 +436,6 @@ if(TARGET 1dTrdm AND TARGET 3dRSA)
 endif()
 
 if(ENABLE_TESTS)
-  # No program callers yet: exercise the shared progress module independently.
   # The unit source includes thd_progress.c to check cadence without sleeps.
   add_executable(thd_progress_unit
     ${CMAKE_SOURCE_DIR}/src/pmolfese/tests/test_progress.c)

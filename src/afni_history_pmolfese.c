@@ -84,7 +84,7 @@ afni_history_struct pmolfese_history[] = {
    "ties, edge normalization and NaN-preserving NIfTI input."
 } ,
 
-{ 10, DEC , 2026 , PJM , "3dNIFTInonfinite" , SUPER , TYPE_NEW_PROG,
+{ 10, DEC , 2026 , PJM , "3dNIFTItoInfinityAndBeyond" , SUPER , TYPE_NEW_PROG,
    "Handle non-finite NIfTI values: validity masks and NaN preservation.",
    "Read scalar 3D or 4D float32/float64 .nii and .nii.gz images.\n"
    "Apply NIfTI scaling once and write float32 bricks so programs such as\n"

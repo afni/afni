@@ -49,7 +49,7 @@ def test_scaled_insync(tmp_path):
         expected_counts[subject] = np.isfinite(physical).sum(axis=3)
         src = subject + ".nii.gz"
         write_nifti(tmp_path / src, raw, 2, 10)
-        run(tmp_path, "3dNIFTInonfinite", "-prefix", "converted"+subject, src)
+        run(tmp_path, "3dNIFTItoInfinityAndBeyond", "-prefix", "converted"+subject, src)
 
         # Obtain an independent native float header from an all-finite template.
         # Populate its BRIK directly, in the advertised byte order and voxel order.
@@ -100,7 +100,7 @@ def test_unscaled_big_endian_float64(tmp_path, cls):
         hdr["scl_slope"], hdr["scl_inter"] = 0, 7
         fp.seek(0)
         fp.write(hdr.binaryblock)
-    run(tmp_path, "3dNIFTInonfinite", "-prefix", "out", path.name)
+    run(tmp_path, "3dNIFTItoInfinityAndBeyond", "-prefix", "out", path.name)
     actual = nib.load(tmp_path / "out+orig.HEAD").get_fdata()
     np.testing.assert_equal(actual, raw.astype(np.float32)[..., None])
 
@@ -109,7 +109,7 @@ def test_short_read(tmp_path):
     path = tmp_path / "short.nii.gz"
     write_nifti(path, np.ones((2, 2, 2), np.float32))
     path.write_bytes(gzip.compress(gzip.decompress(path.read_bytes())[:-1]))
-    assert "Incomplete" in run(tmp_path, "3dNIFTInonfinite", "-prefix", "out",
+    assert "Incomplete" in run(tmp_path, "3dNIFTItoInfinityAndBeyond", "-prefix", "out",
                                path.name, success=False)
     assert not list(tmp_path.glob("out*"))
 
@@ -119,7 +119,7 @@ def test_slope_only_and_overwrite(tmp_path, floatscan):
     raw = np.array([np.nan, 0, 2, -3, np.inf, -np.inf, 6, 7], np.float32)
     raw = raw.reshape(2, 2, 2)
     write_nifti(tmp_path / "input.nii", raw, -2)
-    args = ("3dNIFTInonfinite", "-prefix", "out", "input.nii")
+    args = ("3dNIFTItoInfinityAndBeyond", "-prefix", "out", "input.nii")
     # Read the output with NiBabel to isolate the converter from AFNI's BRIK reader.
     run(tmp_path, *args, floatscan=floatscan)
     assert "already exists" in run(tmp_path, *args, success=False)
@@ -134,7 +134,7 @@ def test_zero_nan(tmp_path, floatscan, dtype):
     raw = np.array([np.nan, 0, 2, -3, np.inf, -np.inf, 6, np.nan], dtype=dtype)
     raw = raw.reshape(2, 2, 1, 2)
     write_nifti(tmp_path / "input.nii.gz", raw, slope=-2, intercept=4)
-    run(tmp_path, "3dNIFTInonfinite", "-prefix", "out", "-zero_nan", "input.nii.gz",
+    run(tmp_path, "3dNIFTItoInfinityAndBeyond", "-prefix", "out", "-zero_nan", "input.nii.gz",
         floatscan=floatscan)
     actual = nib.load(tmp_path / "out+orig.HEAD").get_fdata()
     expected = np.where(np.isnan(raw), 0, -2 * raw + 4)
@@ -147,7 +147,7 @@ def test_zero_nan(tmp_path, floatscan, dtype):
 ])
 def test_unrepresentable_input(tmp_path, dtype, value, error):
     write_nifti(tmp_path / "input.nii", np.full((2, 2, 2), value, dtype))
-    assert error in run(tmp_path, "3dNIFTInonfinite", "-prefix", "out",
+    assert error in run(tmp_path, "3dNIFTItoInfinityAndBeyond", "-prefix", "out",
                         "input.nii", success=False)
     assert not list(tmp_path.glob("out*"))
 
@@ -159,8 +159,9 @@ def test_unrepresentable_input(tmp_path, dtype, value, error):
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("floatscan", ["NO", "YES"])
 @pytest.mark.parametrize("mode", ["-mask", "-mask_all"])
-def test_validity_mask(tmp_path, cls, endian, suffix, dtype, floatscan, mode):
-    """Keep finite zeros and large doubles; exclude either infinity and NaNs."""
+@pytest.mark.parametrize("invert", [False, True])
+def test_validity_mask(tmp_path, cls, endian, suffix, dtype, floatscan, mode, invert):
+    """Verify both mask polarities for finite zeros, large doubles, infinities and NaNs."""
     raw = np.zeros((2, 2, 2, 4), dtype=dtype)
     raw[0, 0, 0, 0] = np.nan
     raw[0, 1, 0, 0] = np.inf
@@ -174,19 +175,24 @@ def test_validity_mask(tmp_path, cls, endian, suffix, dtype, floatscan, mode):
     path = tmp_path / ("input" + suffix)
     write_nifti(path, raw, slope=-2, intercept=10, cls=cls, endian=endian)
     original = path.read_bytes()
-    run(tmp_path, "3dNIFTInonfinite", mode, "-prefix", "valid", path.name,
+    modifiers = ["-invert"] if invert else []
+    run(tmp_path, "3dNIFTItoInfinityAndBeyond", mode, *modifiers, "-prefix", "valid", path.name,
         floatscan=floatscan)
     result = nib.load(tmp_path / "valid+orig.HEAD")
     expected = np.isfinite(raw)
     if mode == "-mask_all":
         expected = expected.all(axis=3)
+    if invert:
+        expected = ~expected
+        label = "nonfinite_mask" if mode == "-mask" else "nonfinite_any_TR"
+        assert result.header.get_volume_labels() == [label]
     assert result.shape == (2, 2, 2, 1)
     assert result.get_data_dtype() == np.dtype("uint8")
     np.testing.assert_equal(result.get_fdata()[..., 0], expected)
     np.testing.assert_allclose(result.affine, AFFINE)
     assert not result.header.info.get("TAXIS_NUMS", [0])[0]
     assert not result.header.info.get("BRICK_STATAUX", [])
-    assert "3dNIFTInonfinite" in result.header.info["HISTORY_NOTE"]
+    assert "3dNIFTItoInfinityAndBeyond" in result.header.info["HISTORY_NOTE"]
     assert path.read_bytes() == original
     assert sorted(p.suffix for p in tmp_path.glob("valid*")) == [".BRIK", ".HEAD"]
 
@@ -197,12 +203,14 @@ def test_uniform_mask(tmp_path, value, nt):
     """All-finite and all-invalid inputs produce full and empty masks."""
     raw = np.full((2, 2, 2, nt), value, np.float32)
     write_nifti(tmp_path / "input.nii", raw)
-    run(tmp_path, "3dNIFTInonfinite", "-mask_all", "-prefix", "valid", "input.nii")
+    run(tmp_path, "3dNIFTItoInfinityAndBeyond", "-mask_all", "-prefix", "valid", "input.nii")
     result = nib.load(tmp_path / "valid+orig.HEAD")
     np.testing.assert_equal(result.get_fdata(), np.full((2, 2, 2, 1), np.isfinite(value)))
 
 
 @pytest.mark.parametrize("options,error", [
+    (("-invert",), "requires -mask"),
+    (("-zero_nan", "-invert"), "requires -mask"),
     (("-mask",), "single 3D volume"),
     (("-mask", "-mask_all"), "only one"),
     (("-mask_all", "-mask"), "only one"),
@@ -211,7 +219,7 @@ def test_uniform_mask(tmp_path, value, nt):
 ])
 def test_mask_option_errors(tmp_path, options, error):
     write_nifti(tmp_path / "input.nii", np.ones((2, 2, 2, 3), np.float32))
-    assert error in run(tmp_path, "3dNIFTInonfinite", *options,
+    assert error in run(tmp_path, "3dNIFTItoInfinityAndBeyond", *options,
                         "-prefix", "out", "input.nii", success=False)
     assert not list(tmp_path.glob("out*"))
 
@@ -221,6 +229,6 @@ def test_mask_short_read(tmp_path):
     path = tmp_path / "input.nii.gz"
     write_nifti(path, np.full((2, 2, 2, 3), np.nan, np.float32))
     path.write_bytes(gzip.compress(gzip.decompress(path.read_bytes())[:-1]))
-    assert "Incomplete" in run(tmp_path, "3dNIFTInonfinite", "-mask_all",
+    assert "Incomplete" in run(tmp_path, "3dNIFTItoInfinityAndBeyond", "-mask_all",
                                "-prefix", "out", path.name, success=False)
     assert not list(tmp_path.glob("out*"))
