@@ -3,22 +3,31 @@
 @global_parse `basename $0` "$*" ; if ($status) exit 0
 
 # main variables
-set topdir = afni_boot_packages
 set web_data_root = 'https://afni.nimh.nih.gov/pub/dist/edu/data'
-set progname = `basename $0`
+set progname      = `basename $0`
 
 # user controlled variables
+set CD_dir        = CD
 set hash_prog     = sha256sum
 set hash_file     = afni_boot_$hash_prog.txt
+set topdir        = afni_boot_packages
+set web_root      = $web_data_root # might change
 
 set do_clean      = no        # remove downloaded files at the end?
 set do_download   = yes       # try to download new files?
 set do_install    = no        # extract the tgz packages?
+set get_test_data = no        # get test data vs class data
 set install_root  = "$HOME"   # where to put extracted tgz packages
 set verbosity     = 1         # how much chit-chat
 
 # processed variables
 set toppath = afni_boot_packages # (eventual) full path to tgz files
+
+# vars for downloading testing files
+set T_web_root    = 'https://afni.nimh.nih.gov/pub/dist/data/testing'
+set T_hash_file   = ART_$hash_prog.txt
+set T_topdir      = test_data_packages
+set T_CD_dir      = TGZ
 
 # ===========================================================================
 # help - can only reach via goto SHOW_HELP
@@ -91,6 +100,19 @@ $progname    - install AFNI bootcamp data packages   ~1~
 
          Use this to become very verbose, as if the script were run (continued)
          with "tcsh -x".  Each shell command is output for it is executed.
+
+      -get_test_data yes/no   : get testing data vs class data
+
+            default: -get_test_data no
+            example: -get_test_data yes
+
+         Use this option to get testing data rather than class data.
+         It sets:
+
+            web_root  = $T_web_root
+            hash_file = $T_hash_file
+            topdir    = $T_topdir
+            CD_dir    = $T_CD_dir
 
       -hash_file HFILE     : specify an alternate hash file
 
@@ -201,13 +223,14 @@ SHOW_HIST:
      0.1   8 Jan 2026 - initial revision
      0.2  14 Jan 2026 - handle install_root as a relative path
      0.3  19 Oct 2026 - if no download, allow install from above root dir
+     0.4  14 Dec 2026 - add -get_test_data, an alternate to class data
 
 EOF
 exit
 SKIP_HIST:
 
 # ----- corresponding version
-set VERSION = "0.3 Octover 19, 2026"
+set VERSION = "0.4 December 14, 2026"
 
 
 # ===========================================================================
@@ -282,6 +305,26 @@ while ( $ac <= $#argv )
       if ( "$do_install" != yes && "$do_install" != no ) then
          echo "** -do_install requires yes/no, have $argv[$ac]"
          exit 1
+      endif
+
+   else if ( "$arg" == "-get_test_data" ) then
+      if ( $ac >= $#argv ) then
+         echo "** missing parameter for option '-get_test_data'"
+         exit 1
+      endif
+
+      @ ac += 1
+      set get_test_data = "$argv[$ac]"
+      if ( "$get_test_data" != yes && "$get_test_data" != no ) then
+         echo "** -get_test_data requires yes/no, have $argv[$ac]"
+         exit 1
+      endif
+
+      if ( "$get_test_data" == yes ) then
+         set web_root  = $T_web_root
+         set hash_file = $T_hash_file
+         set topdir    = $T_topdir
+         set CD_dir    = $T_CD_dir
       endif
 
    else if ( "$arg" == "-hash_prog" ) then
@@ -388,17 +431,20 @@ else
 endif
 
 # make sure there is a CD directory
-if ( ! -d CD ) then
-   \mkdir -p CD
+if ( ! -d $CD_dir ) then
+   \mkdir -p $CD_dir
 endif
 
 # ------------------------------------------------------------
 # get hash_file file and list to check
 
+# note web root
+echo "-- using download site, $web_root"
+
 # always get the current shasum file
 echo "-- getting hash file, $hash_file"
 \rm -f $hash_file
-curl -O $web_data_root/$hash_file >& /dev/null
+curl -O $web_root/$hash_file >& /dev/null
 # check whether this succeeded
 if ( $status ) then
    echo "** failed to download $hash_file"
@@ -471,7 +517,7 @@ foreach  file ( $newfiles )
 
    # and try to download, terminating script on failure
    echo "-- downloading $file ..."
-   curl -O $web_data_root/$file >& /dev/null
+   curl -O $web_root/$file >& /dev/null
    if ( $status ) then
       echo "** failed to download $file"
       exit 1

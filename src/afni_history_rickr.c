@@ -53,6 +53,11 @@
 
 afni_history_struct rickr_history[] = {
 
+ { 14, Dec, 2026, RCR, "install_bootcamp_data.tcsh", MINOR, TYPE_NEW_OPT,
+   "add -get_test_data option, to get AFNI testing data vs. class data",
+   NULL
+ } ,
+
  {  2, Dec, 2026, RCR, "afni_system_check.py", MINOR, TYPE_ENHANCE,
    "verify that the R version matches that of data.table, if found",
    "Also, terminate gently on ctrl-c or pipe closure (less)."
