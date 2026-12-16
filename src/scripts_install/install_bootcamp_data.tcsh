@@ -559,7 +559,19 @@ if ( ! -f $hash_file ) then
 endif
 
 # note the packages - we will install only tgz packages
-set packlist = ( `awk '/tgz/ {print $2}' $hash_file` )
+# (if $get_test_data, only install new packages)
+if ( $get_test_data == "yes" ) then
+   # for test data, assemble from any tgz files in $newfiles
+   set packlist = ( )
+   foreach file ( $newfiles )
+      if ( $file =~ *.tgz ) then
+         set packlist = ( $packlist $file )
+      endif
+   end
+else
+   # for class data, install all tgz package (to clean old data)
+   set packlist = ( `awk '/tgz/ {print $2}' $hash_file` )
+endif
 
 # note the directory root for all tgz packages
 set packagedir = `pwd`
