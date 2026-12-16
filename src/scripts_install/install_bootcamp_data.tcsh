@@ -559,8 +559,8 @@ if ( ! -f $hash_file ) then
 endif
 
 # note the packages - we will install only tgz packages
-# (if $get_test_data, only install new packages)
-if ( $get_test_data == "yes" ) then
+# (if $get_test_data, only install new packages - ponder: check dest for dir?)
+if ( 0 && $get_test_data == "yes" ) then
    # for test data, assemble from any tgz files in $newfiles
    set packlist = ( )
    foreach file ( $newfiles )
