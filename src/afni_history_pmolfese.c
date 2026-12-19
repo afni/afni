@@ -55,6 +55,16 @@
 
 afni_history_struct pmolfese_history[] = {
 
+{ 19, DEC , 2026 , PJM , "3dCIFTIsplit" , SUPER , TYPE_NEW_PROG,
+   "Inspect and split two-axis CIFTI-2 files for AFNI and SUMA.",
+   "Query timing, map names and coverage without reading the data matrix.\n"
+   "Write surface data to GIFTI and voxel data to NIfTI without resampling.\n"
+   "Coverage masks distinguish measured zeros from omitted locations.\n"
+   "Keep a separate label table for each dense label map.\n"
+   "Export parcel data and named signals to AFNI 1D or TSV files. Extract\n"
+   "connectivity maps by parcel or by seed vertex, voxel or matrix index."
+} ,
+
 { 10, DEC , 2026 , PJM , "3dMVPA" , MINOR , TYPE_ENHANCE,
    "Add feature centering and improve near-square SVM/SVR and ridge fits.",
    "Use -scale feature_center to subtract each predictor's training mean\n"
