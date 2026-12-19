@@ -2,6 +2,8 @@
 import csv
 import gzip
 import io
+from pathlib import Path
+import shutil
 import struct
 import subprocess
 import xml.etree.ElementTree as ET
@@ -15,6 +17,15 @@ AX = nib.cifti2
 AFFINE = np.array([[0, -3, 0, -8], [-2, 0, 0, 11], [0, 0, 4, -3], [0, 0, 0, 1]])
 SHAPE = (3, 4, 5)
 NAMES = ['alpha & beta', 'A<B "t"']
+
+
+@pytest.fixture(autouse=True)
+def afni_environment(monkeypatch):
+    """Keep the tests out of the user's command log and trace file."""
+    monkeypatch.setenv("AFNI_DONT_LOGFILE", "YES")
+    monkeypatch.setenv("AFNI_MESSAGE_COLORIZE", "NO")
+    monkeypatch.delenv("AFNI_TRACE", raising=False)
+    monkeypatch.delenv("AFNI_TRACE_FILE", raising=False)
 
 
 def run_split(directory, *args, error=False):
@@ -126,7 +137,108 @@ def test_dense(tmp_path, series):
         "ID\tStructure", "1\tTHALAMUS_LEFT", "2\tBRAIN_STEM"]
 
 
-def test_intent_mismatch(tmp_path):
+def test_help_compile_date(tmp_path):
+    help_text = split(tmp_path, "-help")
+    assert help_text.splitlines()[-1].startswith("++ Compile date = ")
+    assert split(tmp_path, "-h") == split(tmp_path) == help_text
+
+
+def test_afni_diagnostics(tmp_path, monkeypatch):
+    """AFNI formats feedback on stderr. Only exports print a version banner."""
+    monkeypatch.setenv("AFNI_MESSAGE_PREFIX", "cifti-test")
+    monkeypatch.setenv("AFNI_QUIET_STARTUP", "NO")
+    save(tmp_path/"in.nii", AX.ScalarAxis(NAMES), models()[1])
+    result = run_split(tmp_path, "-prefix", "out", "in.nii")
+    assert result.stdout == ""
+    assert "cifti-test::++ 3dCIFTIsplit: AFNI version=" in result.stderr
+    assert "cifti-test::++ Wrote out.L.func.gii" in result.stderr
+    result = run_split(tmp_path, "-hdr", "-type", "in.nii", "missing.nii", error=True)
+    assert result.stdout == "type\ndscalar\nNA\n"
+    assert "cifti-test::** ERROR:" in result.stderr
+    assert "AFNI version=" not in result.stderr
+    result = run_split(tmp_path, "-DAFNI_QUIET_STARTUP=YES", "-prefix", "quiet", "in.nii")
+    assert "AFNI version=" not in result.stderr
+    assert "cifti-test::++ Wrote quiet.L.func.gii" in result.stderr
+
+
+def test_afni_logging(tmp_path, monkeypatch):
+    """Log each invocation once and honor the AFNI opt-out."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("AFNI_DONT_LOGFILE", "NO")
+    monkeypatch.setenv("AFNI_ECHO_COMMANDLINE", "YES")
+    save(tmp_path/"in.nii", AX.ScalarAxis(NAMES), models()[1])
+    result = run_split(tmp_path, "-type", "in.nii")
+    assert result.stdout == "dscalar\n"
+    assert "3dCIFTIsplit -type in.nii" in result.stderr
+    run_split(tmp_path, "-prefix", "out", "in.nii")
+    log = tmp_path/".afni.log"
+    lines = log.read_text().splitlines()
+    assert len(lines) == 2
+    assert lines[0].endswith("3dCIFTIsplit -type in.nii")
+    assert lines[1].endswith("3dCIFTIsplit -prefix out in.nii")
+    run_split(tmp_path, "-DAFNI_DONT_LOGFILE=YES", "-info", "in.nii")
+    assert log.read_text().splitlines() == lines
+
+
+def test_afni_trace(tmp_path, monkeypatch):
+    """Tracing stays off stdout, including when the trace file cannot open."""
+    monkeypatch.setenv("AFNI_TRACE", "YES")
+    save(tmp_path/"in.nii", AX.ScalarAxis(NAMES), models()[1])
+    for target in (None, tmp_path/"missing"/"trace"):
+        if target:
+            monkeypatch.setenv("AFNI_TRACE_FILE", str(target))
+        result = run_split(tmp_path, "-hdr", "-type", "in.nii")
+        assert result.stdout == "type\ndscalar\n"
+        assert "3dCIFTIsplit main" in result.stderr and "cifti_open" in result.stderr
+    trace = tmp_path/"trace"
+    monkeypatch.setenv("AFNI_TRACE_FILE", str(trace))
+    result = run_split(tmp_path, "-prefix", "out", "in.nii")
+    assert result.stdout == "" and "{ENTRY" not in result.stderr
+    text = trace.read_text()
+    assert "write_surface" in text and "read_mapping" in text
+    assert text.count("{ENTRY") == text.count("EXIT}")
+
+
+def test_standalone_reader(tmp_path, monkeypatch):
+    """Compile and use the reader API without AFNI or GIFTI libraries."""
+    cc = shutil.which("cc")
+    if not cc:
+        pytest.skip("A C compiler is required for the standalone reader test")
+    src = Path(__file__).resolve().parents[2]/"src"
+    nifti = src/"nifti"
+    client = tmp_path/"client.c"
+    client.write_text('''#include "3dCIFTIsplit.h"
+int main(int argc, char **argv)
+{
+   CiftiReader *r = cifti_open(argv[1]);
+   float row[2];
+   int ok = r && cifti_info(r)->size[0] == 2 &&
+            cifti_read_rows(r, 1, 1, row) && row[0] == 1 && row[1] == 101;
+   cifti_close(r);
+   return ok ? 0 : 1;
+}
+''')
+    exe = tmp_path/"client"
+    subprocess.run([cc, "-DCIFTI_READER_ONLY", "-DHAVE_ZLIB", "-I", src,
+                    "-I", nifti/"nifti2", "-I", nifti/"znzlib",
+                    client, src/"3dCIFTIsplit.c", nifti/"nifti2/nifti2_io.c",
+                    nifti/"znzlib/znzlib.c", "-lexpat", "-lz", "-lm", "-o", exe],
+                   cwd=tmp_path, check=True)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("AFNI_DONT_LOGFILE", "NO")
+    monkeypatch.setenv("AFNI_TRACE", "YES")
+    monkeypatch.setenv("AFNI_TRACE_FILE", str(tmp_path/"trace"))
+    path = tmp_path/"in.nii"
+    save(path, AX.ScalarAxis(NAMES), models()[1])
+    result = subprocess.run([exe, path], check=True, capture_output=True)
+    assert not result.stdout and not result.stderr
+    path.write_bytes(path.read_bytes().replace(b"4 0 2", b"4 0 4"))
+    result = subprocess.run([exe, path], capture_output=True)
+    assert result.returncode == 1 and b"CIFTI XML" in result.stderr
+    assert not (tmp_path/".afni.log").exists() and not (tmp_path/"trace").exists()
+
+
+def test_intent_mismatch(tmp_path, monkeypatch):
     """Only the contradictory header warns. Both queries and export use XML."""
     thal, left, _, _ = models()
     b = thal + left
@@ -141,9 +253,11 @@ def test_intent_mismatch(tmp_path):
             fp.seek(0)
             fp.write(hdr.binaryblock)
         paths.append(path)
+    monkeypatch.setenv("AFNI_MESSAGE_PREFIX", "cifti-test")
     result = run_split(tmp_path, "-type", "-nmap", *paths)
     assert result.stdout == "dscalar\t2\n" * len(paths)
     assert result.stderr.count("WARNING") == 1
+    assert "cifti-test::*+ WARNING:" in result.stderr
     assert str(paths[2]) in result.stderr
     assert "3002 (dtseries)" in result.stderr and "dscalar" in result.stderr
     result = run_split(tmp_path, "-prefix", "out", paths[2])
@@ -215,7 +329,7 @@ def test_nonfinite_and_overflow(tmp_path):
     assert not list(tmp_path.glob("bad*"))
 
 
-def test_selection_and_preflight(tmp_path):
+def test_selection_and_preflight(tmp_path, monkeypatch):
     thal, left, _, _ = models()
     for name, b in (("surf", left), ("vol", thal), ("both", thal + left)):
         save(tmp_path/f"{name}.nii", AX.ScalarAxis(["x"]), b)
@@ -229,6 +343,7 @@ def test_selection_and_preflight(tmp_path):
     assert not list(tmp_path.glob("s2.vol.*")) and not list(tmp_path.glob("v2.L.*"))
     collision = tmp_path/"out.vol.roi.nii.gz"
     collision.write_bytes(b"existing")
+    monkeypatch.setenv("AFNI_DECONFLICT", "OVERWRITE")
     split(tmp_path, "-prefix", "out", "both.nii", error=True)
     assert list(tmp_path.glob("out*")) == [collision]
     assert collision.read_bytes() == b"existing"

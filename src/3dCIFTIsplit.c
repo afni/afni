@@ -15,6 +15,19 @@
 #include <expat.h>
 #include <nifti2_io.h>
 
+#ifdef CIFTI_READER_ONLY
+/* The standalone reader needs neither AFNI headers nor a trace stack.
+   Reader diagnostics use literal formats with their own trailing newline. */
+# define ERROR_message(...)   fprintf(stderr, "** " __VA_ARGS__)
+# define WARNING_message(...) fprintf(stderr, "++ WARNING: " __VA_ARGS__)
+# define ENTRY(name)          ((void)0)
+# define RETURN(value)        return (value)
+#else
+/* Bound user-supplied strings in diagnostics to fit AFNI's fixed
+   message buffer. This has no effect on data, names or query output. */
+# include "mrilib.h"
+#endif
+
 struct CiftiReader {
    CiftiInfo info;
    nifti_image *nim;
@@ -93,7 +106,7 @@ static const char *skip_space(const char *s)
 
 /* Consume exactly one decimal integer. Do not accept truncated or
    overflowing counts as allocation sizes. */
-static int integer(const char **s, int *value)
+static int parse_integer(const char **s, int *value)
 {
    char *end;
    long n;
@@ -109,7 +122,7 @@ static int integer(const char **s, int *value)
 static int int_attr(const char **attrs, const char *key, int *value)
 {
    const char *s = attr(attrs, key);
-   return integer(&s, value) && !*s;
+   return parse_integer(&s, value) && !*s;
 }
 
 static int real_value(const char **s, double *value)
@@ -160,9 +173,9 @@ static int start_axis(Parse *p, const char **a)
    int first, second, exponent, count;
    if (strncmp(type, prefix, strlen(prefix))) return 0;
    type += strlen(prefix);
-   if (!*type || !integer(&dims, &first) || first < 0 || first > 1) return 0;
+   if (!*type || !parse_integer(&dims, &first) || first < 0 || first > 1) return 0;
    second = first;
-   if (*dims && (*dims++ != ',' || !integer(&dims, &second) || *dims ||
+   if (*dims && (*dims++ != ',' || !parse_integer(&dims, &second) || *dims ||
                  second != 1-first)) return 0;
    if (info->mapping[first] || info->mapping[second] ||
        info->size[first] != info->size[second]) return 0;
@@ -298,7 +311,7 @@ static int volume_dimensions(CiftiAxis *c, const char *s)
    if (c->dims[0]) return 0;
    for (i = 0; i < 3; i++) {
       if (i && *s++ != ',') return 0;
-      if (!integer(&s, &c->dims[i]) || c->dims[i] <= 0 ||
+      if (!parse_integer(&s, &c->dims[i]) || c->dims[i] <= 0 ||
           c->dims[i] > INT_MAX / n) return 0;
       n *= c->dims[i];
    }
@@ -427,7 +440,7 @@ static Element begin_element(Parse *p, const char *name, const char **a)
       default: break;
    }
    if (strcmp(name, "MetaData") || p->stack[p->depth-1] >= MAP_NAME) {
-      fprintf(stderr, "** Invalid CIFTI element <%s>\n", name);
+      ERROR_message("Invalid CIFTI element <%.4096s>\n", name);
       parse_error(p, "unexpected element or invalid attributes");
    }
    return IGNORE;
@@ -474,7 +487,7 @@ static int parse_indices(CiftiModel *m, const char *s, size_t length)
    m->index = calloc(n, sizeof(int));
    if (!m->index) return 0;
    for (i = 0; i < n; i++)
-      if (!integer(&s, m->index + i) || m->index[i] < 0 ||
+      if (!parse_integer(&s, m->index + i) || m->index[i] < 0 ||
           (m->vertices && m->index[i] >= m->vertices)) return 0;
    return !*s;
 }
@@ -496,7 +509,7 @@ static int parcel_indices(CiftiParcel *parcel, const char *s)
    part->index = calloc(n, sizeof(int));
    if (!part->index) return 0;
    for (i = 0; i < n; i++)
-      if (!integer(&s, &part->index[i]) || part->index[i] < 0) return 0;
+      if (!parse_integer(&s, &part->index[i]) || part->index[i] < 0) return 0;
    part->count = n / width;
    if (part->structure) parcel->nvertices += part->count;
    else parcel->nvoxels = part->count;
@@ -830,9 +843,9 @@ static void warn_intent(const char *path, int code, const CiftiInfo *c)
       default: return;  /* includes 3000 (ConnUnknown) */
    }
    if (strcmp(declared, c->type))
-      fprintf(stderr, "++ WARNING: %s: NIfTI intent %d (%s) conflicts with "
-              "CIFTI XML. Using XML mappings %s x %s (%s).\n",
-              path, code, declared, c->axis[0], c->axis[1], c->type);
+      WARNING_message("%.4096s: NIfTI intent %d (%s) conflicts with "
+                      "CIFTI XML. Using XML mappings %.128s x %.128s (%s).\n",
+                      path, code, declared, c->axis[0], c->axis[1], c->type);
 }
 
 /* XML axis holding the parcel maps, or -1 for other matrix types. */
@@ -875,26 +888,27 @@ static void XMLCALL reject_doctype(void *user, const char *name, const char *sys
 
 static int read_mapping(CiftiInfo *c, const nifti1_extension *ext)
 {
+   ENTRY("read_mapping");
    Parse p = {0};
    int len = ext->esize - 8, ok;
-   if (len < 1 || !ext->edata) return 0;
+   if (len < 1 || !ext->edata) RETURN(0);
    while (len && !ext->edata[len-1]) len--; /* NIfTI extension padding */
    p.info = c;
    p.xml_length = len;
    p.parser = XML_ParserCreate(NULL);
-   if (!p.parser) return 0;
+   if (!p.parser) RETURN(0);
    XML_SetUserData(p.parser, &p);
    XML_SetElementHandler(p.parser, xml_start, xml_end);
    XML_SetCharacterDataHandler(p.parser, xml_text);
    XML_SetStartDoctypeDeclHandler(p.parser, reject_doctype);
    ok = XML_Parse(p.parser, ext->edata, len, XML_TRUE) == XML_STATUS_OK;
    if (!ok)
-      fprintf(stderr, "** CIFTI XML line %lu: %s\n",
-              (unsigned long)XML_GetCurrentLineNumber(p.parser),
-              p.error ? p.error : XML_ErrorString(XML_GetErrorCode(p.parser)));
+      ERROR_message("CIFTI XML line %lu: %s\n",
+                    (unsigned long)XML_GetCurrentLineNumber(p.parser),
+                    p.error ? p.error : XML_ErrorString(XML_GetErrorCode(p.parser)));
    XML_ParserFree(p.parser);
    free(p.text);
-   if (!ok || !c->mapping[0] || !c->mapping[1]) return 0;
+   if (!ok || !c->mapping[0] || !c->mapping[1]) RETURN(0);
    set_mappings(c, c->mapping[0], c->mapping[1]);
    c->same_mapping = same_mapping(c->mapping[0], c->mapping[1]);
    c->type = matrix_type(c);
@@ -916,21 +930,22 @@ static int read_mapping(CiftiInfo *c, const nifti1_extension *ext)
       default: c->can_read = 0;
    }
    c->can_split = c->can_read && c->can_split;
-   return 1;
+   RETURN(1);
 }
 
 /* Keep NIfTI dimensions 5 and 6 intact even if an earlier THD read
    enabled shifting. Restore the caller's setting on every path. */
 CiftiReader *cifti_open(const char *path)
 {
+   ENTRY("cifti_open");
    CiftiReader *r = calloc(1, sizeof(*r));
    nifti_image *nim;
    nifti1_extension *ext = NULL;
    int i, shift = nifti_get_alter_cifti();
    if (!r || !path) {
-      fprintf(stderr, "** Cannot initialize CIFTI reader\n");
+      ERROR_message("Cannot initialize CIFTI reader\n");
       free(r);
-      return NULL;
+      RETURN(NULL);
    }
    nifti_set_alter_cifti(0);
    r->fp = nifti_image_open(path, "rb", &r->nim);
@@ -942,9 +957,9 @@ CiftiReader *cifti_open(const char *path)
        nim->nv > INT_MAX || nim->nu*nim->nv != nim->nvox ||
        nim->iname_offset < 544 || nim->nbyper <= 0 ||
        nim->nvox > (INT64_MAX - nim->iname_offset) / nim->nbyper) {
-      fprintf(stderr, "** Expected a two-axis CIFTI-2 file: %s\n", path);
+      ERROR_message("Expected a two-axis CIFTI-2 file: %.4096s\n", path);
       cifti_close(r);
-      return NULL;
+      RETURN(NULL);
    }
    r->info.datatype = nim->datatype;
    r->info.data_bytes = nim->nvox * nim->nbyper;
@@ -956,12 +971,12 @@ CiftiReader *cifti_open(const char *path)
       ext = nim->ext_list + i;
    }
    if (!ext || !read_mapping(&r->info, ext)) {
-      fprintf(stderr, "** Missing or inconsistent CIFTI-2 mapping in %s\n", path);
+      ERROR_message("Missing or inconsistent CIFTI-2 mapping in %.4096s\n", path);
       cifti_close(r);
-      return NULL;
+      RETURN(NULL);
    }
    warn_intent(path, nim->intent_code, &r->info);
-   return r;
+   RETURN(r);
 }
 
 /* Bypass nifti_read_buffer's replacement of nonfinite samples with zero.
@@ -998,7 +1013,7 @@ static int read_samples(CiftiReader *r, int64_t first, int64_t count, float *out
       int i, n = left > CHUNK ? CHUNK : (int)left;
       size_t bytes = (size_t)n * nim->nbyper;
       if (bytes > sizeof(raw) || znzread(&raw, 1, bytes, r->fp) != bytes) {
-         fprintf(stderr, "** Incomplete or unsupported CIFTI payload\n");
+         ERROR_message("Incomplete or unsupported CIFTI payload\n");
          return 0;
       }
       if (nim->nbyper > 1 && nim->byteorder != nifti_short_order())
@@ -1015,7 +1030,7 @@ static int read_samples(CiftiReader *r, int64_t first, int64_t count, float *out
             case DT_INT8:    v = raw.b[i]; break;
             case DT_UINT8:   v = raw.ub[i]; break;
             default:
-               fprintf(stderr, "** Unsupported NIfTI datatype %d\n", nim->datatype);
+               ERROR_message("Unsupported NIfTI datatype %d\n", nim->datatype);
                return 0;
          }
          scaled = nim->scl_slope ? v*nim->scl_slope + nim->scl_inter : v;
@@ -1026,12 +1041,12 @@ static int read_samples(CiftiReader *r, int64_t first, int64_t count, float *out
                alias distinct int32 keys above 2^24. */
             if (!isfinite(scaled) || scaled < INT32_MIN || scaled > INT32_MAX ||
                 trunc(scaled) != scaled) {
-               fprintf(stderr, "** Invalid label value %.17g in map %zu\n", scaled, map);
+               ERROR_message("Invalid label value %.17g in map %zu\n", scaled, map);
                return 0;
             }
             label.key = (int32_t)scaled;
             if (!bsearch(&label, table->entries, table->count, sizeof(label), by_key)) {
-               fprintf(stderr, "** Unknown label key %d in map %zu\n", label.key, map);
+               ERROR_message("Unknown label key %d in map %zu\n", label.key, map);
                return 0;
             }
             *keys++ = label.key;
@@ -1039,7 +1054,7 @@ static int read_samples(CiftiReader *r, int64_t first, int64_t count, float *out
             continue;
          }
          if (isfinite(v) && (!isfinite(scaled) || (out && fabs(scaled) > FLT_MAX))) {
-            fprintf(stderr, "** Scaled CIFTI value exceeds output range\n");
+            ERROR_message("Scaled CIFTI value exceeds output range\n");
             return 0;
          }
          if (values) *values++ = scaled;
@@ -1113,7 +1128,7 @@ static int read_maps(CiftiReader *r, int axis, const int *indices, int count,
             for (i = 0; i < count; i++) {
                double value = block[(size_t)j*width+indices[i]];
                if (isfinite(value) && fabs(value) > FLT_MAX) {
-                  fprintf(stderr, "** Selected value exceeds float32 range\n");
+                  ERROR_message("Selected value exceeds float32 range\n");
                   ok = 0;
                   break;
                }
@@ -1189,6 +1204,7 @@ static double show_domain(const CiftiAxis *c)
 /* Report XML mappings without reading the matrix. */
 static void show_info(const CiftiInfo *c)
 {
+   ENTRY("show_info");
    int i;
    double expanded;
    int axis = mixed_parcel_axis(c);
@@ -1207,7 +1223,7 @@ static void show_info(const CiftiInfo *c)
                 "Uncompressed data: %.3f MiB (float32, all parcels, excluding masks)\n",
                 c->size[axis], c->size[1-axis], expanded*c->size[axis]*sizeof(float)/1048576.0);
       else printf("Inspection only. Unsupported datatype.\n");
-      return;
+      EXRETURN;
    }
    if (!strcmp(c->type, "pconn") || !strcmp(c->type, "dconn")) {
       printf("Matrix: %d rows x %d columns\nSame mapping: %s\n", c->size[0], c->size[1],
@@ -1224,7 +1240,7 @@ static void show_info(const CiftiInfo *c)
          printf("Seed extraction only. Use -seed_index, -seed_vertex or -seed_ijk.\n"
                 "Default seed axis 1 reads contiguous maps. Axis 0 scans the matrix.\n");
       }
-      return;
+      EXRETURN;
    }
    if (time_series(c))
       printf("Series: start %.12g s, TR %.12g s\n", c->start, c->step);
@@ -1260,6 +1276,7 @@ static void show_info(const CiftiInfo *c)
       printf("Uncompressed data: %.3f MiB (%s, excluding masks)\n",
              expanded * c->size[0] * sizeof(float) / 1048576.0,
              c->tables ? "int32" : "float32");
+   EXRETURN;
 }
 
 typedef enum {
@@ -1405,6 +1422,7 @@ static void show_field(const CiftiInfo *c, const char *path, Query field)
 /* A NULL path requests the header. Preserve the user's column order. */
 static void show_row(const Query *fields, int n, const char *path, const CiftiInfo *c)
 {
+   ENTRY("show_row");
    int i;
    for (i = 0; i < n; i++) {
       Query q = fields[i];
@@ -1415,6 +1433,7 @@ static void show_row(const Query *fields, int n, const char *path, const CiftiIn
       else fputs(queries[q]+1, stdout);
    }
    putchar('\n');
+   EXRETURN;
 }
 
 typedef enum {
@@ -1552,7 +1571,7 @@ static void prepare_map(LabelMap *out, const CiftiInfo *c, int map,
    out->background = out->extra.key = unused;
    out->extra.name = "???";
    out->count++;
-   fprintf(stderr, "++ Map %d: adding transparent key %d for padding\n", map, unused);
+   INFO_message("Map %d: adding transparent key %d for padding", map, unused);
 }
 
 static const CiftiLabel *map_entry(const LabelMap *map, int i)
@@ -1634,15 +1653,16 @@ static int set_gifti_labels(giiLabelTable *table, const LabelMap *map)
 static int write_surface(const DenseSource *src, const CiftiModel *m, int roi,
                          const LabelMap *map, const char *path)
 {
+   ENTRY("write_surface");
    const CiftiInfo *c = src->info;
    int n = roi || map ? 1 : c->size[0], t, ok;
    int intent = roi ? NIFTI_INTENT_SHAPE : map ? NIFTI_INTENT_LABEL :
                 time_series(c) ? NIFTI_INTENT_TIME_SERIES : NIFTI_INTENT_NONE;
    gifti_image *g;
    char *name;
-   if (m->vertices > INT_MAX / (int)sizeof(float)) return 0;
+   if (m->vertices > INT_MAX / (int)sizeof(float)) RETURN(0);
    g = gifti_create_image(n, intent, map ? DT_INT32 : DT_FLOAT32, 1, &m->vertices, 1);
-   if (!g) return 0;
+   if (!g) RETURN(0);
    name = anatomical_name(m->structure);
    ok = name && !gifti_add_to_meta(&g->meta, "AnatomicalStructurePrimary", name, 1);
    free(name);
@@ -1669,7 +1689,7 @@ static int write_surface(const DenseSource *src, const CiftiModel *m, int roi,
    } else if (ok) ok = fill_surface(src, m, g);
    if (ok) ok = !gifti_write_image(g, path, 1) && gifti_complete(path);
    gifti_free_image(g);
-   return ok;
+   RETURN(ok);
 }
 
 /* AFNI stores one serialized NIML table inside a quoted XML attribute
@@ -1684,7 +1704,7 @@ static void xml_string(FILE *fp, const char *s, int brick_name)
          case '"': fputs("&quot;", fp); break;
          case '~':
             if (brick_name) {
-               fprintf(stderr, "++ Replacing AFNI label separator '~' with '_'\n");
+               INFO_message("Replacing AFNI label separator '~' with '_'");
                fputc('_', fp);
             } else fputc(*s, fp);
             break;
@@ -1811,7 +1831,7 @@ static int write_label_tables(FILE *fp, const CiftiInfo *c)
 {
    int i, j;
    if (!c->tables) {
-      fprintf(stderr, "** No label tables on axis 0 of %s input\n", c->type);
+      ERROR_message("No label tables on axis 0 of %s input", c->type);
       return 0;
    }
    fprintf(fp, "Map\t%s", label_columns);
@@ -1843,7 +1863,7 @@ static int parcel_table(FILE *fp, const CiftiInfo *info, int axis,
    int i, mixed = mixed_parcel_axis(info);
    const CiftiAxis *c = info->mapping[mixed >= 0 ? mixed : axis];
    if (!c->parcels) {
-      fprintf(stderr, "** No parcel mapping on axis %d of %s input\n", axis, info->type);
+      ERROR_message("No parcel mapping on axis %d of %s input", axis, info->type);
       return 0;
    }
    if (!indices) count = c->nparcels;
@@ -1935,10 +1955,11 @@ static int write_text_matrix(FILE *fp, CiftiReader *r, int tsv)
 static int write_matrix_file(CiftiReader *r, Kind kind, int tsv, const char *path,
                              const int *indices, int count)
 {
+   ENTRY("write_matrix_file");
    const CiftiInfo *c = &r->info;
    int i, ok = 1;
    FILE *fp = fopen(path, "w");
-   if (!fp) return 0;
+   if (!fp) RETURN(0);
    if (kind == MATRIX_DATA) ok = write_text_matrix(fp, r, tsv);
    else if (kind == PARCEL_TABLE || kind == COLUMN_TABLE || kind == ROW_TABLE)
       ok = parcel_table(fp, c, kind == ROW_TABLE ? 0 : 1, indices, count);
@@ -1966,7 +1987,7 @@ static int write_matrix_file(CiftiReader *r, Kind kind, int tsv, const char *pat
       }
    }
    ok = ok && !ferror(fp);
-   return !fclose(fp) && ok;
+   RETURN(!fclose(fp) && ok);
 }
 
 /* Preserve the complete affine in the sform, including shear. There is
@@ -2019,6 +2040,7 @@ static nifti_image *volume_header(const CiftiInfo *c, Kind kind, const LabelMap 
 static int write_volume(const DenseSource *src, Kind kind, const LabelMap *map,
                         const char *path)
 {
+   ENTRY("write_volume");
    const CiftiInfo *c = src->info;
    int i, j, t, nmap = c->size[0], ok = 1;
    int nxyz = c->dims[0]*c->dims[1]*c->dims[2];
@@ -2026,7 +2048,7 @@ static int write_volume(const DenseSource *src, Kind kind, const LabelMap *map,
    void *brick;
    znzFile fp = NULL;
    nifti_image *nim = volume_header(c, kind, map, path);
-   if (!nim) return 0;
+   if (!nim) RETURN(0);
    brick = calloc(nxyz, nim->nbyper);
    if (kind == VOL_DATA && !map) {
       size_t row = 0;
@@ -2067,7 +2089,7 @@ static int write_volume(const DenseSource *src, Kind kind, const LabelMap *map,
    free(brick);
    free(values);
    nifti_image_free(nim);
-   return ok;
+   RETURN(ok);
 }
 
 static int write_table(const CiftiInfo *c, const char *path)
@@ -2212,11 +2234,11 @@ static int plan_output(Output *out, const Options *opt, const char *dir,
       struct stat input;
       if (!opt->overwrite || !S_ISREG(st.st_mode) || stat(opt->input, &input) ||
           (st.st_dev == input.st_dev && st.st_ino == input.st_ino)) {
-         fprintf(stderr, "** Refusing to replace %s\n", out->path);
+         ERROR_message("Refusing to replace %.4096s", out->path);
          return 0;
       }
    } else if (errno != ENOENT) {
-      perror(out->path);
+      ERROR_message("%.4096s: %s", out->path, strerror(errno));
       return 0;
    }
    return 1;
@@ -2226,6 +2248,7 @@ static int plan_output(Output *out, const Options *opt, const char *dir,
    complete files from a private directory on the destination filesystem. */
 static int split(CiftiReader *r, const Options *opt, const CiftiInfo *c, const int *indices)
 {
+   ENTRY("split");
    DenseSource src = {r, c, NULL, NULL};
    int mixed = mixed_parcel_axis(&r->info);
    int sdseries = !strcmp(c->type, "sdseries");
@@ -2235,24 +2258,24 @@ static int split(CiftiReader *r, const Options *opt, const CiftiInfo *c, const i
    Output *files;
    char *dir;
    if (!c->can_split) {
-      fprintf(stderr, "** Cannot export %s with this mapping or series timing. Try -info.\n", c->type);
-      return 0;
+      ERROR_message("Cannot export %s with this mapping or series timing. Try -info.", c->type);
+      RETURN(0);
    }
    if (text_matrix && (opt->surface_only || opt->volume_only || opt->labels)) {
-      fprintf(stderr, "** Surface and volume options require dense input\n");
-      return 0;
+      ERROR_message("Surface and volume options require dense input");
+      RETURN(0);
    }
    if (opt->tsv && !text_matrix) {
-      fprintf(stderr, "** -tsv requires ptseries, sdseries, pscalar, plabel or pconn input\n");
-      return 0;
+      ERROR_message("-tsv requires ptseries, sdseries, pscalar, plabel or pconn input");
+      RETURN(0);
    }
    if ((opt->volume_only || opt->labels) && !c->nvoxels) {
-      fprintf(stderr, "** Input has no voxels\n");
-      return 0;
+      ERROR_message("Input has no voxels");
+      RETURN(0);
    }
    if (opt->surface_only && c->nvoxels == c->size[1]) {
-      fprintf(stderr, "** Input has no surfaces\n");
-      return 0;
+      ERROR_message("Input has no surfaces");
+      RETURN(0);
    }
    /* A short plain file can be recognized before allocating output
       arrays. Compressed streams are checked during the actual read. */
@@ -2260,8 +2283,8 @@ static int split(CiftiReader *r, const Options *opt, const CiftiInfo *c, const i
       struct stat st;
       if (stat(r->nim->iname, &st) ||
           st.st_size < r->nim->iname_offset + r->nim->nvox*r->nim->nbyper) {
-         fprintf(stderr, "** Incomplete CIFTI payload in %s\n", opt->input);
-         return 0;
+         ERROR_message("Incomplete CIFTI payload in %.4096s", opt->input);
+         RETURN(0);
       }
    }
    /* Shared coverage and structure ID files are independent of map.
@@ -2273,16 +2296,16 @@ static int split(CiftiReader *r, const Options *opt, const CiftiInfo *c, const i
    int64_t capacity = text_matrix ? 4 : ((int64_t)c->nmodels + 2)*(nmaps + 1LL) + 3;
    LabelMap *maps = NULL;
    int32_t *keys = NULL;
-   if (capacity > INT_MAX) return 0;
+   if (capacity > INT_MAX) RETURN(0);
    files = calloc(capacity, sizeof(*files));
    dir = malloc(dir_len);
-   if (!files || !dir) { free(files); free(dir); return 0; }
+   if (!files || !dir) { free(files); free(dir); RETURN(0); }
    snprintf(dir, dir_len, "%s.tmp.XXXXXX", opt->prefix);
    if (!mkdtemp(dir)) {
-      perror(dir);
+      ERROR_message("%.4096s: %s", dir, strerror(errno));
       free(files);
       free(dir);
-      return 0;
+      RETURN(0);
    }
    if (text_matrix) {
       int pconn = !strcmp(c->type, "pconn");
@@ -2349,7 +2372,7 @@ static int split(CiftiReader *r, const Options *opt, const CiftiInfo *c, const i
          ok = cifti_read_seeds(r, opt->seed_axis, indices, count, src.selected);
       else if (ok)
          ok = cifti_read_parcel_maps(r, indices, count, 0, targets, src.selected);
-      if (!ok) fprintf(stderr, "** Failed to read selected %s maps\n", r->info.type);
+      if (!ok) ERROR_message("Failed to read selected %s maps", r->info.type);
    }
    if (ok && maps) {
       /* Validate the dense label matrix once before producing any files. */
@@ -2361,8 +2384,8 @@ static int split(CiftiReader *r, const Options *opt, const CiftiInfo *c, const i
             Warn once per map even when writing both hemispheres. */
          if (!opt->volume_only && c->nvoxels < c->size[1] &&
              maps[j].table->entries[0].key < 0)
-            fprintf(stderr, "++ WARNING: Map %d: preserving negative label keys "
-                    "in GIFTI. Readers requiring nonnegative keys may reject them.\n", j);
+            WARNING_message("Map %d: preserving negative label keys "
+                            "in GIFTI. Readers requiring nonnegative keys may reject them.", j);
       }
    }
    for (i = 0; ok && i < n; i++) {
@@ -2370,7 +2393,7 @@ static int split(CiftiReader *r, const Options *opt, const CiftiInfo *c, const i
       for (j = 0; j < i; j++)
          if (!strcmp(f->path, files[j].path)) ok = 0;
       if (!ok) {
-         fprintf(stderr, "** Duplicate output path %s\n", f->path);
+         ERROR_message("Duplicate output path %.4096s", f->path);
          break;
       }
       if (f->kind == SEED_TABLE) ok = write_seeds(opt, indices, c->names, f->staged);
@@ -2381,20 +2404,20 @@ static int split(CiftiReader *r, const Options *opt, const CiftiInfo *c, const i
       else if (f->kind == TABLE) ok = write_table(c, f->staged);
       else if (f->kind == LABEL_TSV) ok = write_labels_tsv(f->map, f->staged);
       else ok = write_volume(&src, f->kind, f->map, f->staged);
-      if (!ok) fprintf(stderr, "** Failed to create %s\n", f->path);
+      if (!ok) ERROR_message("Failed to create %.4096s", f->path);
    }
    for (i = 0; ok && i < n; i++) {
       Output *f = files+i;
       /* A link refuses a new collision even after the preflight check. */
       if (opt->overwrite ? rename(f->staged, f->path) : link(f->staged, f->path)) {
-         perror(f->path);
+         ERROR_message("%.4096s: %s", f->path, strerror(errno));
          ok = 0;
          if (!opt->overwrite)
             for (j = 0; j < i; j++) unlink(files[j].path);
       }
    }
    for (i = 0; i < n; i++) {
-      if (ok) fprintf(stderr, "++ Wrote %s\n", files[i].path);
+      if (ok) INFO_message("Wrote %.4096s", files[i].path);
       if (files[i].staged) unlink(files[i].staged);
       free(files[i].path);
       free(files[i].staged);
@@ -2405,7 +2428,7 @@ static int split(CiftiReader *r, const Options *opt, const CiftiInfo *c, const i
    rmdir(dir);
    free(dir);
    free(files);
-   return ok;
+   RETURN(ok);
 }
 
 /* Names must identify one parcel. Index selection remains available
@@ -2415,7 +2438,7 @@ static int resolve_parcel(const CiftiAxis *axis, const ParcelChoice *choice, int
    int i;
    if (!choice->name) {
       if (choice->index < 0 || choice->index >= axis->nparcels) {
-         fprintf(stderr, "** Parcel index %d outside 0..%d\n", choice->index, axis->nparcels-1);
+         ERROR_message("Parcel index %d outside 0..%d", choice->index, axis->nparcels-1);
          return 0;
       }
       *index = choice->index;
@@ -2425,13 +2448,13 @@ static int resolve_parcel(const CiftiAxis *axis, const ParcelChoice *choice, int
    for (i = 0; i < axis->nparcels; i++) {
       if (strcmp(axis->parcels[i].name, choice->name)) continue;
       if (*index >= 0) {
-         fprintf(stderr, "** Ambiguous parcel '%s'. Use -parcel_index.\n", choice->name);
+         ERROR_message("Ambiguous parcel '%.4096s'. Use -parcel_index.", choice->name);
          return 0;
       }
       *index = i;
    }
    if (*index >= 0) return 1;
-   fprintf(stderr, "** Unknown parcel '%s'. See -parcel_table.\n", choice->name);
+   ERROR_message("Unknown parcel '%.4096s'. See -parcel_table.", choice->name);
    return 0;
 }
 
@@ -2440,48 +2463,52 @@ static int resolve_parcel(const CiftiAxis *axis, const ParcelChoice *choice, int
    mapping for geometry. NULL indices select every parcel in input order. */
 static int export_input(CiftiReader *r, Options *opt)
 {
+   ENTRY("export_input");
    CiftiInfo output = {0};
    CiftiAxis maps = {0};
    int axis = mixed_parcel_axis(&r->info);
    int dconn = !strcmp(r->info.type, "dconn");
    int i, ok, *indices = NULL;
    if (opt->nchoices && axis < 0) {
-      fprintf(stderr, "** Parcel selection requires dpconn or pdconn input\n");
-      return 0;
+      ERROR_message("Parcel selection requires dpconn or pdconn input");
+      RETURN(0);
    }
    if (opt->nseeds && !dconn) {
-      fprintf(stderr, "** Seed options require dconn input\n");
-      return 0;
+      ERROR_message("Seed options require dconn input");
+      RETURN(0);
    }
-   if (!dconn && axis < 0) return split(r, opt, &r->info, NULL);
+   if (!dconn && axis < 0) {
+      ok = split(r, opt, &r->info, NULL);
+      RETURN(ok);
+   }
    if (!r->info.can_read) {
-      fprintf(stderr, "** Cannot read %s datatype %d\n", r->info.type, r->info.datatype);
-      return 0;
+      ERROR_message("Cannot read %s datatype %d", r->info.type, r->info.datatype);
+      RETURN(0);
    }
    if (dconn && !opt->nseeds) {
-      fprintf(stderr, "** dconn requires -seed_index, -seed_vertex or -seed_ijk. "
-                      "Use -info to inspect the mappings.\n");
-      return 0;
+      ERROR_message("dconn requires -seed_index, -seed_vertex or -seed_ijk. "
+                      "Use -info to inspect the mappings.");
+      RETURN(0);
    }
    if (dconn) axis = opt->seed_axis;
    maps.length = dconn ? opt->nseeds : opt->nchoices;
    if (maps.length) {
       indices = calloc(maps.length, sizeof(int));
       if (!indices) {
-         fprintf(stderr, "** Cannot allocate map indices\n");
-         return 0;
+         ERROR_message("Cannot allocate map indices");
+         RETURN(0);
       }
    } else maps.length = r->info.size[axis];
    maps.type = "SCALARS";
    maps.names = calloc(maps.length, sizeof(char *));
    ok = maps.names != NULL;
-   if (!ok) fprintf(stderr, "** Cannot allocate map names\n");
+   if (!ok) ERROR_message("Cannot allocate map names");
    for (i = 0; ok && i < maps.length; i++) {
       const CiftiAxis *source = r->info.mapping[axis];
       if (dconn) {
          ok = resolve_seed(source, opt->seeds+i, indices+i, maps.names+i);
-         if (!ok) fprintf(stderr, "** Cannot resolve seed %d on axis %d. "
-                                 "Only included vertices and voxels are available.\n", i, axis);
+         if (!ok) ERROR_message("Cannot resolve seed %d on axis %d. "
+                                 "Only included vertices and voxels are available.", i, axis);
       } else {
          if (indices) ok = resolve_parcel(source, opt->choices+i, indices+i);
          if (ok) maps.names[i] = source->parcels[indices ? indices[i] : i].name;
@@ -2497,7 +2524,7 @@ static int export_input(CiftiReader *r, Options *opt)
       for (i = 0; i < maps.length; i++) free(maps.names[i]);
    free(maps.names);
    free(indices);
-   return ok;
+   RETURN(ok);
 }
 
 static void usage(void)
@@ -2596,7 +2623,11 @@ static void usage(void)
         "  column gives its connectivity to the parcels on the other axis.\n\n");
    printf("Conversion (one input)\n"
         "  -prefix P      Output prefix. Writes only components present.\n"
-        "  -overwrite     Replace existing regular outputs.\n\n"
+        "  -overwrite     Replace existing regular outputs. Required even if\n"
+        "                 AFNI_DECONFLICT is set to OVERWRITE.\n\n"
+        "  Diagnostics and AFNI traces go to stderr unless AFNI_TRACE_FILE\n"
+        "  redirects tracing. Set AFNI_DONT_LOGFILE=YES to disable command\n"
+        "  logging to ~/.afni.log.\n\n"
         "  Conversion skips CIFTI Matrix and NamedMap MetaData, including\n"
         "  provenance and per-map display palettes. Keep the original CIFTI\n"
         "  for these details. Map names and label tables are separate from\n"
@@ -2821,6 +2852,7 @@ static void usage(void)
         " 28. Export named signals sampled at angles in radians as TSV.\n"
         "     3dCIFTIsplit -tsv -prefix phase angle.sdseries.nii\n\n"
         "     Writes  phase.tsv  phase.scalars.tsv  phase.maps.tsv\n");
+   PRINT_COMPILE_DATE;
 }
 
 /* Consume one seed selector. Resolve it only after the global axis and
@@ -2843,7 +2875,7 @@ static int parse_seed(Seed *seed, int argc, char **argv, int *pos)
       const char *s;
       if (++*pos >= argc) return 0;
       s = argv[*pos];
-      if (!integer(&s, seed->coord+i) || *s || seed->coord[i] < 0) return 0;
+      if (!parse_integer(&s, seed->coord+i) || *s || seed->coord[i] < 0) return 0;
    }
    return 1;
 }
@@ -2853,22 +2885,25 @@ static int parse_seed(Seed *seed, int argc, char **argv, int *pos)
 static int run(int argc, char **argv, const char **inputs, Query *fields,
                Seed *seeds, ParcelChoice *choices)
 {
+   ENTRY("run");
    Options opt = {0};
    int i, j, n = 0, ninputs = 0, ok = 1;
    int info = 0, labeltable = 0, parcels = 0, header = 0;
    const Query *columns = fields;
+   /* mainENTRY consumes -overwrite and sets this flag. An environment
+      setting of AFNI_DECONFLICT alone must not permit replacement. */
+   opt.overwrite = THD_get_quiet_overwrite();
    opt.seeds = seeds;
    opt.choices = choices;
    opt.seed_axis = -1;
    for (i = 1; i < argc; i++) {
       const char *s = argv[i];
-      if (!strcmp(s, "-h") || !strcmp(s, "-help")) { usage(); return 1; }
+      if (!strcmp(s, "-h") || !strcmp(s, "-help")) { usage(); RETURN(1); }
       if (!strcmp(s, "-info")) info = 1;
       else if (!strcmp(s, "-hdr") || !strcmp(s, "-header_line")) header = 1;
       else if (!strcmp(s, "-labeltable")) labeltable = 1;
       else if (!strcmp(s, "-parcel_table")) parcels = 1;
       else if (!strcmp(s, "-tsv")) opt.tsv = 1;
-      else if (!strcmp(s, "-overwrite")) opt.overwrite = 1;
       else if (!strcmp(s, "-vol_labels")) opt.labels = 1;
       else if (!strcmp(s, "-surface_only")) opt.surface_only = 1;
       else if (!strcmp(s, "-volume_only")) opt.volume_only = 1;
@@ -2877,33 +2912,33 @@ static int run(int argc, char **argv, const char **inputs, Query *fields,
          const char *value = ++i < argc ? argv[i] : "";
          if (!strcmp(s, "-parcel_name")) {
             if (!*value) {
-               fprintf(stderr, "** Supply a name for -parcel_name\n");
-               return 0;
+               ERROR_message("Supply a name for -parcel_name");
+               RETURN(0);
             }
             choice->name = value;
-         } else if (!integer(&value, &choice->index) || *value || choice->index < 0) {
-            fprintf(stderr, "** Invalid or missing argument for %s\n", s);
-            return 0;
+         } else if (!parse_integer(&value, &choice->index) || *value || choice->index < 0) {
+            ERROR_message("Invalid or missing argument for %s", s);
+            RETURN(0);
          }
       } else if (!strcmp(s, "-seed_axis")) {
          if (opt.seed_axis >= 0 || ++i == argc || (strcmp(argv[i], "0") && strcmp(argv[i], "1"))) {
-            fprintf(stderr, "** Supply -seed_axis once with 0 or 1\n");
-            return 0;
+            ERROR_message("Supply -seed_axis once with 0 or 1");
+            RETURN(0);
          }
          opt.seed_axis = argv[i][0]-'0';
       } else if (!strcmp(s, "-seed_index") || !strcmp(s, "-seed_vertex") ||
                  !strcmp(s, "-seed_ijk")) {
          if (!parse_seed(seeds+opt.nseeds, argc, argv, &i)) {
-            fprintf(stderr, "** Invalid or missing arguments for %s. See -help.\n", s);
-            return 0;
+            ERROR_message("Invalid or missing arguments for %s. See -help.", s);
+            RETURN(0);
          }
          opt.nseeds++;
       }
       else if (!strcmp(s, "-input") || !strcmp(s, "-prefix")) {
          int prefix = !strcmp(s, "-prefix");
          if ((prefix && opt.prefix) || ++i == argc || argv[i][0] == '-' || !*argv[i]) {
-            fprintf(stderr, "** Supply one value for %s\n", s);
-            return 0;
+            ERROR_message("Supply one value for %s", s);
+            RETURN(0);
          }
          if (prefix) opt.prefix = argv[i];
          else inputs[ninputs++] = argv[i];
@@ -2911,33 +2946,34 @@ static int run(int argc, char **argv, const char **inputs, Query *fields,
       else {
          for (j = 0; j < NQUERY && strcmp(s, queries[j]); j++) {}
          if (j == NQUERY) {
-            fprintf(stderr, "** Unexpected argument '%s'. See -help.\n", s);
-            return 0;
+            ERROR_message("Unexpected argument '%.4096s'. See -help.", s);
+            RETURN(0);
          }
          fields[n++] = (Query)j;
       }
    }
 
    if ((opt.seed_axis >= 0 && !opt.nseeds) || (opt.nseeds && !opt.prefix)) {
-      fprintf(stderr, "** Seed extraction requires -prefix and at least one seed\n");
-      return 0;
+      ERROR_message("Seed extraction requires -prefix and at least one seed");
+      RETURN(0);
    }
    if (opt.nchoices && (!opt.prefix || opt.nseeds)) {
-      fprintf(stderr, "** Parcel selection requires -prefix and cannot be combined with seeds\n");
-      return 0;
+      ERROR_message("Parcel selection requires -prefix and cannot be combined with seeds");
+      RETURN(0);
    }
    if (opt.seed_axis < 0) opt.seed_axis = 1;
    if (!ninputs || info + labeltable + parcels + (header || n) + (opt.prefix != NULL) > 1 ||
        (opt.surface_only && (opt.volume_only || opt.labels)) ||
        (!opt.prefix && (opt.tsv || opt.overwrite || opt.labels || opt.volume_only || opt.surface_only))) {
-      fprintf(stderr, "** Supply input and choose -info, -labeltable, -parcel_table, queries or -prefix. See -help.\n");
-      return 0;
+      ERROR_message("Supply input and choose -info, -labeltable, -parcel_table, queries or -prefix. See -help.");
+      RETURN(0);
    }
    if ((opt.prefix || labeltable || parcels) && ninputs != 1) {
-      fprintf(stderr, "** %s requires exactly one input\n",
-              opt.prefix ? "-prefix" : parcels ? "-parcel_table" : "-labeltable");
-      return 0;
+      ERROR_message("%s requires exactly one input",
+                    opt.prefix ? "-prefix" : parcels ? "-parcel_table" : "-labeltable");
+      RETURN(0);
    }
+   if (opt.prefix) PRINT_VERSION("3dCIFTIsplit");
    if (header && !n) {
       columns = default_fields;
       n = sizeof(default_fields)/sizeof(default_fields[0]);
@@ -2965,7 +3001,7 @@ static int run(int argc, char **argv, const char **inputs, Query *fields,
       }
       cifti_close(r);
    }
-   return ok && !ferror(stdout);
+   RETURN(ok && !ferror(stdout));
 }
 
 int main(int argc, char **argv)
@@ -2975,18 +3011,31 @@ int main(int argc, char **argv)
    Seed *seeds;
    ParcelChoice *choices;
    int ok;
-   if (argc == 1) { usage(); return 0; }
+#ifdef USE_TRACING
+   /* mainENTRY falls back to stdout on open failure. Select the stream
+      here and consume the setting so it won't reopen the file. */
+   const char *trace_file = getenv("AFNI_TRACE_FILE");
+   if (trace_file) {
+      DBG_fp = fopen(trace_file, "w");
+      unsetenv("AFNI_TRACE_FILE");
+   }
+   if (!DBG_fp) DBG_fp = stderr;
+#endif
+   mainENTRY("3dCIFTIsplit main");
+   machdep();
+   if (argc == 1 && !THD_get_quiet_overwrite()) { usage(); RETURN(0); }
+   AFNI_logger("3dCIFTIsplit", argc, argv);
    inputs = calloc(argc, sizeof(*inputs));
    fields = calloc(argc, sizeof(*fields));
    seeds = calloc(argc, sizeof(*seeds));
    choices = calloc(argc, sizeof(*choices));
    ok = inputs && fields && seeds && choices;
    if (ok) ok = run(argc, argv, inputs, fields, seeds, choices);
-   else fprintf(stderr, "** Cannot allocate command arguments\n");
+   else ERROR_message("Cannot allocate command arguments");
    free(fields);
    free(seeds);
    free(choices);
    free(inputs);
-   return ok ? 0 : 1;
+   RETURN(ok ? 0 : 1);
 }
 #endif /* CIFTI_READER_ONLY */

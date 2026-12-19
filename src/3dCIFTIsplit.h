@@ -5,7 +5,8 @@
 
 /* CIFTI-2 matrix reader. Compile 3dCIFTIsplit.c with -DCIFTI_READER_ONLY
    and link nifti2, znz, Expat and libm to use without the program or GIFTI.
-   No THD dataset conversion or spatial resampling is involved. */
+   In that build diagnostics go directly to stderr and there is no AFNI
+   tracing or command logging. Neither build resamples the input. */
 typedef struct CiftiReader CiftiReader;
 
 typedef struct {

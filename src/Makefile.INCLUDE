@@ -3812,10 +3812,10 @@ galler:galler.o
 	$(RM) $@
 	$(CC) -o 3dAFNItoNIFTI 3dAFNItoNIFTI.o nifti2_io.o znzlib.o $(LFLAGS) $(LLIBS)
 
-3dCIFTIsplit:3dCIFTIsplit.c 3dCIFTIsplit.h nifti2_io.o znzlib.o \
-        gifti/gifti_io.c gifti/gifti_io.h gifti/gifti_xml.c gifti/gifti_xml.h
-	$(CC) -o $@ $(INFLAGS) -Igifti 3dCIFTIsplit.c gifti/gifti_io.c \
-		gifti/gifti_xml.c nifti2_io.o znzlib.o $(LFLAGS) $(LGIFTI) $(LZLIB) -lm
+# libmri includes the bundled GIFTI implementation via gifti_choice.o.
+3dCIFTIsplit:3dCIFTIsplit.c 3dCIFTIsplit.h mrilib.h debugtrace.h AFNI_version.h \
+        gifti/gifti_io.h nifti/nifti2/nifti2_io.h $(LIBMRI_OBJ)
+	$(CC) -o $@ $(INFLAGS) -Igifti 3dCIFTIsplit.c $(LFLAGS) $(LLIBS)
 
 3dNIFTItoInfinityAndBeyond:3dNIFTItoInfinityAndBeyond.o nifti2_io.o znzlib.o
 	$(CC) -o $@ $^ $(LFLAGS) $(LLIBS)
@@ -3885,7 +3885,8 @@ gifti_tool:nifti2_io.o znzlib.o
 		gifti/gifti_tool.c gifti/gifti_io.c gifti/gifti_xml.c 	\
 		nifti2_io.o znzlib.o $(LGIFTI) $(LZLIB) -lm
 
-gifti_choice.o:gifti_choice.c thd_gifti.c suma_gifti.c
+gifti_choice.o:gifti_choice.c thd_gifti.c suma_gifti.c \
+        gifti/gifti_io.c gifti/gifti_io.h gifti/gifti_xml.c gifti/gifti_xml.h
 	$(RM) $@
 	$(CC) -c gifti_choice.c -Igifti $(INFLAGS)
 
