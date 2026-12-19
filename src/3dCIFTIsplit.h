@@ -92,6 +92,7 @@ typedef struct {
 } CiftiInfo;
 
 /* Read metadata only. On failure return NULL and report to stderr.
+   A conflicting known CIFTI intent warns on stderr. XML determines type.
    Serialize open with other changes to nifti_clib's global CIFTI flag.
    The reader owns all metadata. Treat it as read-only until close. */
 CiftiReader *cifti_open(const char *path);

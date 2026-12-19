@@ -808,6 +808,33 @@ static const char *matrix_type(const CiftiInfo *c)
    return "other";
 }
 
+/* CIFTI-2 Appendix A assigns intents to specific axis combinations.
+   Trust the validated XML for all reads. An unspecified intent or a
+   code we do not recognize makes no checkable claim about the axes. */
+static void warn_intent(const char *path, int code, const CiftiInfo *c)
+{
+   const char *declared;
+   switch (code) {
+      case 3001: declared = "dconn";       break;
+      case 3002: declared = "dtseries";    break;
+      case 3003: declared = "pconn";       break;
+      case 3004: declared = "ptseries";    break;
+      case 3005: declared = "dtraj";       break;
+      case 3006: declared = "dscalar";     break;
+      case 3007: declared = "dlabel";      break;
+      case 3008: declared = "pscalar";     break;
+      case 3009: declared = "pdconn";      break;
+      case 3010: declared = "dpconn";      break;
+      case 3011: declared = "pconnseries"; break;
+      case 3012: declared = "pconnscalar"; break;
+      default: return;  /* includes 3000 (ConnUnknown) */
+   }
+   if (strcmp(declared, c->type))
+      fprintf(stderr, "++ WARNING: %s: NIfTI intent %d (%s) conflicts with "
+              "CIFTI XML. Using XML mappings %s x %s (%s).\n",
+              path, code, declared, c->axis[0], c->axis[1], c->type);
+}
+
 /* XML axis holding the parcel maps, or -1 for other matrix types. */
 static int mixed_parcel_axis(const CiftiInfo *c)
 {
@@ -933,6 +960,7 @@ CiftiReader *cifti_open(const char *path)
       cifti_close(r);
       return NULL;
    }
+   warn_intent(path, nim->intent_code, &r->info);
    return r;
 }
 
@@ -2327,7 +2355,15 @@ static int split(CiftiReader *r, const Options *opt, const CiftiInfo *c, const i
       /* Validate the dense label matrix once before producing any files. */
       keys = calloc(c->size[1], (size_t)nmaps*sizeof(*keys));
       ok = keys && cifti_read_label_rows(r, 0, c->size[1], keys);
-      for (j = 0; ok && j < nmaps; j++) prepare_map(maps+j, c, j, keys, padding);
+      for (j = 0; ok && j < nmaps; j++) {
+         prepare_map(maps+j, c, j, keys, padding);
+         /* Each surface gets the full sorted table, including unused keys.
+            Warn once per map even when writing both hemispheres. */
+         if (!opt->volume_only && c->nvoxels < c->size[1] &&
+             maps[j].table->entries[0].key < 0)
+            fprintf(stderr, "++ WARNING: Map %d: preserving negative label keys "
+                    "in GIFTI. Readers requiring nonnegative keys may reject them.\n", j);
+      }
    }
    for (i = 0; ok && i < n; i++) {
       Output *f = files+i;
@@ -2474,6 +2510,8 @@ static void usage(void)
         "Inspect two-axis CIFTI-2 files, split dense data into surfaces and volume,\n"
         "or export parcels and named signals to 1D or TSV. Supply each\n"
         "input with -input or as a positional filename (.nii[.gz]).\n\n"
+        "The XML mappings determine the file type. A conflicting known CIFTI\n"
+        "intent code in the NIfTI header produces a warning on stderr.\n\n"
         "Inspection (no matrix data read or files created)\n"
         "  -info          Show axes, names or timing, structures, grid and size.\n"
         "                 This is the default when given only filenames.\n"
@@ -2559,6 +2597,10 @@ static void usage(void)
    printf("Conversion (one input)\n"
         "  -prefix P      Output prefix. Writes only components present.\n"
         "  -overwrite     Replace existing regular outputs.\n\n"
+        "  Conversion skips CIFTI Matrix and NamedMap MetaData, including\n"
+        "  provenance and per-map display palettes. Keep the original CIFTI\n"
+        "  for these details. Map names and label tables are separate from\n"
+        "  MetaData and are exported as described below.\n\n"
         "Non-time series (.dtseries, .ptseries and .sdseries)\n"
         "  Each sample becomes a scalar map labeled by its coordinate in Hz,\n"
         "  rad or m. Map i uses start + i * step, starting at i = 0. Descending\n"
@@ -2635,7 +2677,9 @@ static void usage(void)
         "  Multiple maps use P.map000, P.map001, ... in place of P. Coverage\n"
         "  masks and optional -vol_labels structure IDs are shared.\n"
         "  Keys must be exact int32 values in the corresponding table. All\n"
-        "  entries are kept, including unused ones. Padding uses the ??? key,\n"
+        "  entries are kept, including unused ones. GIFTI requires nonnegative\n"
+        "  keys. Surface export warns once per map with negative keys and\n"
+        "  preserves the original values and table. Padding uses the ??? key,\n"
         "  then a unique transparent key. If neither is available, a new\n"
         "  transparent key is added only when padding is needed.\n"
         "  GIFTI stores names and RGBA with up to six significant digits per\n"

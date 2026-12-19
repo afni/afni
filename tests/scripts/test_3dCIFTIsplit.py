@@ -17,14 +17,19 @@ SHAPE = (3, 4, 5)
 NAMES = ['alpha & beta', 'A<B "t"']
 
 
-def split(directory, *args, error=False):
+def run_split(directory, *args, error=False):
+    """Check the exit status and keep diagnostics separate from query output."""
     result = subprocess.run(["3dCIFTIsplit", *args], cwd=directory,
                             capture_output=True, text=True)
     if error:
         assert result.returncode > 0 and result.stderr, result
     else:
         assert result.returncode == 0, result.stderr
-    return result.stdout.strip()
+    return result
+
+
+def split(directory, *args, error=False):
+    return run_split(directory, *args, error=error).stdout.strip()
 
 
 def models():
@@ -119,6 +124,51 @@ def test_dense(tmp_path, series):
     assert np.count_nonzero(structure) == 3
     assert (tmp_path/"out.vol.structures.tsv").read_text().splitlines() == [
         "ID\tStructure", "1\tTHALAMUS_LEFT", "2\tBRAIN_STEM"]
+
+
+def test_intent_mismatch(tmp_path):
+    """Only the contradictory header warns. Both queries and export use XML."""
+    thal, left, _, _ = models()
+    b = thal + left
+    paths = []
+    for code in (0, 3000, 3002, 3006):
+        path = tmp_path/f"intent{code}.nii"
+        x = save(path, AX.ScalarAxis(NAMES), b)
+        # Set the on-disk intent after saving so NiBabel cannot replace NONE.
+        with path.open("r+b") as fp:
+            hdr = nib.Nifti2Header.from_fileobj(fp)
+            hdr.set_intent(code, allow_unknown=True)
+            fp.seek(0)
+            fp.write(hdr.binaryblock)
+        paths.append(path)
+    result = run_split(tmp_path, "-type", "-nmap", *paths)
+    assert result.stdout == "dscalar\t2\n" * len(paths)
+    assert result.stderr.count("WARNING") == 1
+    assert str(paths[2]) in result.stderr
+    assert "3002 (dtseries)" in result.stderr and "dscalar" in result.stderr
+    result = run_split(tmp_path, "-prefix", "out", paths[2])
+    assert "3002 (dtseries)" in result.stderr and result.stdout == ""
+    check_outputs(tmp_path/"out", x, b, False)
+
+
+def test_metadata_export(tmp_path):
+    """Ignore Matrix and NamedMap MetaData while retaining names and values."""
+    thal, left, _, _ = models()
+    b = thal + left
+    a = AX.ScalarAxis(NAMES, meta=[{"PaletteColorMapping": "palette-marker"}, {}])
+    x = np.arange(len(a)*len(b), dtype=np.float32).reshape(len(a), len(b))
+    image = AX.Cifti2Image(x, header=(a, b))
+    image.header.matrix.metadata = AX.Cifti2MetaData({"Provenance": "source-marker"})
+    path = tmp_path/"metadata.dscalar.nii"
+    nib.save(image, path)
+    split(tmp_path, "-prefix", "out", path)
+    check_outputs(tmp_path/"out", x, b, False)
+    surface = (tmp_path/"out.L.func.gii").read_bytes()
+    with gzip.open(tmp_path/"out.vol.nii.gz", "rb") as fp:
+        volume = fp.read()
+    for marker in (b"source-marker", b"palette-marker"):
+        assert marker in path.read_bytes()
+        assert marker not in surface and marker not in volume
 
 
 def test_scaled_gzip_and_units(tmp_path):
@@ -410,12 +460,34 @@ def test_dlabel_conflicting_maps(tmp_path):
     rows = list(csv.DictReader(io.StringIO(split(tmp_path, "-labeltable", path)), delimiter="\t"))
     for i, table in enumerate(tables):
         assert tsv_labels(row for row in rows if int(row["Map"]) == i) == table
-    split(tmp_path, "-prefix", "out", "-vol_labels", path)
+    result = run_split(tmp_path, "-prefix", "out", "-vol_labels", path)
+    # The same table goes to both hemispheres. Only map 0 has a negative key.
+    assert result.stderr.count("WARNING") == 1
+    assert "Map 0" in result.stderr and "negative label keys" in result.stderr
+    assert "GIFTI" in result.stderr
     for i, bg in enumerate([-4, 0]):
         check_label_map(tmp_path/f"out.map{i:03}", NAMES[i], tables[i], x[i], b, bg)
     assert len(list(tmp_path.glob("out*.roi.*"))) == 3
     assert nib.load(tmp_path/"out.vol.roi.nii.gz").get_fdata().sum() == 3
     assert nib.load(tmp_path/"out.vol.structures.nii.gz").get_fdata()[0, 2, 1] == 2
+
+
+def test_negative_unused_label(tmp_path):
+    """Even an unused key goes into the surface table. Other outputs stay quiet."""
+    thal, left, _, _ = models()
+    table = {-7: ("Unused", (1, 0, 0, 1)), 0: ("???", (0, 0, 0, 0))}
+    axis = AX.LabelAxis(["Regions"], [table])
+    for name, b in [("mixed", thal + left), ("voxels", thal)]:
+        x = np.zeros((1, len(b)), np.int32)
+        nib.save(AX.Cifti2Image(x, header=(axis, b)), tmp_path/f"{name}.nii")
+    for args in [("-labeltable", "mixed.nii"),
+                 ("-prefix", "v", "-volume_only", "mixed.nii"),
+                 ("-prefix", "only", "voxels.nii")]:
+        assert "WARNING" not in run_split(tmp_path, *args).stderr
+    result = run_split(tmp_path, "-prefix", "s", "-surface_only", "mixed.nii")
+    assert "negative label keys" in result.stderr
+    labels = nib.load(tmp_path/"s.L.label.gii").labeltable.labels
+    assert {e.key for e in labels} == {-7, 0}
 
 
 def test_dlabel_padding_and_selection(tmp_path):
