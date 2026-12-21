@@ -181,7 +181,7 @@ nifti_image * populate_nifti_image(THD_3dim_dataset *dset, niftiwr_opts_t option
   float axstep[3] , axstart[3] ;
   int   axnum[3] ;
   float fac0 ;
-  double dumqx, dumqy, dumqz, dumdx, dumdy, dumdz ;
+  double qx, qy, qz, dumdx, dumdy, dumdz ;
   float *tlist, fsdur;
 
 ENTRY("populate_nifti_image") ;
@@ -430,17 +430,23 @@ ENTRY("populate_nifti_image") ;
   /* n2   10 Jul, 2015 [rickr] */
   nifti_dmat44_to_quatern( nim->qto_xyz ,
                           &nim->quatern_b, &nim->quatern_c, &nim->quatern_d,
-                          &dumqx, &dumqy, &dumqz, &dumdx, &dumdy, &dumdz,
+                          &qx, &qy, &qz, &dumdx, &dumdy, &dumdz,
                           &nim->qfac ) ;
 
-  /*-- verify dummy quaternion parameters --*/
+  /* Compare the cardinal origin and spacing with the final affine. */
 
   if( options.debug_level > 2 )
     /* n2   10 Jul, 2015 [rickr] */
     fprintf(stderr,"++ Quaternion check:\n"
           "%f , %f\n %f , %f\n %f , %f\n %f , %f\n %f , %f\n %f , %f\n; %f\n",
-           nim->qoffset_x, dumqx, nim->qoffset_y,dumqy, nim->qoffset_z, dumqz ,
+           nim->qoffset_x, qx, nim->qoffset_y, qy, nim->qoffset_z, qz ,
            nim->dx, dumdx , nim->dy, dumdy , nim->dz, dumdz, nim->qfac ) ;
+
+  /* Both NIfTI writers serialize qoffset_* directly. The real affine
+     can have a different origin from the cardinal grid after recentering. */
+  nim->qoffset_x = qx ;
+  nim->qoffset_y = qy ;
+  nim->qoffset_z = qz ;
 
   /*-- calculate inverse qform            --*/
 
