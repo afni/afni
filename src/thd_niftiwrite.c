@@ -421,6 +421,12 @@ ENTRY("populate_nifti_image") ;
      /* update qform too with struct copy from sform*/
      nim->qto_xyz= nim->sto_xyz ;
 
+     /* Both NIfTI writers serialize qoffset_* directly, so keep these
+        fields consistent with the real affine copied into qto_xyz. */
+     nim->qoffset_x = nim->sto_xyz.m[0][3] ;
+     nim->qoffset_y = nim->sto_xyz.m[1][3] ;
+     nim->qoffset_z = nim->sto_xyz.m[2][3] ;
+
   }
 
   /*-- from the above info, calculate the quaternion qform --*/
