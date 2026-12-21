@@ -181,7 +181,7 @@ nifti_image * populate_nifti_image(THD_3dim_dataset *dset, niftiwr_opts_t option
   float axstep[3] , axstart[3] ;
   int   axnum[3] ;
   float fac0 ;
-  double qx, qy, qz, dumdx, dumdy, dumdz ;
+  double dumqx, dumqy, dumqz, dumdx, dumdy, dumdz ;
   float *tlist, fsdur;
 
 ENTRY("populate_nifti_image") ;
@@ -421,6 +421,12 @@ ENTRY("populate_nifti_image") ;
      /* update qform too with struct copy from sform*/
      nim->qto_xyz= nim->sto_xyz ;
 
+     /* Both NIfTI writers serialize qoffset_* directly, so keep these
+        fields consistent with the real affine copied into qto_xyz. */
+     nim->qoffset_x = nim->sto_xyz.m[0][3] ;
+     nim->qoffset_y = nim->sto_xyz.m[1][3] ;
+     nim->qoffset_z = nim->sto_xyz.m[2][3] ;
+
   }
 
   /*-- from the above info, calculate the quaternion qform --*/
@@ -430,23 +436,17 @@ ENTRY("populate_nifti_image") ;
   /* n2   10 Jul, 2015 [rickr] */
   nifti_dmat44_to_quatern( nim->qto_xyz ,
                           &nim->quatern_b, &nim->quatern_c, &nim->quatern_d,
-                          &qx, &qy, &qz, &dumdx, &dumdy, &dumdz,
+                          &dumqx, &dumqy, &dumqz, &dumdx, &dumdy, &dumdz,
                           &nim->qfac ) ;
 
-  /* Compare the cardinal origin and spacing with the final affine. */
+  /*-- verify dummy quaternion parameters --*/
 
   if( options.debug_level > 2 )
     /* n2   10 Jul, 2015 [rickr] */
     fprintf(stderr,"++ Quaternion check:\n"
           "%f , %f\n %f , %f\n %f , %f\n %f , %f\n %f , %f\n %f , %f\n; %f\n",
-           nim->qoffset_x, qx, nim->qoffset_y, qy, nim->qoffset_z, qz ,
+           nim->qoffset_x, dumqx, nim->qoffset_y,dumqy, nim->qoffset_z, dumqz ,
            nim->dx, dumdx , nim->dy, dumdy , nim->dz, dumdz, nim->qfac ) ;
-
-  /* Both NIfTI writers serialize qoffset_* directly. The real affine
-     can have a different origin from the cardinal grid after recentering. */
-  nim->qoffset_x = qx ;
-  nim->qoffset_y = qy ;
-  nim->qoffset_z = qz ;
 
   /*-- calculate inverse qform            --*/
 
