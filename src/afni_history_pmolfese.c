@@ -55,6 +55,15 @@
 
 afni_history_struct pmolfese_history[] = {
 
+/* PR #1077 */
+{ 21, DEC , 2026 , PJM , "thd_niftiwrite.c" , MINOR , TYPE_BUG_FIX,
+   "Fix NIfTI qform offsets when cardinal and real origins differ.",
+   "Copy qform offsets from the real affine when writing NIfTI-1/2.\n"
+   "This fixes an origin mismatch with the sform after operations such\n"
+   "as 3drefit -oblique_recenter_raw followed by NIfTI export.\n"
+   "Voxel values, the sform, and native AFNI HEAD/BRIK are unchanged."
+} ,
+
 { 19, DEC , 2026 , PJM , "3dCIFTIsplit" , SUPER , TYPE_NEW_PROG,
    "Inspect and split two-axis CIFTI-2 files for AFNI and SUMA.",
    "Query timing, map names and coverage without reading the data matrix.\n"
