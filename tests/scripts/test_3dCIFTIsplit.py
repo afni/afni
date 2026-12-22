@@ -14,14 +14,16 @@ import pytest
 
 
 AX = nib.cifti2
+PROGRAM = "3dCIFTI"
 AFFINE = np.array([[0, -3, 0, -8], [-2, 0, 0, 11], [0, 0, 4, -3], [0, 0, 0, 1]])
 SHAPE = (3, 4, 5)
 NAMES = ['alpha & beta', 'A<B "t"']
 
 
-@pytest.fixture(autouse=True)
-def afni_environment(monkeypatch):
-    """Keep the tests out of the user's command log and trace file."""
+@pytest.fixture(autouse=True, params=["3dCIFTI", "3dCIFTIsplit"])
+def afni_environment(request, monkeypatch):
+    """Exercise both installed names without touching user logs or traces."""
+    monkeypatch.setattr(request.module, "PROGRAM", request.param)
     monkeypatch.setenv("AFNI_DONT_LOGFILE", "YES")
     monkeypatch.setenv("AFNI_MESSAGE_COLORIZE", "NO")
     monkeypatch.delenv("AFNI_TRACE", raising=False)
@@ -30,7 +32,7 @@ def afni_environment(monkeypatch):
 
 def run_split(directory, *args, error=False):
     """Check the exit status and keep diagnostics separate from query output."""
-    result = subprocess.run(["3dCIFTIsplit", *args], cwd=directory,
+    result = subprocess.run([PROGRAM, *args], cwd=directory,
                             capture_output=True, text=True)
     if error:
         assert result.returncode > 0 and result.stderr, result
@@ -89,6 +91,12 @@ def check_outputs(prefix, x, locations, series, names=NAMES):
         else:
             assert [d.meta["Name"] for d in g.darrays] == names
             assert "TimeStep" not in g.meta
+            labels = subprocess.check_output(["3dinfo", "-label", f"{prefix}.{side}.func.gii"],
+                                             text=True)
+            assert labels.strip() == "|".join(names)
+    if locations.volume_shape is None:
+        assert not Path(f"{prefix}.vol.nii.gz").exists()
+        return
     img = nib.load(f"{prefix}.vol.nii.gz")
     roi = nib.load(f"{prefix}.vol.roi.nii.gz")
     for v in (img, roi):
@@ -105,9 +113,8 @@ def check_outputs(prefix, x, locations, series, names=NAMES):
     else:
         np.testing.assert_equal(img.get_fdata(), vol[..., None, :])
         assert img.header.get_xyzt_units()[1] == "unknown"
-        for ext in (".vol.nii.gz", ".L.func.gii"):
-            labels = subprocess.check_output(["3dinfo", "-label", f"{prefix}{ext}"], text=True)
-            assert labels.strip() == "|".join(names)
+        labels = subprocess.check_output(["3dinfo", "-label", f"{prefix}.vol.nii.gz"], text=True)
+        assert labels.strip() == "|".join(names)
 
 
 @pytest.mark.parametrize("series", [False, True])
@@ -139,8 +146,25 @@ def test_dense(tmp_path, series):
 
 def test_help_compile_date(tmp_path):
     help_text = split(tmp_path, "-help")
+    assert f"{PROGRAM} [-info]" in help_text
+    assert "Examples ~1~" in help_text
+    assert all(len(line) < 80 for line in help_text.splitlines())
+    assert any(line.startswith("  -header_line ") for line in help_text.splitlines())
     assert help_text.splitlines()[-1].startswith("++ Compile date = ")
     assert split(tmp_path, "-h") == split(tmp_path) == help_text
+
+
+def test_explicit_split(tmp_path):
+    """Explicit splitting needs a prefix and cannot be mixed with queries."""
+    thal, left, stem, right = models()
+    locations = thal + left + stem + right
+    path = tmp_path/"in.nii"
+    x = save(path, AX.ScalarAxis(NAMES), locations)
+    split(tmp_path, "-split", path, error=True)
+    split(tmp_path, "-split", "-type", "-prefix", "out", path, error=True)
+    assert list(tmp_path.iterdir()) == [path]
+    split(tmp_path, "-split", "-prefix", "out", path)
+    check_outputs(tmp_path/"out", x, locations, False)
 
 
 def test_afni_diagnostics(tmp_path, monkeypatch):
@@ -150,7 +174,7 @@ def test_afni_diagnostics(tmp_path, monkeypatch):
     save(tmp_path/"in.nii", AX.ScalarAxis(NAMES), models()[1])
     result = run_split(tmp_path, "-prefix", "out", "in.nii")
     assert result.stdout == ""
-    assert "cifti-test::++ 3dCIFTIsplit: AFNI version=" in result.stderr
+    assert f"cifti-test::++ {PROGRAM}: AFNI version=" in result.stderr
     assert "cifti-test::++ Wrote out.L.func.gii" in result.stderr
     result = run_split(tmp_path, "-hdr", "-type", "in.nii", "missing.nii", error=True)
     assert result.stdout == "type\ndscalar\nNA\n"
@@ -169,13 +193,13 @@ def test_afni_logging(tmp_path, monkeypatch):
     save(tmp_path/"in.nii", AX.ScalarAxis(NAMES), models()[1])
     result = run_split(tmp_path, "-type", "in.nii")
     assert result.stdout == "dscalar\n"
-    assert "3dCIFTIsplit -type in.nii" in result.stderr
+    assert f"{PROGRAM} -type in.nii" in result.stderr
     run_split(tmp_path, "-prefix", "out", "in.nii")
     log = tmp_path/".afni.log"
     lines = log.read_text().splitlines()
     assert len(lines) == 2
-    assert lines[0].endswith("3dCIFTIsplit -type in.nii")
-    assert lines[1].endswith("3dCIFTIsplit -prefix out in.nii")
+    assert lines[0].endswith(f"{PROGRAM} -type in.nii")
+    assert lines[1].endswith(f"{PROGRAM} -prefix out in.nii")
     run_split(tmp_path, "-DAFNI_DONT_LOGFILE=YES", "-info", "in.nii")
     assert log.read_text().splitlines() == lines
 
@@ -189,7 +213,7 @@ def test_afni_trace(tmp_path, monkeypatch):
             monkeypatch.setenv("AFNI_TRACE_FILE", str(target))
         result = run_split(tmp_path, "-hdr", "-type", "in.nii")
         assert result.stdout == "type\ndscalar\n"
-        assert "3dCIFTIsplit main" in result.stderr and "cifti_open" in result.stderr
+        assert f"{PROGRAM} main" in result.stderr and "cifti_open" in result.stderr
     trace = tmp_path/"trace"
     monkeypatch.setenv("AFNI_TRACE_FILE", str(trace))
     result = run_split(tmp_path, "-prefix", "out", "in.nii")
@@ -207,13 +231,16 @@ def test_standalone_reader(tmp_path, monkeypatch):
     src = Path(__file__).resolve().parents[2]/"src"
     nifti = src/"nifti"
     client = tmp_path/"client.c"
-    client.write_text('''#include "3dCIFTIsplit.h"
+    client.write_text('''#include "thd_cifti.h"
 int main(int argc, char **argv)
 {
    CiftiReader *r = cifti_open(argv[1]);
    float row[2];
-   int ok = r && cifti_info(r)->size[0] == 2 &&
-            cifti_read_rows(r, 1, 1, row) && row[0] == 1 && row[1] == 101;
+   double values[2];
+   int ok = r && cifti_info(r)->size[0] == 2 && cifti_check_payload(r) &&
+            cifti_read_rows(r, 1, 1, row) && row[0] == 1 && row[1] == 101 &&
+            cifti_read_double_rows(r, 2, 1, values) &&
+            values[0] == 2 && values[1] == 102;
    cifti_close(r);
    return ok ? 0 : 1;
 }
@@ -221,7 +248,7 @@ int main(int argc, char **argv)
     exe = tmp_path/"client"
     subprocess.run([cc, "-DCIFTI_READER_ONLY", "-DHAVE_ZLIB", "-I", src,
                     "-I", nifti/"nifti2", "-I", nifti/"znzlib",
-                    client, src/"3dCIFTIsplit.c", nifti/"nifti2/nifti2_io.c",
+                    client, src/"thd_cifti.c", nifti/"nifti2/nifti2_io.c",
                     nifti/"znzlib/znzlib.c", "-lexpat", "-lz", "-lm", "-o", exe],
                    cwd=tmp_path, check=True)
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -582,6 +609,19 @@ def test_dlabel_conflicting_maps(tmp_path):
     assert "GIFTI" in result.stderr
     for i, bg in enumerate([-4, 0]):
         check_label_map(tmp_path/f"out.map{i:03}", NAMES[i], tables[i], x[i], b, bg)
+    split(tmp_path, "-create", "dlabel", "-master", path, "-from_split", "out", "-prefix", "again")
+    rebuilt = nib.load(tmp_path/"again.dlabel.nii")
+    assert rebuilt.header.get_axis(0) == AX.LabelAxis(NAMES, tables)
+    assert rebuilt.header.get_axis(1) == b
+    np.testing.assert_array_equal(rebuilt.get_fdata(), x)
+    # A common key must keep its meaning across hemispheres and volume.
+    vol = tmp_path/"out.map001.vol.nii.gz"
+    xml_and_data = gzip.decompress(vol.read_bytes())
+    assert b"Cortex" in xml_and_data
+    vol.write_bytes(gzip.compress(xml_and_data.replace(b"Cortex", b"Change")))
+    split(tmp_path, "-create", "dlabel", "-master", path, "-from_split", "out",
+          "-prefix", "bad", error=True)
+    assert not (tmp_path/"bad.dlabel.nii").exists()
     assert len(list(tmp_path.glob("out*.roi.*"))) == 3
     assert nib.load(tmp_path/"out.vol.roi.nii.gz").get_fdata().sum() == 3
     assert nib.load(tmp_path/"out.vol.structures.nii.gz").get_fdata()[0, 2, 1] == 2
@@ -1337,3 +1377,430 @@ def test_single_non_time_exponent(tmp_path):
     data = nib.load(tmp_path/"out.L.func.gii").darrays[0]
     assert data.meta["Name"] == "0.25_Hz"
     np.testing.assert_equal(data.data[models()[1].vertex], x[0])
+
+
+@pytest.mark.parametrize("kind", ["mixed", "surface", "volume"])
+def test_create_dscalar(tmp_path, kind):
+    """Round-trip ordered sparse models, scalar labels and true zero samples."""
+    thal, left, stem, right = models()
+    axis = {"mixed": thal + left + stem + right, "surface": right + left,
+            "volume": stem + thal}[kind]
+    master = tmp_path/"master.dscalar.nii"
+    expected = save(master, AX.ScalarAxis(NAMES), axis)
+    split(tmp_path, "-prefix", "part", master)
+    args = ["-create", "dscalar", "-master", master]
+    if kind != "volume":
+        args += ["-right", "part.R.func.gii", "-left", "part.L.func.gii"]
+    if kind != "surface":
+        args += ["-volume", "part.vol.nii.gz"]
+    split(tmp_path, *args, "-prefix", "out")
+    result = tmp_path/"out.dscalar.nii"
+    rebuilt = nib.load(result)
+    assert rebuilt.nifti_header["intent_code"] == 3006
+    assert rebuilt.get_data_dtype() == np.float32
+    assert rebuilt.header.get_axis(1) == axis
+    assert list(rebuilt.header.get_axis(0).name) == NAMES
+    np.testing.assert_array_equal(rebuilt.get_fdata(), expected)
+    assert split(tmp_path, "-type", "-label", result) == "dscalar\t" + "|".join(NAMES)
+    split(tmp_path, "-prefix", "again", result)
+    check_outputs(tmp_path/"again", expected, axis, False)
+    original = result.read_bytes()
+    split(tmp_path, *args, "-prefix", result, error=True)
+    split(tmp_path, *args, "-overwrite", "-prefix", master, error=True)
+    assert result.read_bytes() == original
+    split(tmp_path, *args, "-overwrite", "-prefix", result)
+    assert result.read_bytes() == original
+
+
+def test_create_dscalar_changed_maps(tmp_path):
+    """Only read the master header. Gather new data, ignoring nonzero padding."""
+    thal, left, _, _ = models()
+    axis = left + thal
+    master = tmp_path/"run.dtseries.nii"
+    save(master, AX.SeriesAxis(.25, .72, 7), axis)
+    with master.open("r+b") as fp:
+        fp.truncate(int(nib.Nifti2Header.from_fileobj(fp)["vox_offset"]))
+    surface = nib.gifti.GiftiImage()
+    for i in range(2):
+        data = np.full(6, 99, np.float32)
+        data[left.vertex] = [i, np.inf, np.nan]
+        surface.add_gifti_data_array(nib.gifti.GiftiDataArray(data))
+    nib.save(surface, tmp_path/"new.func.gii")
+    data = np.full(SHAPE + (2,), -99, np.int16)
+    data[tuple(thal.voxel.T)] = [[0, 1], [2, 3]]
+    vol = nib.Nifti1Image(data, AFFINE)
+    vol.header.set_slope_inter(.5, -1)
+    nib.save(vol, tmp_path/"new.nii.gz")
+    names = ['α & β < "x" >', "a~b ]]>"]
+    (tmp_path/"names").write_bytes(("\r\n".join(names)).encode())
+    split(tmp_path, "-create", "dscalar", "-volume", "new.nii.gz", "-metric",
+          "CORTEX_LEFT", "new.func.gii", "-master", master, "-map_names", "names",
+          "-prefix", "out.dscalar.nii")
+    out = nib.load(tmp_path/"out.dscalar.nii")
+    assert out.header.get_axis(1) == axis
+    assert list(out.header.get_axis(0).name) == names
+    np.testing.assert_array_equal(out.get_fdata(),
+                                  [[0, np.inf, np.nan, -1, 0],
+                                   [1, np.inf, np.nan, -.5, .5]])
+
+
+def test_create_dscalar_failures(tmp_path):
+    """Invalid components and mixed modes must leave an existing output intact."""
+    thal, left, _, _ = models()
+    save(tmp_path/"in.nii", AX.ScalarAxis(NAMES), thal + left)
+    split(tmp_path, "-prefix", "p", "in.nii")
+    args = ["-create", "dscalar", "-master", "in.nii"]
+    a = ["-left", "p.L.func.gii"]
+    b = ["-volume", "p.vol.nii.gz"]
+    result = tmp_path/"out.dscalar.nii"
+    result.write_bytes(b"old")
+    affine = AFFINE.copy()
+    affine[0, 3] += 1
+    for name, shape, grid in [("shift", SHAPE + (2,), affine),
+                              ("count", SHAPE, AFFINE), ("size", (4, 4, 5, 2), AFFINE)]:
+        nib.save(nib.Nifti1Image(np.zeros(shape, np.float32), grid), tmp_path/f"{name}.nii")
+    g = nib.load(tmp_path/"p.L.func.gii")
+    g.darrays[0].meta["Name"] = "conflict"
+    nib.save(g, tmp_path/"conflict.func.gii")
+    g.meta["AnatomicalStructurePrimary"] = "CortexRight"
+    nib.save(g, tmp_path/"wrong.func.gii")
+    g = nib.gifti.GiftiImage(darrays=[nib.gifti.GiftiDataArray(np.zeros(3, np.float32))])
+    nib.save(g, tmp_path/"short.func.gii")
+    (tmp_path/"badnames").write_text("one\n")
+    (tmp_path/"badxml").write_bytes(b"one\nbad\x01name\n")
+    failure = run_split(tmp_path, *args, *a, *b, "-map_names", "badxml", "-dry_run", error=True)
+    assert not failure.stdout and "XML" in failure.stderr
+    vector = nib.Nifti1Image(np.zeros(SHAPE + (1, 2), np.float32), AFFINE)
+    vector.header.set_intent("vector")
+    nib.save(vector, tmp_path/"vector.nii")
+    cases = [a, b, a+a+b, a+b+["-split"], a+b+["-type"], a+b+["in.nii"],
+             a+b+["-map_names", "badxml"], a+["-volume", "vector.nii"],
+             a+b+["-map_names", "badnames"], a+b+["-right", "p.L.func.gii"]]
+    cases.extend(a + ["-volume", f"{name}.nii"] for name in ("shift", "count", "size"))
+    cases.extend(b + ["-left", f"{name}.func.gii"] for name in ("conflict", "wrong", "short"))
+    for case in cases:
+        split(tmp_path, *args, *case, "-overwrite", "-prefix", result, error=True)
+        assert result.read_bytes() == b"old"
+        assert not list(tmp_path.glob("*.tmp.*"))
+    (tmp_path/"names").write_text("x\ny\n")
+    split(tmp_path, *args, *b, "-left", "conflict.func.gii", "-map_names", "names",
+          "-overwrite", "-prefix", result)
+    assert split(tmp_path, "-label", result) == "x|y"
+
+
+@pytest.mark.parametrize("form", ["sform", "qform"])
+def test_create_dscalar_grid_units(tmp_path, form):
+    """A single unnamed map on a rotated grid, with metre input and mm output."""
+    axis = models()[0]
+    angle = np.deg2rad(27)
+    axis.affine = np.array([[2*np.cos(angle), -3*np.sin(angle), 0, -37.5],
+                            [2*np.sin(angle), 3*np.cos(angle), 0, 28.375],
+                            [0, 0, 4, 12.5], [0, 0, 0, 1]])
+    master = tmp_path/"master.nii"
+    save(master, AX.ScalarAxis(["unused"]), axis)
+    metres = axis.affine.copy()
+    metres[:3] /= 1000
+    data = np.zeros(SHAPE, np.float32)
+    data[tuple(axis.voxel.T)] = [np.nan, 25]
+    image = nib.Nifti1Image(data, metres)
+    image.header.set_xyzt_units("meter")
+    image.set_qform(metres, code=int(form == "qform"))
+    image.set_sform(metres, code=int(form == "sform"))
+    nib.save(image, tmp_path/"vol.nii")
+    args = ["-create", "dscalar", "-master", master, "-volume", "vol.nii", "-prefix", "out"]
+    split(tmp_path, *args)
+    rebuilt = nib.load(tmp_path/"out.dscalar.nii")
+    assert list(rebuilt.header.get_axis(0).name) == ["map_0"]
+    # NiBabel serializes the master affine to ten decimal places. Require
+    # exact preservation of the numbers actually present in the XML.
+    np.testing.assert_array_equal(rebuilt.header.get_axis(1).affine,
+                                  nib.load(master).header.get_axis(1).affine)
+    np.testing.assert_array_equal(rebuilt.get_fdata(), [[np.nan, 25]])
+    with (tmp_path/"vol.nii").open("r+b") as fp:
+        fp.truncate(360)
+    split(tmp_path, *args, "-overwrite", error=True)
+    np.testing.assert_array_equal(nib.load(tmp_path/"out.dscalar.nii").get_fdata(),
+                                  [[np.nan, 25]])
+
+
+def test_create_dtseries_and_coverage(tmp_path):
+    """Check master order, fresh order and coverage independently of signal."""
+    thal, left, stem, right = models()
+    dense = thal + left + stem + right
+    source = tmp_path/"run.dtseries.nii"
+    series = AX.SeriesAxis(-.25, .72, 3)
+    x = save(source, series, dense)
+    split(tmp_path, "-prefix", "p", "-vol_labels", source)
+    args = ["-create", "dtseries", "-right", "p.R.func.gii", "-volume", "p.vol.nii.gz",
+            "-left", "p.L.func.gii"]
+    split(tmp_path, *args, "-master", source, "-prefix", "same")
+    same = nib.load(tmp_path/"same.dtseries.nii")
+    assert same.header.get_axis(0) == series and same.header.get_axis(1) == dense
+    np.testing.assert_array_equal(same.get_fdata(), x)
+    assert same.nifti_header["intent_code"] == 3002
+
+    masks = ["-right_roi", "p.R.roi.shape.gii", "-left_roi", "p.L.roi.shape.gii",
+             "-vol_structures", "p.vol.structures.nii.gz", "p.vol.structures.tsv"]
+    preview = split(tmp_path, *args, *masks, "-dry_run", "-prefix", "fresh")
+    assert "SERIES 3 x BRAIN_MODELS 8" in preview and "step" in preview
+    assert not (tmp_path/"fresh.dtseries.nii").exists()
+    split(tmp_path, *args, *masks, "-prefix", "fresh")
+    fresh = nib.load(tmp_path/"fresh.dtseries.nii")
+    order = [3, 4, 2, 7, 6, 0, 1, 5]
+    assert fresh.header.get_axis(0) == series
+    assert fresh.header.get_axis(1) == dense[order]
+    np.testing.assert_array_equal(fresh.get_fdata(), x[:, order])
+    assert split(tmp_path, "-hdr", "-same_brain_models", source, "same.dtseries.nii",
+                 "fresh.dtseries.nii") == "same_brain_models\n1\n0"
+    for bad in [[], masks + ["-master", source], masks + ["-all_vertices"],
+                masks[:2] + masks[4:], ["-master", source, "-series", "0", "0", "SECOND"]]:
+        split(tmp_path, *args, *bad, "-prefix", "bad", error=True)
+    (tmp_path/"p.vol.structures.tsv").write_text("ID\tStructure\n1\tBRAIN_STEM\n")
+    split(tmp_path, *args, *masks, "-prefix", "bad", error=True)
+    assert not (tmp_path/"bad.dtseries.nii").exists()
+
+
+def test_create_time_units_and_conflicts(tmp_path):
+    """A master never implies timing. Convert ms and reject inconsistent starts."""
+    thal, left, _, _ = models()
+    source = tmp_path/"in.nii"
+    save(source, AX.SeriesAxis(1.5, .72, 2), thal + left)
+    split(tmp_path, "-prefix", "p", source)
+    vol = nib.load(tmp_path/"p.vol.nii.gz")
+    vol.header.set_xyzt_units("mm", "msec")
+    vol.header["pixdim"][4] = 720
+    vol.header["toffset"] = 1500
+    nib.save(vol, tmp_path/"ms.nii")
+    args = ["-create", "dtseries", "-volume", "ms.nii", "-master", source,
+            "-left", "p.L.func.gii"]
+    split(tmp_path, *args, "-prefix", "ms")
+    assert split(tmp_path, "-tr", "-tstart", "ms.dtseries.nii") == "0.72\t1.5"
+    vol.header["toffset"] = 0
+    nib.save(vol, tmp_path/"ms.nii")
+    split(tmp_path, *args, "-prefix", "bad", error=True)
+    split(tmp_path, *args, "-series", "-.125", "2", "HERTZ", "-prefix", "hz")
+    assert nib.load(tmp_path/"hz.dtseries.nii").header.get_axis(0) == AX.SeriesAxis(2, -.125, 2, "HERTZ")
+    g = nib.load(tmp_path/"p.L.func.gii")
+    del g.meta["TimeStep"]
+    nib.save(g, tmp_path/"missing.func.gii")
+    split(tmp_path, "-create", "dtseries", "-left", "missing.func.gii", "-all_vertices",
+          "-prefix", "bad", error=True)
+
+
+def test_create_surface_wall(tmp_path):
+    """The wall complement keeps zeros and unmasked vertices in mesh order."""
+    def metric(name, data):
+        a = nib.gifti.GiftiDataArray(np.asarray(data, np.float32))
+        nib.save(nib.gifti.GiftiImage(darrays=[a]), tmp_path/name)
+
+    metric("v.func.gii", [0, 3, 8, 0])
+    metric("wall.shape.gii", [0, 1, 0, 1])
+    args = ["-create", "dscalar", "-left", "v.func.gii"]
+    split(tmp_path, *args, "-left_wall", "wall.shape.gii", "-prefix", "kept")
+    kept = nib.load(tmp_path/"kept.dscalar.nii")
+    np.testing.assert_array_equal(kept.header.get_axis(1).vertex, [0, 2])
+    np.testing.assert_array_equal(kept.get_fdata(), [[0, 8]])
+    split(tmp_path, *args, "-all_vertices", "-prefix", "full")
+    assert nib.load(tmp_path/"full.dscalar.nii").shape == (1, 4)
+    for mask in ([0]*4, [1, 0], [0, 1, np.nan, 1], [0, 1, -1, 0]):
+        metric("bad.shape.gii", mask)
+        split(tmp_path, *args, "-left_roi", "bad.shape.gii", "-prefix", "bad", error=True)
+
+
+def test_masks_only_header(tmp_path):
+    thal, left, _, _ = models()
+    path = tmp_path/"seeds.dconn.nii"
+    save(path, left, thal + left)
+    with path.open("r+b") as f:
+        f.truncate(nib.load(path).dataobj.offset)
+    split(tmp_path, "-masks_only", "-vol_labels", "-prefix", "roi", path)
+    assert sorted(p.name for p in tmp_path.glob("roi.*")) == [
+        "roi.L.roi.shape.gii", "roi.vol.roi.nii.gz", "roi.vol.structures.nii.gz",
+        "roi.vol.structures.tsv"]
+    assert nib.load(tmp_path/"roi.vol.roi.nii.gz").get_fdata().sum() == 2
+
+
+@pytest.mark.parametrize("kind", ["dconn", "pconn", "pscalar", "ptseries", "sdseries", "plabel"])
+def test_matrix_creation(tmp_path, kind):
+    """Check asymmetry, orientation, metadata, exact keys and row lengths."""
+    parcels = parcel_axis()
+    scalar = AX.ScalarAxis(NAMES)
+    series = AX.SeriesAxis(.125, .25, 3)
+    labels = AX.LabelAxis(NAMES, [{k: (str(k), (0, 1, 0, 1)) for k in range(100*i, 100*i+4)}
+                                  for i in (0, 1)])
+    axes = {"pconn": (parcels, parcels[1:3]), "pscalar": (scalar, parcels),
+            "ptseries": (series, parcels), "sdseries": (series, scalar),
+            "plabel": (labels, parcels), "dconn": (models()[1], models()[0])}[kind]
+    source = tmp_path/f"source.{kind}.nii"
+    x = save(source, *axes)
+    args = ["-create", kind, "-master", source, "-matrix"]
+    for ext in ("1D", "tsv"):
+        if kind == "dconn":
+            np.savetxt(tmp_path/f"x.{ext}", x, delimiter="\t", header="a\tb" if ext == "tsv" else "")
+        else:
+            split(tmp_path, "-prefix", "x", source, "-overwrite", *(["-tsv"] if ext == "tsv" else []))
+        split(tmp_path, *args, f"x.{ext}", "-prefix", ext)
+        actual = nib.load(tmp_path/f"{ext}.{kind}.nii")
+        for i in (0, 1):
+            assert actual.header.get_axis(i) == axes[i]
+        np.testing.assert_array_equal(actual.get_fdata(), x)
+    if kind == "dconn":
+        # A TSV with space-separated data or an empty field must fail.
+        for line in ("1 2", "1\t\t2"):
+            (tmp_path/"bad.tsv").write_text("a\tb\n" + (line + "\n") * len(x))
+            split(tmp_path, *args, "bad.tsv", "-prefix", "bad", error=True)
+    else:
+        lines = (tmp_path/"x.tsv").read_text().splitlines()
+        lines[0] = "wrong" + lines[0]
+        (tmp_path/"bad.tsv").write_text("\n".join(lines))
+        split(tmp_path, *args, "bad.tsv", "-prefix", "bad", error=True)
+    np.savetxt(tmp_path/"bad.1D", x[:, :-1])
+    split(tmp_path, *args, "bad.1D", "-prefix", "bad", error=True)
+
+
+@pytest.mark.parametrize("kind", ["pscalar", "ptseries"])
+def test_matrix_1d_preamble(tmp_path, kind):
+    """A comment must never disable label, column order or timing checks."""
+    parcels = parcel_axis()
+    axis = AX.ScalarAxis(NAMES) if kind == "pscalar" else AX.SeriesAxis(.125, .25, 3)
+    source = tmp_path/f"input.{kind}.nii"
+    x = save(source, axis, parcels)
+    split(tmp_path, "-prefix", "p", source)
+    lines = (tmp_path/"p.1D").read_text().splitlines(keepends=True)
+    header, data = lines[:-len(x)], lines[-len(x):]
+    path = tmp_path/"edited.1D"
+    args = ["-create", kind, "-master", source, "-matrix", path]
+    failure = run_split(tmp_path, *args, "-dry_run", error=True)
+    assert not failure.stdout and str(path) in failure.stderr
+
+    dest = tmp_path/f"result.{kind}.nii"
+    for prefix in ("", "\n# edited\n" + "# note\n".join(header)):
+        path.write_text(prefix + "".join(data))
+        split(tmp_path, *args, "-overwrite", "-prefix", dest)
+        result = nib.load(dest)
+        assert result.header.get_axis(0) == axis
+        assert result.header.get_axis(1) == parcels
+        np.testing.assert_array_equal(result.get_fdata(), x)
+
+    original = dest.read_bytes()
+    swapped = header[0].replace("Bilateral ; Right", "Right ; Bilateral")
+    assert swapped != header[0]
+    for lead in ("", "\n", "# edited\n"):
+        path.write_text(lead + swapped + "".join(header[1:]))
+        with path.open("a") as fp:
+            np.savetxt(fp, x[:, [1, 0, 2, 3]])
+        failure = run_split(tmp_path, *args, "-overwrite", "-prefix", dest, error=True)
+        assert "ColumnLabels" in failure.stderr and dest.read_bytes() == original
+
+    for fields in (header[:1], header + header[:1], header[:1] + ['# RowLabels = "wrong"\n']):
+        path.write_text("# edited\n" + "".join(fields + data))
+        split(tmp_path, *args, "-dry_run", error=True)
+    path.write_text("".join(data + header))
+    split(tmp_path, *args, "-dry_run", error=True)
+    if kind == "ptseries":
+        path.write_text("\n" + "".join(lines).replace('RowTR = "0.25"', 'RowTR = "2"'))
+        failure = run_split(tmp_path, *args, "-dry_run", error=True)
+        assert "RowTR" in failure.stderr
+
+
+@pytest.mark.parametrize("kind", ["pdconn", "dpconn"])
+def test_mixed_creation(tmp_path, kind):
+    thal, left, _, _ = models()
+    axes = (parcel_axis(), thal + left)
+    if kind == "pdconn":
+        axes = axes[::-1]
+    source = tmp_path/"input.nii"
+    x = save(source, *axes)
+    split(tmp_path, "-prefix", "p", source)
+    split(tmp_path, "-create", kind, "-master", source, "-volume", "p.vol.nii.gz",
+          "-left", "p.L.func.gii", "-prefix", "result")
+    actual = nib.load(tmp_path/f"result.{kind}.nii")
+    for i in (0, 1):
+        assert actual.header.get_axis(i) == axes[i]
+    np.testing.assert_array_equal(actual.get_fdata(), x)
+    # A complete matrix always follows XML order, even for pdconn.
+    np.savetxt(tmp_path/"matrix.1D", x)
+    split(tmp_path, "-create", kind, "-master", source, "-matrix", "matrix.1D",
+          "-prefix", "table")
+    table = nib.load(tmp_path/f"table.{kind}.nii")
+    for i in (0, 1):
+        assert table.header.get_axis(i) == axes[i]
+    np.testing.assert_array_equal(table.get_fdata(), x)
+
+
+def test_create_labels_tsv(tmp_path):
+    """Explicit single-map table, non-float32 key, and invalid definitions."""
+    b = models()[1]
+    table = {0: ("???", (0, 0, 0, 0)), 16777217: ('a "b"\t& c', (.123456789, 1, 0, 1))}
+    axis = AX.LabelAxis(["lab"], [table])
+    x = np.array([[0, 16777217, 0]], np.int32)
+    source = tmp_path/"large.dlabel.nii"
+    nib.save(AX.Cifti2Image(x, header=(axis, b)), source)
+    split(tmp_path, "-prefix", "p", source)
+    args = ["-create", "dlabel", "-left", "p.L.label.gii", "-master", source,
+            "-label_table", "p.labels.tsv"]
+    split(tmp_path, *args, "-prefix", "out")
+    actual = nib.load(tmp_path/"out.dlabel.nii")
+    assert actual.get_data_dtype() == np.int32
+    assert list(actual.header.get_axis(0).name) == ["lab"]
+    assert actual.header.get_axis(0).label[0] == table
+    np.testing.assert_array_equal(actual.get_fdata(), x)
+    path = tmp_path/"p.labels.tsv"
+    original = path.read_text()
+    for invalid in (original.replace("16777217", "3"), original.replace("16777217", "0"),
+                    original.replace('""b""', '""q""')):
+        path.write_text(invalid)
+        split(tmp_path, *args, "-prefix", "bad", error=True)
+
+
+def test_project_volume(tmp_path):
+    """A non-axis-aligned-in-storage ramp is linear in RAS coordinates."""
+    ijk = np.array([[.25, 1.5, .5], [1, 0, 2], [1.5, 2, 2.5]])
+    xyz = nib.affines.apply_affine(AFFINE, ijk).astype("f4")
+    pts = nib.gifti.GiftiDataArray(xyz, intent="pointset")
+    mesh = nib.gifti.GiftiImage(darrays=[pts])
+    mesh.meta["AnatomicalStructurePrimary"] = "CortexRight"
+    nib.save(mesh, tmp_path/"mid.surf.gii")
+    i, j, k, t = np.indices(SHAPE + (2,))
+    v = nib.Nifti1Image((i+10*j+100*k+1000*t).astype("i2"), AFFINE)
+    v.header.set_xyzt_units("mm", "sec")
+    v.header["pixdim"][4] = .75
+    nib.save(v, tmp_path/"v.nii")
+    args = ["-project", "v.nii", "-surface", "mid.surf.gii", "-prefix", "out"]
+    split(tmp_path, *args)
+    g = nib.load(tmp_path/"out.func.gii")
+    assert g.meta["AnatomicalStructurePrimary"] == "CortexRight"
+    assert float(g.meta["TimeStep"]) == .75
+    for t, da in enumerate(g.darrays):
+        np.testing.assert_array_equal(da.data, ijk @ [1, 10, 100] + 1000*t)
+    failure = run_split(tmp_path, "-project", "v.nii", "-surface", "out.func.gii",
+                        "-prefix", "bad", error=True)
+    assert "POINTSET" in failure.stderr and "out.func.gii" in failure.stderr
+    bad = v.get_fdata(dtype=np.float32)
+    bad[0, 0, 0, 1] = np.nan
+    nib.save(nib.Nifti1Image(bad, AFFINE), tmp_path/"nan.nii")
+    failure = run_split(tmp_path, "-project", "nan.nii", *args[2:], "-overwrite", error=True)
+    assert "nan.nii" in failure.stderr and "brick 1, voxel 0" in failure.stderr
+    pts.data[0, 0] = 1000
+    nib.save(mesh, tmp_path/"mid.surf.gii")
+    split(tmp_path, *args, "-overwrite", error=True)
+    np.testing.assert_array_equal(nib.load(tmp_path/"out.func.gii").darrays[0].data, g.darrays[0].data)
+
+
+def test_create_large_series(tmp_path):
+    """Cross the 16 MiB scratch threshold and verify the short last tile."""
+    shape = (128, 128, 2, 131)
+    x = np.arange(np.prod(shape), dtype=np.float32).reshape(shape, order="F")
+    data = nib.Nifti1Image(x, np.eye(4))
+    data.header.set_xyzt_units("mm", "sec")
+    data.header["pixdim"][4] = .5
+    nib.save(data, tmp_path/"v.nii")
+    ids = nib.Nifti1Image(np.ones(shape[:3], np.int16), np.eye(4))
+    ids.header.set_xyzt_units("mm")
+    nib.save(ids, tmp_path/"id.nii")
+    (tmp_path/"id.tsv").write_text("ID\tStructure\n1\tOTHER\n")
+    split(tmp_path, "-create", "dtseries", "-volume", "v.nii", "-vol_structures",
+          "id.nii", "id.tsv", "-prefix", "long")
+    result = nib.load(tmp_path/"long.dtseries.nii")
+    assert result.header.get_axis(0) == AX.SeriesAxis(0, .5, shape[-1])
+    np.testing.assert_array_equal(np.asanyarray(result.dataobj), x.reshape(-1, shape[-1], order="F").T)

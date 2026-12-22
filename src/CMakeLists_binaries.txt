@@ -221,8 +221,11 @@ foreach(
 endforeach(target)
 
 find_package(EXPAT REQUIRED)
-add_afni_executable(3dCIFTIsplit 3dCIFTIsplit.c 3dCIFTIsplit.h)
-target_link_libraries(3dCIFTIsplit PRIVATE AFNI::mri NIFTI::nifti2 GIFTI::giftiio EXPAT::EXPAT m)
+foreach(target 3dCIFTI 3dCIFTIsplit)
+  add_afni_executable(${target} 3dCIFTI.c thd_cifti.c thd_cifti.h)
+  target_compile_definitions(${target} PRIVATE CIFTI_PROGRAM="${target}")
+  target_link_libraries(${target} PRIVATE AFNI::mri NIFTI::nifti2 GIFTI::giftiio EXPAT::EXPAT m)
+endforeach()
 
 # OMP targets with mri and either nifti2 or nifticdf
 foreach(target

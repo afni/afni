@@ -153,6 +153,93 @@ def check_sidecar(path, labels, index=None):
         assert actual == expected
 
 
+def check_created(wb, afni, path, image, tmp, args):
+    """Check both axes and every sample using two independent readers."""
+    kind = path.name.split(".")[-2]
+    actual = tmp/f"rebuilt.{kind}.nii"
+    run(afni, "-create", kind, "-master", path, "-prefix", actual, *args)
+    rebuilt = nib.load(actual)
+    for i in (0, 1):
+        assert rebuilt.header.get_axis(i) == image.header.get_axis(i), (path.name, i)
+    expected = image.get_fdata()
+    np.testing.assert_array_equal(rebuilt.get_fdata(), expected)
+    converted = tmp/"rebuilt.nii"
+    run(wb, "-cifti-convert", "-to-nifti", actual, converted)
+    # WB packs long axes into multiple spatial dimensions, padding the
+    # final slab to fit NIfTI-1. Undo that packing in i-fastest order.
+    packed = nib.load(converted).get_fdata().reshape((-1, image.shape[0]), order="F")
+    values = packed[:image.shape[1]].T
+    np.testing.assert_array_equal(values, expected)
+    print(f"PASS create {path.name}  {image.shape}")
+    return actual
+
+
+def compare_fresh(wb, afni, path, image, tmp):
+    """Compare fresh mappings by anatomical location, independent of order."""
+    axis = image.header.get_axis(1)
+    af = tmp/"fresh.dscalar.nii"
+    ref = tmp/"fresh-wb.dscalar.nii"
+    create = [afni, "-create", "dscalar"]
+    other = [wb, "-cifti-create-dense-scalar", ref]
+    for structure in axis.nvertices:
+        side, name = ("L", "left") if structure.endswith("_LEFT") else ("R", "right")
+        metric, roi = tmp/f"af.{side}.func.gii", tmp/f"af.{side}.roi.shape.gii"
+        create.extend([f"-{name}", metric, f"-{name}_roi", roi])
+        other.extend([f"-{name}-metric", metric, f"-roi-{name}", roi])
+    if axis.volume_shape:
+        vol = tmp/"af.vol.nii.gz"
+        create.extend(["-volume", vol])
+        caret_args = [*create, "-structure_labels", tmp/"wb.parts.nii.gz"]
+        create.extend(["-vol_structures", tmp/"af.vol.structures.nii.gz",
+                       tmp/"af.vol.structures.tsv"])
+        other.extend(["-volume", vol, tmp/"wb.parts.nii.gz"])
+    run(*create, "-prefix", af)
+    run(*other)
+
+    def ordered(img):
+        spatial = img.header.get_axis(1)
+        assert spatial.nvertices == axis.nvertices and spatial.volume_shape == axis.volume_shape
+        if spatial.volume_shape:
+            np.testing.assert_array_equal(spatial.affine, axis.affine.astype(np.float32))
+        keys = list(zip(spatial.name, spatial.vertex, map(tuple, spatial.voxel)))
+        indices = sorted(range(len(keys)), key=keys.__getitem__)
+        return sorted(keys), img.get_fdata()[:, indices]
+
+    locations, values = ordered(image)
+    outputs = [af, ref]
+    if axis.volume_shape:
+        caret = tmp/"caret.dscalar.nii"
+        run(*caret_args, "-prefix", caret)
+        outputs.append(caret)
+    for file in outputs:
+        keys, data = ordered(nib.load(file))
+        assert keys == locations
+        np.testing.assert_array_equal(data, values)
+    print(f"PASS fresh {path.name}  {len(locations)} locations")
+
+
+def compare_projection(wb, afni, tmp):
+    """Test an affine ramp at fractional voxel coordinates on a tetrahedron."""
+    grid = np.array([[0, -3, 0, -8], [-2, 0, 0, 11], [0, 0, 4, -3], [0, 0, 0, 1]])
+    ijk = np.array([[.5, 1, 1], [1, 1.25, 1], [1, 1, 1.5], [1.5, 2.25, 2]])
+    xyz = nib.affines.apply_affine(grid, ijk).astype("f4")
+    faces = np.array([[0, 1, 2], [0, 2, 3], [0, 3, 1], [1, 3, 2]], "i4")
+    mesh = nib.gifti.GiftiImage(darrays=[
+        nib.gifti.GiftiDataArray(xyz, intent="pointset"),
+        nib.gifti.GiftiDataArray(faces, intent="triangle")])
+    mesh.meta["AnatomicalStructurePrimary"] = "CortexLeft"
+    surf, vol = tmp/"mid.surf.gii", tmp/"ramp.nii"
+    nib.save(mesh, surf)
+    i, j, k = np.indices((3, 4, 5))
+    nib.save(nib.Nifti1Image((i+10*j+100*k).astype("f4"), grid), vol)
+    actual, reference = tmp/"sampled.func.gii", tmp/"reference.func.gii"
+    run(afni, "-project", vol, "-surface", surf, "-prefix", actual)
+    run(wb, "-volume-to-surface-mapping", vol, surf, reference, "-trilinear")
+    for file in (actual, reference):
+        np.testing.assert_array_equal(nib.load(file).agg_data(), ijk @ [1, 10, 100])
+    print("PASS trilinear projection")
+
+
 def compare_matrix(wb, afni, path, image, tmp):
     """WB packs XML axis 1 into spatial slots and axis 0 into frames."""
     ref = tmp / "reference.nii"
@@ -181,6 +268,7 @@ def compare_matrix(wb, afni, path, image, tmp):
         np.testing.assert_array_equal(actual, expected)
         if isinstance(axis, AX.LabelAxis):
             check_sidecar(tmp / f"{prefix.name}.labels.tsv", axis)
+    check_created(wb, afni, path, image, tmp, ["-matrix", tmp/"out1D.1D"])
     print(f"PASS {path.name}  1D and TSV {expected.shape}")
 
 
@@ -226,6 +314,40 @@ def check_series(tmp, axis):
         assert actual.get_xyzt_units()[1] == "unknown"
         assert "TimeStep" not in g.meta
         assert [d.meta["Name"] for d in g.darrays] == ["0.01_Hz", "0.02_Hz", "0.03_Hz"]
+
+
+def compare_dscalar_creation(wb, afni, path, image, tmp, separation, components):
+    """Rebuild the same split with both writers and let WB read AFNI's result."""
+    axis = image.header.get_axis(1)
+    names = list(image.header.get_axis(0).name)
+    actual, reference = tmp/"af.dscalar.nii", tmp/"wb.dscalar.nii"
+    create = [afni, "-create", "dscalar", "-master", path, "-prefix", actual]
+    template = [wb, "-cifti-create-dense-from-template", path, reference]
+    for structure in axis.nvertices:
+        code = structure.removeprefix("CIFTI_STRUCTURE_")
+        side = {"CORTEX_LEFT": "L", "CORTEX_RIGHT": "R"}[code]
+        metric = tmp/f"af.{side}.func.gii"
+        create.extend(["-metric", code, metric])
+        template.extend(["-metric", code, metric])
+    if axis.volume_shape:
+        create.extend(["-volume", tmp/"af.vol.nii.gz"])
+        template.extend(["-volume-all", tmp/"af.vol.nii.gz"])
+    run(*create)
+    run(*template)
+    expected = image.get_fdata(dtype=np.float32)
+    for output in (actual, reference):
+        rebuilt = nib.load(output)
+        assert rebuilt.header.get_axis(1) == axis
+        np.testing.assert_array_equal(rebuilt.get_fdata(), expected)
+    # Workbench template creation can substitute placeholder map names.
+    assert list(nib.load(actual).header.get_axis(0).name) == names
+    assert run(wb, "-file-information", actual, "-only-map-names").splitlines() == names
+    run(wb, "-cifti-separate", actual, "COLUMN", *separation)
+    for suffix, mask, read, args in components:
+        for part in (suffix, mask):
+            np.testing.assert_array_equal(read(tmp/f"wb.{part}", *args),
+                                          read(tmp/f"af.{part}", *args))
+    print(f"PASS create {path.name}  {len(names)} maps, {len(axis)} locations")
 
 
 def compare_dense(wb, afni, path, image, tmp, target):
@@ -295,6 +417,34 @@ def compare_dense(wb, afni, path, image, tmp, target):
             if labels:
                 delta = compare_labels(wb, actual, ref, other.label[i], exported, tmp)
                 max_delta = max(max_delta, delta)
+    if target == 1 and isinstance(other, AX.ScalarAxis):
+        compare_dscalar_creation(wb, afni, path, image, tmp, separation, components)
+        compare_fresh(wb, afni, path, image, tmp)
+    elif isinstance(other, AX.LabelAxis):
+        check_created(wb, afni, path, image, tmp, ["-from_split", tmp/"af"])
+    elif isinstance(other, AX.BrainModelAxis):
+        if target == 1:
+            np.savetxt(tmp/"matrix.1D", image.get_fdata())
+            check_created(wb, afni, path, image, tmp, ["-matrix", tmp/"matrix.1D"])
+    else:
+        args, wbargs = [], []
+        for structure in dense.nvertices:
+            side = "L" if structure.endswith("_LEFT") else "R"
+            metric = tmp/f"af.{side}.func.gii"
+            args.extend(["-metric", structure, metric])
+            wbargs.extend(["-metric", structure.removeprefix("CIFTI_STRUCTURE_"), metric])
+        if dense.volume_shape:
+            args.extend(["-volume", tmp/"af.vol.nii.gz"])
+            wbargs.extend(["-volume-all", tmp/"af.vol.nii.gz"])
+        if isinstance(other, AX.SeriesAxis):
+            timing = [str(other.step), str(other.start)]
+            if other.unit != "SECOND":
+                args.extend(["-series", *timing, other.unit])
+            ref = tmp/"template.dtseries.nii"
+            run(wb, "-cifti-create-dense-from-template", path, ref,
+                "-series", *timing, "-unit", other.unit, *wbargs)
+            np.testing.assert_array_equal(nib.load(ref).get_fdata(), image.get_fdata())
+        check_created(wb, afni, path, image, tmp, args)
     summary = f"PASS {path.name} {direction}  {len(other)} maps, {len(dense)} locations"
     if labels:
         summary += f", {sum(map(len, other.label))} labels, max RGBA diff {max_delta:.3g}"
@@ -315,6 +465,7 @@ def main():
     print(afni, wb, run(wb, "-version").splitlines()[2])
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
+        compare_projection(wb, afni, work)
         cases = list(synthetic(work))
         if args.data:
             for name in ["ones.dscalar.nii", "Conte69.MyelinAndCorrThickness.32k_fs_LR.dscalar.nii",
