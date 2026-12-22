@@ -11,6 +11,25 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Following one ROI through second-order IS-RSA
+
+   Suppose six subjects each have patterns for conditions A, B and C.
+   Reset the workspace for this ROI with THD_rsa_rdm_workspace_reset().
+   For each subject, THD_rsa_condition_rdm() compares the three patterns.
+   THD_rsa_rdm_workspace_store() packs the result into one row of
+   ws->triangle, using the pair order shown in thd_simmatrix.h.
+
+                     AB    AC    BC
+       subject 0    0.2   0.8   0.5
+       subject 1    0.3   0.7   0.6
+       ...
+
+   THD_rsa_second_order_rdm() now compares rows of condition distances
+   (converting similarities with 1 - s if needed). The result is 6 by 6.
+   Entry (0,1) compares the two rows above, so the condition order must
+   agree across subjects before storing their triangles.
+*/
+
 struct THD_rsa_rdm_workspace {
    int max_subject, max_condition, max_triangle ;
    int nsubject, ncondition, ntriangle, nstored, is_distance ;

@@ -58,6 +58,26 @@ typedef struct {
    char   name[128] ;
 } THD_simmat ;
 
+/* Four items in a THD_simmat, with self-comparisons omitted below.
+   Each pair label stands for one value, e.g., AB = mat[0*n + 1].
+
+          A   B   C   D
+      A   -  AB  AC  AD
+      B  AB   -  BC  BD
+      C  AC  BC   -  CD
+      D  AD  BD  CD   -
+
+   THD_simmat_to_tri() reads above the diagonal one row at a time.
+   The caller supplies room for THD_NTRI(4) = 6 floats.
+
+      Original order A B C D       AB  AC  AD  BC  BD  CD
+      Swap B and C   A C B D       AC  AB  AD  BC  CD  BD
+
+   The second row is what THD_simmat_to_tri_perm() produces with
+   p = {0,2,1,3}. BC stays in place because CB and BC are equal.
+   Relabeling both axes keeps all comparisons involving B together.
+*/
+
 /* Opaque fixed standardized triangle design.  It retains only the
    pseudoinverse needed to refit many response triangles, as in a time-shift
    null where the models stay fixed but the neural matrix changes each draw. */

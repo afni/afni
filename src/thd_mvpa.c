@@ -12,6 +12,22 @@
 #include <stdint.h>
 #include <strings.h>
 
+/* Following one fold through THD_mvpa_run_classification_cv()
+
+   Start with the two runs in thd_sampleset.h and a centroid classifier.
+   For the fold ff holding out r2, plan->train[ff] contains {0,1} and
+   plan->test[ff] contains {2,3}. Both lists index the original sample
+   rows of x. With p voxels, sample 2 starts at x + 2*p.
+
+   Follow pp_refit() and pp_apply() with feature z-scoring enabled.
+   Only rows 0 and 1 determine the voxel means and scales. Both train_x
+   and test_x use those values, keeping r2 out of the fit.
+
+   class_fit() learns the centroids and class_predict() scores test_x.
+   Its first row is sample 2, so test_prediction[0] goes to prediction[2].
+   This restores sample order even if the folds are visited out of order.
+*/
+
 static int pp_error( char *err, int nerr, const char *fmt, ... )
 {
    va_list ap ;

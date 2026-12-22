@@ -32,6 +32,27 @@
                                                      -- P Molfese, December 2026
 ------------------------------------------------------------------------------*/
 
+/* Reading 3dMVPA
+
+   For a first pass through main(), follow one subject and one atlas ROI
+   with -mode classify -method centroid -cv_column Run and no permutations.
+
+   1. THD_sampleset_from_table() resolves each observation to a dataset
+      and sub-brick. See the two-run example in thd_sampleset.h.
+   2. THD_foldplan_leave_group_out() in thd_crossval.c groups sample
+      indices by run. The same folds apply to every ROI. Use -show_samples
+      and -show_folds to inspect these choices for a particular input.
+   3. In the classification loop, THD_roi_samples() in thd_patterns.c
+      fills one row per sample and one column per voxel. Follow this
+      array into THD_mvpa_run_classification_cv() in thd_mvpa.c to see
+      how each held-out sample gets a prediction.
+   4. Follow score[rr] into mvpa_make_roi_map() to see how one score
+      per ROI becomes an AFNI dataset.
+
+   For continuous targets, start at mvpa_continuous_analysis(). It uses
+   the same sample and fold indices for decoding and encoding.
+*/
+
 #define MVPA_PROGRESS_AUTO 0
 #define MVPA_PROGRESS_BAR  1
 #define MVPA_PROGRESS_LINE 2

@@ -42,6 +42,22 @@ typedef struct {
    char *source ;             /* original table source for diagnostics       */
 } THD_sampleset ;
 
+/* Two runs from one subject, with two selected sub-bricks per run.
+   The first five columns are input. The last two show the zero-based
+   indices that THD_sampleset_from_table() stores for each sample.
+
+   Subj  Sample  Run  Condition  InputFile     sample_dset  sample_brick
+   s1    t1      r1   face       r1.nii[2]          0            2
+   s1    t2      r1   house      r1.nii[0]          0            0
+   s1    t3      r2   house      r2.nii[0]          1            0
+   s1    t4      r2   face       r2.nii[2]          1            2
+
+   Here nsample is 4 and ndset is 2. To find t3, use sample index 2
+   to select dset[sample_dset[2]] and read sample_brick[2] from it.
+   THD_roi_samples() with a NULL sample index keeps this table order,
+   so row 2 of the feature matrix still belongs to t3.
+*/
+
 /*! An owned snapshot of dataset/brick identities in one sample set.
     first_sample[i] is the earliest sample selecting the same resolved dataset
     path and brick as sample i (i itself for a first occurrence). Equal entries

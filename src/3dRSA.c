@@ -31,6 +31,27 @@
                                                      -- P Molfese, Jul 2026
 ------------------------------------------------------------------------------*/
 
+/* Reading 3dRSA
+
+   For a first pass through main(), follow one atlas ROI in IS-RSA with
+   -featuretype pattern, -model behavior Score:nn and -nperm 0.
+
+   1. Start with the subject order in the data table. THD_datatable_column()
+      finds Score and THD_simmat_from_column() builds the behavioral matrix
+      once. The same subject order must be used for every neural matrix.
+   2. In the RDM_SUBJ branch of the ROI loop, THD_roi_pattern() extracts
+      one row of F per subject, in [sub-brick][voxel] order. Follow
+      rsa_features_rdm() to see how those rows become a subject matrix.
+   3. THD_mantel_corr() compares corresponding pairs in the two matrices.
+      See the four-item example in thd_simmatrix.h. Follow ps.stat into
+      rr[model][ROI], then THD_roilist_paint() in thd_patterns.c to see
+      where the result goes on the output grid.
+
+   To explore other modes, ask what the matrix rows represent. Classic RSA
+   compares conditions within each subject (RDM_BRICK). Second-order IS-RSA
+   uses condition pairs as features for comparing subjects (thd_rsa.c).
+*/
+
 /*--- what a feature vector is ---*/
 #define MODE_BETA  1    /* voxel pattern within the ROI */
 #define MODE_CONT  2    /* ROI-mean time course */
