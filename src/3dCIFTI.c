@@ -23,11 +23,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-/* Both installed commands share the same options and implementation. */
-#ifndef CIFTI_PROGRAM
-# define CIFTI_PROGRAM "3dCIFTI"
-#endif
-
 static void usage_3dCIFTI(void)
 {
    printf("Overview ~1~\n\n"
@@ -36,13 +31,12 @@ static void usage_3dCIFTI(void)
         "input with -input or as a positional filename (.nii[.gz]).\n\n"
         "The XML mappings determine the file type. A conflicting known CIFTI\n"
         "intent code in the NIfTI header produces a warning on stderr.\n\n"
-        "The commands 3dCIFTI and 3dCIFTIsplit accept the same options.\n\n"
-        "Command usage ~1~\n\n  " CIFTI_PROGRAM " [-info] FILE [FILE ...]\n"
-        "  " CIFTI_PROGRAM " [-hdr] [queries] FILE [FILE ...]\n"
-        "  " CIFTI_PROGRAM " -labeltable FILE\n"
-        "  " CIFTI_PROGRAM " -parcel_table FILE\n"
-        "  " CIFTI_PROGRAM " [-split] -input FILE -prefix PREFIX [options]\n\n"
-        "  " CIFTI_PROGRAM " -create TYPE [-master FILE] -prefix PREFIX [components]\n\n"
+        "Command usage ~1~\n\n  3dCIFTI [-info] FILE [FILE ...]\n"
+        "  3dCIFTI [-hdr] [queries] FILE [FILE ...]\n"
+        "  3dCIFTI -labeltable FILE\n"
+        "  3dCIFTI -parcel_table FILE\n"
+        "  3dCIFTI [-split] -input FILE -prefix PREFIX [options]\n\n"
+        "  3dCIFTI -create TYPE [-master FILE] -prefix PREFIX [components]\n\n"
         "  -input FILE    Read FILE. Positional filenames are also accepted.\n"
         "  -help          Show this help.\n"
         "  -h             Same as -help.\n\n"
@@ -363,133 +357,133 @@ static void usage_3dCIFTI(void)
         "  Only structures present in the input are written. Inspection commands\n"
         "  print to the terminal without creating files.\n\n"
         "  1. Split a dense CIFTI time series into NIfTI and GIFTI files.\n"
-        "     " CIFTI_PROGRAM " -split -input rest.dtseries.nii -prefix split\n\n"
+        "     3dCIFTI -split -input rest.dtseries.nii -prefix split\n\n"
         "     Writes  split.vol.nii.gz     split.L.func.gii       split.R.func.gii\n"
         "             split.vol.roi.nii.gz split.L.roi.shape.gii  split.R.roi.shape.gii\n\n"
         "  2. Include a volume of structure IDs and a table of their names.\n"
-        "     " CIFTI_PROGRAM " -input rest.dtseries.nii -prefix rest -vol_labels\n\n"
+        "     3dCIFTI -input rest.dtseries.nii -prefix rest -vol_labels\n\n"
         "     Writes  rest.vol.nii.gz     rest.L.func.gii       rest.R.func.gii\n"
         "             rest.vol.roi.nii.gz rest.L.roi.shape.gii  rest.R.roi.shape.gii\n"
         "             rest.vol.structures.nii.gz  rest.vol.structures.tsv\n\n"
         "  3. Export only the surface maps and coverage masks from a dense scalar.\n"
-        "     " CIFTI_PROGRAM " -surface_only -prefix stats stats.dscalar.nii\n\n"
+        "     3dCIFTI -surface_only -prefix stats stats.dscalar.nii\n\n"
         "     Writes  stats.L.func.gii       stats.R.func.gii\n"
         "             stats.L.roi.shape.gii  stats.R.roi.shape.gii\n\n"
         "  4. Inspect the contents of a CIFTI file before splitting it.\n"
-        "     " CIFTI_PROGRAM " rest.dtseries.nii\n\n"
+        "     3dCIFTI rest.dtseries.nii\n\n"
         "     Prints the axes, timing, structures, volume grid and data size.\n\n"
         "  5. Compare dense files using the default query table.\n"
-        "     " CIFTI_PROGRAM " -hdr *.d*.nii\n\n"
+        "     3dCIFTI -hdr *.d*.nii\n\n"
         "     Prints one row per file under iname, type, nmap, nloc, tr and nvox.\n\n"
         "  6. Compare surface and volume coverage, grid dimensions and voxel sizes.\n"
-        "     " CIFTI_PROGRAM " -hdr -iname -nvert -nvox -n3 -d3 run*.dtseries.nii\n\n"
+        "     3dCIFTI -hdr -iname -nvert -nvox -n3 -d3 run*.dtseries.nii\n\n"
         "     Prints iname, nvert, nvox, ni, nj, nk, di, dj and dk for each run.\n\n"
         "  7. Get four values without a header for use in a script.\n"
-        "     " CIFTI_PROGRAM " -type -nmap -tr -nvox rest.dtseries.nii\n\n"
+        "     3dCIFTI -type -nmap -tr -nvox rest.dtseries.nii\n\n"
         "     Prints file type, time point count, TR in seconds and voxel count.\n\n"
         "  8. Look up atlas labels and their colors.\n"
-        "     " CIFTI_PROGRAM " -labeltable atlas.dlabel.nii\n\n"
+        "     3dCIFTI -labeltable atlas.dlabel.nii\n\n"
         "     Prints map number, label key, name and RGBA values as a TSV table.\n\n"
         "  9. Split a single-map atlas and preserve its label table and colors.\n"
-        "     " CIFTI_PROGRAM " -prefix atlas atlas.dlabel.nii\n\n"
+        "     3dCIFTI -prefix atlas atlas.dlabel.nii\n\n"
         "     Writes  atlas.vol.nii.gz     atlas.L.label.gii      atlas.R.label.gii\n"
         "             atlas.vol.roi.nii.gz atlas.L.roi.shape.gii  atlas.R.roi.shape.gii\n"
         "             atlas.labels.tsv\n\n");
    printf(" 10. Compare the number of samples, parcel count and TR across runs.\n"
-        "     " CIFTI_PROGRAM " -hdr -iname -nmap -nparcel -tr *.ptseries.nii\n\n"
+        "     3dCIFTI -hdr -iname -nmap -nparcel -tr *.ptseries.nii\n\n"
         "     Prints one row per file under iname, nmap, nparcel and tr.\n\n"
         " 11. Identify the parcel in each time series column.\n"
-        "     " CIFTI_PROGRAM " -parcel_table rest.ptseries.nii\n\n"
+        "     3dCIFTI -parcel_table rest.ptseries.nii\n\n"
         "     Prints column index, parcel name, vertex count and voxel count.\n\n"
         " 12. Export parcel time series with one column per parcel.\n"
-        "     " CIFTI_PROGRAM " -prefix signals rest.ptseries.nii\n\n"
+        "     3dCIFTI -prefix signals rest.ptseries.nii\n\n"
         "     Writes  signals.1D  signals.parcels.tsv\n\n"
         " 13. Export parcel scalar values as a tab-separated matrix.\n"
-        "     " CIFTI_PROGRAM " -tsv -prefix measures stats.pscalar.nii\n\n"
+        "     3dCIFTI -tsv -prefix measures stats.pscalar.nii\n\n"
         "     Writes  measures.tsv  measures.parcels.tsv  measures.maps.tsv\n\n"
         " 14. Compare the dimensions of a time series and a connectivity matrix.\n"
-        "     " CIFTI_PROGRAM " -hdr -type -nrow -ncol rest.ptseries.nii rest.pconn.nii\n\n"
+        "     3dCIFTI -hdr -type -nrow -ncol rest.ptseries.nii rest.pconn.nii\n\n"
         "     Prints the file type, row count and column count for each input.\n\n"
         " 15. Check whether each network uses the same parcels on both axes.\n"
-        "     " CIFTI_PROGRAM " -hdr -iname -nrow -ncol -same_mapping -data_bytes \\\n"
+        "     3dCIFTI -hdr -iname -nrow -ncol -same_mapping -data_bytes \\\n"
         "         *.pconn.nii\n\n"
         "     Prints file name, dimensions, mapping agreement and matrix byte count.\n\n"
         " 16. Export a parcel connectivity matrix with row and column labels.\n"
-        "     " CIFTI_PROGRAM " -prefix network rest.pconn.nii\n\n"
+        "     3dCIFTI -prefix network rest.pconn.nii\n\n"
         "     Writes  network.1D  network.rows.tsv  network.columns.tsv\n\n"
         " 17. Find parcel names and zero-based indices for selecting maps.\n"
-        "     " CIFTI_PROGRAM " -parcel_table rest.dpconn.nii\n\n"
+        "     3dCIFTI -parcel_table rest.dpconn.nii\n\n"
         "     Prints map number, parcel index, name, vertex count and voxel count.\n\n"
         " 18. Export one dense connectivity map for every parcel.\n"
-        "     " CIFTI_PROGRAM " -prefix all rest.dpconn.nii\n\n"
+        "     3dCIFTI -prefix all rest.dpconn.nii\n\n"
         "     Writes  all.vol.nii.gz     all.L.func.gii       all.R.func.gii\n"
         "             all.vol.roi.nii.gz all.L.roi.shape.gii  all.R.roi.shape.gii\n"
         "             all.parcels.tsv\n\n"
         " 19. Export two parcel maps in the requested order, by name then index.\n"
-        "     " CIFTI_PROGRAM " -prefix pick -parcel_name 'Left V1' \\\n"
+        "     3dCIFTI -prefix pick -parcel_name 'Left V1' \\\n"
         "         -parcel_index 12 rest.pdconn.nii\n\n"
         "     Writes  pick.vol.nii.gz     pick.L.func.gii       pick.R.func.gii\n"
         "             pick.vol.roi.nii.gz pick.L.roi.shape.gii  pick.R.roi.shape.gii\n"
         "             pick.parcels.tsv\n\n"
         " 20. Extract a dense connectivity map for one seed by matrix index.\n"
-        "     " CIFTI_PROGRAM " -prefix seed -seed_index 12345 rest.dconn.nii\n\n"
+        "     3dCIFTI -prefix seed -seed_index 12345 rest.dconn.nii\n\n"
         "     Writes  seed.vol.nii.gz     seed.L.func.gii       seed.R.func.gii\n"
         "             seed.vol.roi.nii.gz seed.L.roi.shape.gii  seed.R.roi.shape.gii\n"
         "             seed.seeds.tsv\n\n"
         " 21. Extract seed maps for a left cortical vertex and a volume voxel.\n"
-        "     " CIFTI_PROGRAM " -prefix maps -seed_vertex CORTEX_LEFT 123 \\\n"
+        "     3dCIFTI -prefix maps -seed_vertex CORTEX_LEFT 123 \\\n"
         "         -seed_ijk 45 54 36 rest.dconn.nii\n\n"
         "     Writes  maps.vol.nii.gz     maps.L.func.gii       maps.R.func.gii\n"
         "             maps.vol.roi.nii.gz maps.L.roi.shape.gii  maps.R.roi.shape.gii\n"
         "             maps.seeds.tsv\n\n");
    printf(" 22. Export parcel labels with a color table for each map.\n"
-        "     " CIFTI_PROGRAM " -prefix nets atlas.plabel.nii\n\n"
+        "     3dCIFTI -prefix nets atlas.plabel.nii\n\n"
         "     Writes  nets.1D  nets.parcels.tsv  nets.maps.tsv  nets.labels.tsv\n\n"
         " 23. Export named time courses as columns in an AFNI 1D file.\n"
-        "     " CIFTI_PROGRAM " -prefix components run.sdseries.nii\n\n"
+        "     3dCIFTI -prefix components run.sdseries.nii\n\n"
         "     Writes  components.1D  components.scalars.tsv\n\n"
         " 24. Export the same time courses as TSV with a separate timing table.\n"
-        "     " CIFTI_PROGRAM " -tsv -prefix ica run.sdseries.nii\n\n"
+        "     3dCIFTI -tsv -prefix ica run.sdseries.nii\n\n"
         "     Writes  ica.tsv  ica.scalars.tsv  ica.timing.tsv\n\n"
         " 25. Compare the sampling axes of a time course and a power spectrum.\n"
-        "     " CIFTI_PROGRAM " -hdr -iname -series_unit -series_start -series_step \\\n"
+        "     3dCIFTI -hdr -iname -series_unit -series_start -series_step \\\n"
         "         rest.dtseries.nii power.dtseries.nii\n\n"
         "     Prints each filename, unit, first coordinate and signed step.\n\n"
         " 26. Split a HERTZ series into one dense scalar map per frequency.\n"
-        "     " CIFTI_PROGRAM " -prefix freq power.dtseries.nii\n\n"
+        "     3dCIFTI -prefix freq power.dtseries.nii\n\n"
         "     Writes  freq.vol.nii.gz     freq.L.func.gii       freq.R.func.gii\n"
         "             freq.vol.roi.nii.gz freq.L.roi.shape.gii  freq.R.roi.shape.gii\n"
         "             freq.maps.tsv\n\n"
         " 27. Export parcel spectra with a frequency label on each row.\n"
-        "     " CIFTI_PROGRAM " -prefix spectra power.ptseries.nii\n\n"
+        "     3dCIFTI -prefix spectra power.ptseries.nii\n\n"
         "     Writes  spectra.1D  spectra.parcels.tsv  spectra.maps.tsv\n\n"
         " 28. Export named signals sampled at angles in radians as TSV.\n"
-        "     " CIFTI_PROGRAM " -tsv -prefix phase angle.sdseries.nii\n\n"
+        "     3dCIFTI -tsv -prefix phase angle.sdseries.nii\n\n"
         "     Writes  phase.tsv  phase.scalars.tsv  phase.maps.tsv\n\n"
         " 29. Reassemble scalar maps after splitting stats.dscalar.nii with\n"
         "     -prefix stats. Only specify components present in the master.\n"
-        "     " CIFTI_PROGRAM " -create dscalar -master stats.dscalar.nii \\\n"
+        "     3dCIFTI -create dscalar -master stats.dscalar.nii \\\n"
         "         -left stats.L.func.gii -right stats.R.func.gii \\\n"
         "         -volume stats.vol.nii.gz -prefix rebuilt.dscalar.nii\n");
    printf("\n 30. Reassemble a time series using timing from the components.\n"
-        "     " CIFTI_PROGRAM " -create dtseries -master rest.dtseries.nii \\\n"
+        "     3dCIFTI -create dtseries -master rest.dtseries.nii \\\n"
         "         -left rest.L.func.gii -right rest.R.func.gii \\\n"
         "         -volume rest.vol.nii.gz -prefix restored\n\n"
         " 31. Define a new mapping using the masks from -split -vol_labels.\n"
-        "     " CIFTI_PROGRAM " -create dtseries -prefix fresh \\\n"
+        "     3dCIFTI -create dtseries -prefix fresh \\\n"
         "         -left rest.L.func.gii -left_roi rest.L.roi.shape.gii \\\n"
         "         -right rest.R.func.gii -right_roi rest.R.roi.shape.gii \\\n"
         "         -volume rest.vol.nii.gz \\\n"
         "         -vol_structures rest.vol.structures.nii.gz rest.vol.structures.tsv\n\n"
         " 32. Rebuild all maps of a split atlas with separate label tables.\n"
-        "     " CIFTI_PROGRAM " -create dlabel -master atlas.dlabel.nii \\\n"
+        "     3dCIFTI -create dlabel -master atlas.dlabel.nii \\\n"
         "         -from_split atlas -prefix rebuilt\n\n"
         " 33. Replace a parcel matrix while keeping its two mappings.\n"
-        "     " CIFTI_PROGRAM " -create pconn -master network.pconn.nii \\\n"
+        "     3dCIFTI -create pconn -master network.pconn.nii \\\n"
         "         -matrix edited.1D -prefix updated\n\n"
         " 34. Sample a volume at left midthickness vertices, then assemble.\n"
-        "     " CIFTI_PROGRAM " -project contrast.nii -surface mid.L.surf.gii -prefix L\n"
-        "     " CIFTI_PROGRAM " -create dscalar -left L.func.gii -left_roi L.roi.shape.gii \\\n"
+        "     3dCIFTI -project contrast.nii -surface mid.L.surf.gii -prefix L\n"
+        "     3dCIFTI -create dscalar -left L.func.gii -left_roi L.roi.shape.gii \\\n"
         "         -prefix left_contrast\n");
    PRINT_COMPILE_DATE;
 }
@@ -574,13 +568,13 @@ int main(int argc, char *argv[])
    }
    if (!DBG_fp) DBG_fp = stderr;
 #endif
-   mainENTRY(CIFTI_PROGRAM " main");
+   mainENTRY("3dCIFTI main");
    machdep();
    if (argc == 1 && !THD_get_quiet_overwrite()) {
       usage_3dCIFTI();
       RETURN(0);
    }
-   AFNI_logger(CIFTI_PROGRAM, argc, argv);
+   AFNI_logger("3dCIFTI", argc, argv);
 
    /* Parse and check the entire command before opening any inputs. */
    ok = parse_options(argc, argv, &opt);
@@ -591,11 +585,11 @@ int main(int argc, char *argv[])
       if (opt.help) {
          usage_3dCIFTI();
       } else if (opt.create || opt.project) {
-         PRINT_VERSION(CIFTI_PROGRAM);
+         PRINT_VERSION("3dCIFTI");
          ok = create_cifti(&opt);
       } else if (opt.prefix) {
          CiftiReader *reader;
-         PRINT_VERSION(CIFTI_PROGRAM);
+         PRINT_VERSION("3dCIFTI");
          reader = cifti_open(opt.inputs[0]);
          ok = reader && export_input(reader, &opt) && !ferror(stdout);
          cifti_close(reader);

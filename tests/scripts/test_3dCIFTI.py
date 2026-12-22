@@ -20,10 +20,9 @@ SHAPE = (3, 4, 5)
 NAMES = ['alpha & beta', 'A<B "t"']
 
 
-@pytest.fixture(autouse=True, params=["3dCIFTI", "3dCIFTIsplit"])
-def afni_environment(request, monkeypatch):
-    """Exercise both installed names without touching user logs or traces."""
-    monkeypatch.setattr(request.module, "PROGRAM", request.param)
+@pytest.fixture(autouse=True)
+def afni_environment(monkeypatch):
+    """Keep tests independent of user logs and tracing settings."""
     monkeypatch.setenv("AFNI_DONT_LOGFILE", "YES")
     monkeypatch.setenv("AFNI_MESSAGE_COLORIZE", "NO")
     monkeypatch.delenv("AFNI_TRACE", raising=False)

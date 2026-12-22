@@ -1,4 +1,4 @@
-"""Direct Workbench comparison for 3dCIFTIsplit, run separately from pytest.
+"""Direct Workbench comparison for 3dCIFTI, run separately from pytest.
 
 Run with the AFNI and Workbench binaries on PATH, plus NumPy, NiBabel and
 pytest (for the shared fixture helpers). Supply --data DIR to include the
@@ -34,7 +34,7 @@ def run(*command):
 
 def synthetic(directory):
     """Reuse sparse, interleaved surface and voxel models from the AFNI suite."""
-    fixtures = runpy.run_path(str(ROOT / "tests/scripts/test_3dCIFTIsplit.py"))
+    fixtures = runpy.run_path(str(ROOT / "tests/scripts/test_3dCIFTI.py"))
     thal, left, stem, right = fixtures["models"]()
     dense = thal + left + stem + right
     parcels = fixtures["parcel_axis"]()
@@ -457,11 +457,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, help="CiftiLib_data directory")
     parser.add_argument("--wb", default="wb_command")
-    parser.add_argument("--afni", default="3dCIFTIsplit")
+    parser.add_argument("--afni", default="3dCIFTI")
     args = parser.parse_args()
     wb, afni = shutil.which(args.wb), shutil.which(args.afni)
     if not wb or not afni:
-        parser.error("Both wb_command and 3dCIFTIsplit are required")
+        parser.error("Both wb_command and 3dCIFTI are required")
     print(afni, wb, run(wb, "-version").splitlines()[2])
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
