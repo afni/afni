@@ -32,6 +32,27 @@
                                                      -- P Molfese, December 2026
 ------------------------------------------------------------------------------*/
 
+/* Reading 3dMVPA
+
+   For a first pass through main(), follow one subject and one atlas ROI
+   with -mode classify -method centroid -cv_column Run and no permutations.
+
+   1. THD_sampleset_from_table() resolves each observation to a dataset
+      and sub-brick. See the two-run example in thd_sampleset.h.
+   2. THD_foldplan_leave_group_out() in thd_crossval.c groups sample
+      indices by run. The same folds apply to every ROI. Use -show_samples
+      and -show_folds to inspect these choices for a particular input.
+   3. In the classification loop, THD_roi_samples() in thd_patterns.c
+      fills one row per sample and one column per voxel. Follow this
+      array into THD_mvpa_run_classification_cv() in thd_mvpa.c to see
+      how each held-out sample gets a prediction.
+   4. Follow score[rr] into mvpa_make_roi_map() to see how one score
+      per ROI becomes an AFNI dataset.
+
+   For continuous targets, start at mvpa_continuous_analysis(). It uses
+   the same sample and fold indices for decoding and encoding.
+*/
+
 #define MVPA_PROGRESS_AUTO 0
 #define MVPA_PROGRESS_BAR  1
 #define MVPA_PROGRESS_LINE 2
@@ -716,11 +737,15 @@ static void usage_3dMVPA( void )
 "                         reports the primary metric's defined response count.\n"
 "                         Appended VALID_SCORE/PEARSON/SPEARMAN/CVR2/MAE/RMSE\n"
 "                         bricks (each with a response suffix) are binary:\n"
-"                         1=finite reported map value, 0=missing or unanalyzed.\n"
+"                         1=representable score, 0=unavailable or unanalyzed.\n"
 "                         A valid zero error remains zero with validity 1.\n"
+"                         A nonzero score that rounds to zero in a float map\n"
+"                         stays nonzero in the descriptive table. Its map\n"
+"                         value and validity are both zero. Such permutation\n"
+"                         scores count as unavailable in NNULL_VALID.\n"
 "                         For pattern averages, validity 1 means at least one\n"
-"                         response contributed and the stored mean is finite;\n"
-"                         it does not require every response to be valid.\n"
+"                         response contributed and the mean fits in a float.\n"
+"                         Some individual responses may be missing.\n"
 "                         The final VALID brick is the AND of all these masks\n"
 "                         across metrics and responses. It describes observed\n"
 "                         scores, not permutation-inference eligibility.\n"
@@ -2761,7 +2786,7 @@ static void mvpa_continuous_analysis(THD_sampleset *ss,const THD_foldplan *plan,
    fprintf(table,"# Pattern summaries: arithmetic mean over defined per-response metrics; NaN when none are defined.\n");
    fprintf(table,"# Undefined metrics are NaN here and zero in maps; NVALID counts defined primary-metric responses.\n");
    /* 2026-12-08: Validity belongs to each metric, not just the primary score. */
-   fputs("# Appended VALID_<metric>_<response> map bricks: 1=finite stored metric, 0=missing or unanalyzed; valid zero errors have validity 1.\n",table);
+   fputs("# Appended VALID_<metric>_<response> map bricks: 1=representable metric, 0=missing, out of float range or unanalyzed. True zero errors have validity 1.\n",table);
    fputs("# Pattern validity describes the reported mean over defined responses, not completeness of all responses.\n",table);
    fputs("# Final VALID brick=AND of all observed metric validity masks across responses; permutation eligibility is separate (NNULL_VALID).\n",table);
    fputs("# AFNI: select the matching validity brick as Thr at 0.5; masks are not automatic. Apply them in downstream calculations too.\n",table);
@@ -2880,11 +2905,15 @@ static void mvpa_continuous_analysis(THD_sampleset *ss,const THD_foldplan *plan,
             if(isfinite(v)){sum[k]+=v;count[k]++;}
          }
          b=o*7;
-         for(k=0;k<6;k++)values[(size_t)(b+k)*rl->nroi+r]=count[k]?(float)(sum[k]/count[k]):NAN;
          values[(size_t)(b+6)*rl->nroi+r]=(float)count[0];
          fprintf(table,"%d\t",rl->val[r]);mvpa_1D_text(table,encoding?"pattern":names[o]);
          fprintf(table,"\t%d\t%d",encoding?q:1,count[0]);
-         for(k=0;k<6;k++)fprintf(table,"\t%.9g",values[(size_t)(b+k)*rl->nroi+r]);
+         /* Keep the descriptive mean in double even if its map is unavailable. */
+         for(k=0;k<6;k++){
+            double mean=count[k]?sum[k]/count[k]:NAN;
+            values[(size_t)(b+k)*rl->nroi+r]=THD_mvpa_score_float(mean);
+            fprintf(table,"\t%.9g",mean);
+         }
          fputc('\n',table);
       }
       values[(size_t)(validity_start-2)*rl->nroi+r]=(float)rl->vox[r].nar;
@@ -3037,7 +3066,7 @@ static void mvpa_continuous_analysis(THD_sampleset *ss,const THD_foldplan *plan,
             paint[r]=isfinite(value)?value:0.0f;
       }
       if(is_validity && missing)
-         WARNING_message(PROGRAM_NAME ": response %s: %d/%d analyzed locations have no finite %s map value; stored as zero with %s=0",
+         WARNING_message(PROGRAM_NAME ": response %s: %d/%d analyzed locations have no representable %s map value; stored as zero with %s=0",
                          encoding?"neural":names[o],missing,rl->nroi,k==0?"SCORE":mlabel[k-1],label);
       mvpa_paint_map_brick(out,b,rl,paint,probability);
       EDIT_BRICK_LABEL(out,b,label);EDIT_BRICK_TO_NOSTAT(out,b);EDIT_BRICK_FACTOR(out,b,0.0f);

@@ -11,6 +11,25 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Following one ROI through second-order IS-RSA
+
+   Suppose six subjects each have patterns for conditions A, B and C.
+   Reset the workspace for this ROI with THD_rsa_rdm_workspace_reset().
+   For each subject, THD_rsa_condition_rdm() compares the three patterns.
+   THD_rsa_rdm_workspace_store() packs the result into one row of
+   ws->triangle, using the pair order shown in thd_simmatrix.h.
+
+                     AB    AC    BC
+       subject 0    0.2   0.8   0.5
+       subject 1    0.3   0.7   0.6
+       ...
+
+   THD_rsa_second_order_rdm() now compares rows of condition distances
+   (converting similarities with 1 - s if needed). The result is 6 by 6.
+   Entry (0,1) compares the two rows above, so the condition order must
+   agree across subjects before storing their triangles.
+*/
+
 struct THD_rsa_rdm_workspace {
    int max_subject, max_condition, max_triangle ;
    int nsubject, ncondition, ntriangle, nstored, is_distance ;
@@ -1298,11 +1317,7 @@ int THD_rsa_runresolved_regress(
          }
          for( pk=0 ; pk<np ; pk++ ){
            float v=sn[(size_t)mm*np+pk] ;
-           if( rnull!=NULL ){
-             float av=fabsf(v),ao=fabsf(bb[mm]) ;
-             if( fabsf(av-ao)<=64.0f*FLT_EPSILON*(1.0f+ao) ) av=ao ;
-             rnull[((size_t)mm*nrun+ru)*np+pk]=av ;
-           }
+           if( rnull!=NULL ) rnull[((size_t)mm*nrun+ru)*np+pk]=fabsf(v) ;
            if( mnull!=NULL ) mnull[(size_t)mm*np+pk]+=v/nrun ;
            if( cnull!=NULL ) for( cc=0 ; cc<ncon ; cc++ )
              cnull[((size_t)mm*ncon+cc)*np+pk]
@@ -1312,10 +1327,12 @@ int THD_rsa_runresolved_regress(
      }
 
      if( !err ) for( mm=0 ; mm<nmod ; mm++ ){
-       int nge=0 ; float ao=fabsf(mbeta[mm]),tol=64.0f*FLT_EPSILON*(1.0f+ao) ;
+       /* Slot zero contains the observed betas, combined in the same
+          order as every other draw. Preserve distinct small effects. */
+       int nge=0 ; float ao=fabsf(mbeta[mm]) ;
        if( np>0 ) for( pk=0 ; pk<np ; pk++ ){
          float v=mnull[(size_t)mm*np+pk] ;
-         float av=fabsf(v); if(fabsf(av-ao)<=tol)av=ao ;
+         float av=fabsf(v) ;
          if( av>=ao ) nge++ ; mnull[(size_t)mm*np+pk]=av ;
        }
        mpval[mm]=(np>0)?(float)nge/np:-1.0f ;
@@ -1323,10 +1340,10 @@ int THD_rsa_runresolved_regress(
                        :mbeta[mm] ;
        for( cc=0 ; cc<ncon ; cc++ ){
          size_t ci=(size_t)mm*ncon+cc ; nge=0 ;
-         ao=fabsf(cbeta[ci]); tol=64.0f*FLT_EPSILON*(1.0f+ao) ;
+         ao=fabsf(cbeta[ci]) ;
          if( np>0 ) for( pk=0 ; pk<np ; pk++ ){
            float v=cnull[ci*np+pk] ;
-           float av=fabsf(v); if(fabsf(av-ao)<=tol)av=ao ;
+           float av=fabsf(v) ;
            if( av>=ao ) nge++ ; cnull[ci*np+pk]=av ;
          }
          cpval[ci]=(np>0)?(float)nge/np:-1.0f ;

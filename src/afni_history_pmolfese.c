@@ -55,6 +55,22 @@
 
 afni_history_struct pmolfese_history[] = {
 
+{ 22, DEC , 2026 , PJM , "3dRSA" , MINOR , TYPE_BUG_FIX,
+   "Correct permutation counts and handle uncommon RSA edge cases.",
+   "Distinguish near ties in commonality and joint regression tests.\n"
+   "Large p-value changes require many permutation values unusually\n"
+   "close to the observed effect. Flag undefined split-half reliability\n"
+   "and check design rank even for a constant response.\n"
+   "Use double precision for Spearman correlations at circular lags."
+} ,
+
+{ 22, DEC , 2026 , PJM , "3dMVPA" , MINOR , TYPE_BUG_FIX,
+   "Distinguish exceptionally small errors from perfect predictions.",
+   "This affects nonzero scores that round to zero in float maps, far\n"
+   "below typical imaging scales. Preserve them in the descriptive table\n"
+   "and mark the affected map and permutation scores as unavailable."
+} ,
+
 { 10, DEC , 2026 , PJM , "3dMVPA" , MINOR , TYPE_ENHANCE,
    "Add feature centering and improve near-square SVM/SVR and ridge fits.",
    "Use -scale feature_center to subtract each predictor's training mean\n"

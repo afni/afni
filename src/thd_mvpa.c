@@ -12,6 +12,22 @@
 #include <stdint.h>
 #include <strings.h>
 
+/* Following one fold through THD_mvpa_run_classification_cv()
+
+   Start with the two runs in thd_sampleset.h and a centroid classifier.
+   For the fold ff holding out r2, plan->train[ff] contains {0,1} and
+   plan->test[ff] contains {2,3}. Both lists index the original sample
+   rows of x. With p voxels, sample 2 starts at x + 2*p.
+
+   Follow pp_refit() and pp_apply() with feature z-scoring enabled.
+   Only rows 0 and 1 determine the voxel means and scales. Both train_x
+   and test_x use those values, keeping r2 out of the fit.
+
+   class_fit() learns the centroids and class_predict() scores test_x.
+   Its first row is sample 2, so test_prediction[0] goes to prediction[2].
+   This restores sample order even if the folds are visited out of order.
+*/
+
 static int pp_error( char *err, int nerr, const char *fmt, ... )
 {
    va_list ap ;
@@ -2410,6 +2426,14 @@ static double mvpa_constant_prediction_correlation(
    return varying_truth?0.0:NAN;
 }
 
+float THD_mvpa_score_float(double value)
+{
+   float stored;
+   if(!isfinite(value) || fabs(value)>FLT_MAX)return NAN;
+   stored=(float)value;
+   return (value!=0.0 && stored==0.0f) ? NAN : stored;
+}
+
 int THD_mvpa_run_ridge_permutations(THD_mvpa_ridge_workspace *w,
  const float *x,int p,const float *y,int q,const int *group,double lambda,
  const PERM_set *pset,int shuffle_predictors,int metric,int aggregate,
@@ -2453,7 +2477,7 @@ int THD_mvpa_run_ridge_permutations(THD_mvpa_ridge_workspace *w,
          }
          if(nvalid && (!isfinite(sum/nvalid) || fabs(sum/nvalid)>FLT_MAX))
             return pp_error(err,nerr,"continuous permutation score exceeds float range");
-         null_score[(size_t)ip*nout+o]=nvalid?(float)(sum/nvalid):NAN;
+         null_score[(size_t)ip*nout+o]=nvalid?THD_mvpa_score_float(sum/nvalid):NAN;
       }
    }
    if(!THD_mvpa_run_ridge_cv(w,x,p,y,q,group,lambda,why,sizeof(why)))

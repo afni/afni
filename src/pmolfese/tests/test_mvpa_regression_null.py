@@ -51,6 +51,30 @@ with tempfile.TemporaryDirectory(prefix='mvpa-reg-null-') as folder:
     y=[[f32(2*row[0]+rng.gauss(0,.5)),f32(row[1]-row[0]+rng.gauss(0,.5))] for row in x]
     z=[f32(v) for v in range(n//2) for _ in range(2)];groups=[i//2 for i in range(n)];train=list(range(8));test=list(range(8,12))
     padded_volume('x.nii',x);padded_volume('y.nii',y);padded_volume('mask.nii',[[1,1]])
+    # One error of one float32 subnormal unit in 12 predictions. Both
+    # positive averages round to zero in maps but remain defined in text.
+    tiny=2.**-149
+    padded_volume('flat.nii',[[0,0]]*n)
+    Path('tiny.1D').write_text('Subj Sample Run Y InputFile\n'+''.join(
+        f's0 t{i} r{groups[i]} {tiny if i==0 else 0} flat.nii[{i}]\n' for i in range(n)))
+    for permutations in (False,True):
+        prefix=f'tiny_{permutations}.nii'
+        options=['-nperm','5','-permute_within','Run'] if permutations else []
+        run(['-mode','decode','-method','ridge','-dataTable','@tiny.1D','-target_columns','Y',
+             '-cv_column','Run','-metric','MAE','-mask','mask.nii','-prefix',prefix]+options)
+        row=read(prefix+'.continuous.1D')[0]
+        assert int(row['NValid'])==1
+        for key,expected in [('SCORE',tiny/n),('MAE',tiny/n),('RMSE',tiny/math.sqrt(n))]:
+            assert math.isclose(float(row[key]),expected,rel_tol=1e-8),(key,row)
+        bricks=check_background(prefix,1,permutations)
+        start=17 if permutations else 9
+        for k in (0,4,5):
+            assert bricks[k][:2]==bricks[start+k][:2]==(0.,0.)
+        if permutations:
+            inf=read(prefix+'.inference.1D')[0]
+            assert float(inf['NNULL_VALID'])==0 and math.isnan(float(inf['SCORE']))
+            assert all(float(inf[k])==1 for k in ('PVAL','QVAL','PFWE'))
+    print('PASS positive errors below float32 map range retain text precision')
     Path('groups.1D').write_text('Group Column\ng0 X0\ng1 X1\n');Path('penalties.1D').write_text('g0 g1\n.2 3\n4 .1\n1 1\n')
     for method,(options,params) in METHODS.items():
         encoding=method=='banded_ridge'

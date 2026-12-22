@@ -619,6 +619,17 @@ def main(work):
 
     (work / 'table.txt').write_text('Subj Score InputFile\n' + ''.join(
         f's{s} {scores[s]} s{s}.nii\n' for s in range(len(scores))))
+    # Every individual series varies, but the shared segment makes the entire
+    # split triangle constant. Check both splits and both partition schemes.
+    for split, index, side in [('half', slice(0, nt//2), 'first'),
+                               ('interleave', slice(1, None, 2), 'second')]:
+        for s, ts in enumerate(series):
+            values = ts.copy()
+            values[index] = np.arange(len(values[index]))
+            write_timeseries(work / f's{s}.nii', np.repeat(values[:, None], 2, axis=1))
+        reject_with('constant_split_' + split, base + [
+            '-noise_ceiling', '-nc_split', split, '-nperm', 0, '-prefix', 'bad_' + split],
+            ['undefined RDM comparison', side + ' reliability split', 'ROI/searchlight 1'])
     for s, ts in enumerate(series):
         write_timeseries(work / f's{s}.nii', np.repeat(ts[:, None], 2, axis=1))
     for metric in ['pearson', 'spearman']:
