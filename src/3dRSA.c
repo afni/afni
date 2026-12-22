@@ -1057,8 +1057,8 @@ static void rsa_searchlight_memory_preflight(
       runwise whitening workspace are allocated once per OpenMP thread. */
    me.per_thread += FS*( (9.0+2.0*ncol)*ntri + ncol+1.0 + nitem*nitem ) ;
    me.per_thread += FS*( (double)nitem*nfeat + (double)(1+ndset)*nitem*nitem ) ;
-   /* 2026.12.8: rank-check SVD scratch is temporary, but part of peak memory. */
-   if( joint || nort>0 ) me.per_thread+=sizeof(double)*(ncol*ntri+ncol) ;
+   /* Include the temporary rank-check SVD and reduced-model fit. */
+   if( joint || nort>0 ) me.per_thread+=sizeof(double)*(ncol*ntri+ncol+ntri) ;
    if( mode==MODE_RDM && rdm_over==RDM_SUBJ )
      me.per_thread += 2.0*FS*(double)nsub*THD_NTRI(maxcond)
                     + (double)nsub*sizeof(unsigned char) ;
@@ -1112,6 +1112,10 @@ static void rsa_searchlight_memory_preflight(
      if( ncon>0 && rdm_over==RDM_SUBJ )
        me.per_thread += nfwe*FS + sizeof(int)*(double)nsub ;
      me.per_thread += (double)nperm*FS*(ncomq+(ncomq>0?RSA_MAXCOMMON:0)) ;
+     /* One commonality request at a time accumulates signed nulls in
+        double before writing the float magnitudes used for spatial FWE. */
+     if( ncomq>0 )
+       me.per_thread += sizeof(double)*(double)nperm*MIN(ncomq,RSA_MAXCOMMON) ;
      if( null_mode==NULL_TIMESHIFT ){
        double nlag=0.5*(double)nsub*(nsub-1.0)*nvals ;
        double ntscol=(double)(nmod+nort) ;
@@ -2838,6 +2842,9 @@ void usage_3dRSA(int detail)
 "                     builds the subject matrix from each half, and correlates\n"
 "                     them -- does this region's subject geometry replicate?\n"
 "                     Reported as one 'reliability' column.\n"
+"                     Pearson, Spearman and tau-b require variation among\n"
+"                     subject pairs in each split. A constant split matrix\n"
+"                     stops the analysis and identifies the location.\n"
 "                     '-featuretype pattern' is rejected: its flattened\n"
 "                     [sub-brick][voxel] vector contains no matched repetitions,\n"
 "                     so splitting it would confound condition and/or voxel\n"
@@ -8655,6 +8662,7 @@ int main( int argc , char *argv[] )
                  dst[t] = src[ (nc_split==NC_INTERLEAVE) ? 2*t : t ] ;
              }
              sA = rsa_features_rdm( nitem , nhA , Fh , neu_metric ,"noise-ceiling feature split",rl,kk_,tab->subj) ;
+             rsa_require_comparison(sA,NULL,cmp_metric,"first reliability split",rl->val[kk_]) ;
              THD_simmat_to_tri( sA , triA ) ;
              for( jj_=0 ; jj_ < nsub ; jj_++ ){
                float *src = F+(size_t)jj_*nfeat , *dst = Fh+(size_t)jj_*nhB ;
@@ -8662,6 +8670,7 @@ int main( int argc , char *argv[] )
                  dst[t] = src[ (nc_split==NC_INTERLEAVE) ? 2*t+1 : nfeat/2 + t ] ;
              }
              sB = rsa_features_rdm( nitem , nhB , Fh , neu_metric ,"noise-ceiling feature split",rl,kk_,tab->subj) ;
+             rsa_require_comparison(sB,NULL,cmp_metric,"second reliability split",rl->val[kk_]) ;
              THD_simmat_to_tri( sB , triB ) ;
              ncA[kk_] = THD_tri_corr( ws->m , triA , triB , cmp_metric ,
                                       ws->sc1 , ws->sc2 ) ;

@@ -3298,19 +3298,12 @@ def run_checks(BIN, work, threads, verbose):
                   abs(f8got[:7].sum() - f8obs[0][:7].sum()) < 3e-6,
                   "rc=%d got=%s ref=%s %s" %
                   (rcf8, f8got, f8obs[0], of8.strip()[-120:]))
-            f8tol = 64 * np.finfo(np.float32).eps * (1 + np.abs(f8obs))
-            f8p = np.mean(np.abs(f8null[0]) >=
-                           np.abs(f8obs[0])[None, :] - f8tol[0], axis=0)
-            # Mirror the C path: each location first snaps float32 null ties to
-            # its float32 observed value, then the spatial maximum is formed.
-            f8nf = np.abs(f8null).astype(np.float32)
-            f8of = f8obs.astype(np.float32)
-            for ri in range(f8nf.shape[0]):
-                near = np.abs(f8nf[ri] - np.abs(f8of[ri])[None, :]) <= f8tol[ri]
-                f8nf[ri][near] = np.broadcast_to(np.abs(f8of[ri]), f8nf[ri].shape)[near]
-                f8nf[ri, 0] = np.abs(f8of[ri])
-            f8mx = np.max(f8nf, axis=0)
-            f8pf = np.mean(f8mx >= np.abs(f8of[0])[None, :], axis=0)
+            # Independent double least squares. Allow only summation noise
+            # for exact symmetries, and pool the unchanged null over regions.
+            threshold = np.abs(f8obs[0]) - 1e-12
+            f8p = np.mean(np.abs(f8null[0]) >= threshold, axis=0)
+            f8mx = np.max(np.abs(f8null), axis=0)
+            f8pf = np.mean(f8mx >= threshold, axis=0)
             check("F8 IS-RSA reduced/complete null p and spatial FWE match exhaustive NumPy",
                   np.allclose([f8row.get(n + "_p", np.nan) for n in f8names], f8p,
                               atol=1e-8) and
@@ -4179,11 +4172,8 @@ def run_checks(BIN, work, threads, verbose):
         f15_sub.append(ob); f15_null += nu
     f15_sub = np.asarray(f15_sub); f15_obs = f15_sub.mean(0)
     f15_null /= NSc
-    # Model symmetries create exact permutation ties.  Compare them at the
-    # implementation's float precision so inconsequential accumulation order
-    # cannot split one equivalence class across the observed threshold.
-    f15_tol = 64 * np.finfo(np.float32).eps * (1 + np.abs(f15_obs))
-    f15_p = np.mean(np.abs(f15_null) >= np.abs(f15_obs) - f15_tol, axis=0)
+    # Allow double least-squares roundoff for exact model symmetries.
+    f15_p = np.mean(np.abs(f15_null) >= np.abs(f15_obs) - 1e-12, axis=0)
     f15_keys = ("uniq_A", "uniq_B", "common_A_B", "partialR2_A", "partialR2_B")
 
     def f15_run(pre, nper=720, search=False, env=None, dset=False, boot=False):
@@ -4257,8 +4247,7 @@ def run_checks(BIN, work, threads, verbose):
         ob, nu = fl_commonality3_reference(D, Mblk, Malt, Mthird, cperms)
         f8c_sub.append(ob); f8c_null += nu
     f8c_sub = np.asarray(f8c_sub); f8c_obs = f8c_sub.mean(0); f8c_null /= NSc
-    f8c_tol = 64 * np.finfo(np.float32).eps * (1 + np.abs(f8c_obs))
-    f8c_p = np.mean(np.abs(f8c_null) >= np.abs(f8c_obs)[None, :] - f8c_tol, axis=0)
+    f8c_p = np.mean(np.abs(f8c_null) >= np.abs(f8c_obs)[None, :] - 1e-12, axis=0)
     f8c_names = ("uniq_A_given_B_C", "uniq_B_given_A_C", "uniq_C_given_A_B",
                  "common_A_B_not_C", "common_A_C_not_B", "common_B_C_not_A",
                  "common_A_B_C", "partialR2_A_given_B_C",
@@ -5653,19 +5642,15 @@ def run_checks(BIN, work, threads, verbose):
                 P = np.asarray(perm)
                 yp = fit0 + R[np.ix_(P, P)][iu]
                 nullb[pi, ru, mi] = np.linalg.lstsq(Xrun[ru], yp, rcond=None)[0][mi]
-    def tied_abs(a, obs):
-        av = np.abs(a).copy(); ao = np.abs(np.asarray(obs))
-        tol = 64.0 * np.finfo(np.float32).eps * (1.0 + ao)
-        return np.where(np.abs(av - ao) <= tol, ao, av)
-    run_abs = tied_abs(nullb, bref[None, :, :])
-    run_p_ref = np.mean(run_abs >= np.abs(bref[None, :, :]), axis=0)
+    # Allow only double least-squares roundoff for exact ties.
+    run_abs = np.abs(nullb)
+    run_p_ref = np.mean(run_abs >= np.abs(bref[None, :, :]) - 1e-12, axis=0)
     mean_null = nullb.mean(axis=1); mean_ref = bref.mean(axis=0)
-    mean_abs = tied_abs(mean_null, mean_ref[None, :])
-    mean_p_ref = np.mean(mean_abs >= np.abs(mean_ref[None, :]), axis=0)
+    mean_p_ref = np.mean(np.abs(mean_null) >= np.abs(mean_ref[None, :]) - 1e-12, axis=0)
     con_null = np.einsum("r,prm->pm", cw, nullb)
     con_ref = cw @ bref
-    con_abs = tied_abs(con_null, con_ref[None, :])
-    con_p_ref = np.mean(con_abs >= np.abs(con_ref[None, :]), axis=0)
+    con_abs = np.abs(con_null)
+    con_p_ref = np.mean(con_abs >= np.abs(con_ref[None, :]) - 1e-12, axis=0)
     fam_null = np.maximum(np.max(run_abs, axis=1), con_abs)
 
     def s5j_run(pre, tabfile, env):
@@ -5693,7 +5678,7 @@ def run_checks(BIN, work, threads, verbose):
                            abs(q.get("partial_r", 99) - pref[ru, mi]) < 2e-5 and
                            abs(q.get("p", 99) - run_p_ref[ru, mi]) < 6e-7 and
                            abs(q.get("pfwe", 99) -
-                               np.mean(fam_null[:, mi] >= abs(bref[ru, mi]))) < 6e-7)
+                               np.mean(fam_null[:, mi] >= abs(bref[ru, mi]) - 1e-12)) < 6e-7)
         qm = bykey.get((mn, "MEAN"), {})
         qc = bykey.get((mn, "HappyMinusSad"), {})
         numeric_ok &= (abs(qm.get("beta", 99) - bref[:, mi].mean()) < 2e-5 and
@@ -5704,7 +5689,7 @@ def run_checks(BIN, work, threads, verbose):
                        abs(qc.get("partial_r", 99) - np.dot(cw, pref[:, mi])) < 2e-5 and
                        abs(qc.get("p", 99) - con_p_ref[mi]) < 6e-7 and
                        abs(qc.get("pfwe", 99) -
-                           np.mean(fam_null[:, mi] >= abs(con_ref[mi]))) < 6e-7)
+                           np.mean(fam_null[:, mi] >= abs(con_ref[mi]) - 1e-12)) < 6e-7)
     check("Stage 5 run-resolved joint beta/partial/contrast match NumPy",
           numeric_ok, "rc=%d rows=%d %s" % (jr1, len(jrows1), jo1.strip()[-180:]))
     jsort = lambda rows: sorted(rows, key=lambda x: (str(x["model"]), str(x["summary"])))

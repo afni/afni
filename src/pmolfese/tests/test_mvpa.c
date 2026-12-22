@@ -1087,6 +1087,17 @@ int main( void )
    THD_mvpa_workspace *ws=NULL ;
    THD_foldplan plan,cvplan ; THD_preprocessor *p=NULL ; char err[512] ; int fail=0,method=-1 ;
 
+   /* Keep real zeros and representable subnormals, including negative scores. */
+   {
+      double tiny=nextafterf(0.0f,1.0f) ;
+      CHECK(THD_mvpa_score_float(0.0)==0.0f &&
+            THD_mvpa_score_float(tiny)==tiny && THD_mvpa_score_float(-tiny)==-tiny &&
+            THD_mvpa_score_float(FLT_MAX)==FLT_MAX,"representable float scores") ;
+      CHECK(isnan(THD_mvpa_score_float(tiny/4)) && isnan(THD_mvpa_score_float(-tiny/4)) &&
+            isnan(THD_mvpa_score_float(2.0*FLT_MAX)) && isnan(THD_mvpa_score_float(NAN)),
+            "unavailable float scores") ;
+   }
+
    fixed_plan(&plan,4,tr2,2,te2,2,sf2) ;
    CHECK(THD_preprocess_fold(&plan,0,THD_PREP_FEATURE_ZSCORE,zmat,3,NULL,
                              train_out,test_out,&p,err,sizeof(err)),err) ;

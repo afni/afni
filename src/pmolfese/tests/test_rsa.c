@@ -550,6 +550,36 @@ static int temporal_inference_test(void)
    return fail;
 }
 
+/* Two observations per rank give exact centered midranks. Compare selected
+   rotations at story length, including zero lag and a wrapped endpoint. */
+static int spearman_lag_precision_test(void)
+{
+   enum { NT=1310 };
+   float x[2*NT],prep[2*NT],norm[2],tab[NT];
+   unsigned char need[NT]={0};
+   int i,lag,fail=0;
+   THD_simmat *sm;
+   for(i=0;i<NT;i++){
+     x[i]=(float)(i/2);
+     x[NT+i]=(float)(((i+37)%NT)/2);
+   }
+   need[0]=need[1]=need[NT-1]=1;
+   sm=THD_simmat_from_features(2,NT,x,SIM_SPEARMAN);
+   if(!sm || THD_simmat_lag_table(2,NT,x,SIM_SPEARMAN,need,tab,prep,norm))
+     fail=1;
+   else for(lag=0;lag<NT;lag++)if(need[lag]){
+     double xy=0,xx=0;
+     for(i=0;i<NT;i++){
+       double a=x[i]-(NT/2-1)*0.5,b=x[NT+(i+lag)%NT]-(NT/2-1)*0.5;
+       xy+=a*b;xx+=a*a;
+     }
+     if(tab[lag]!=(float)(xy/xx) || (lag==0 && tab[lag]!=sm->mat[1]))fail=1;
+   }
+   THD_simmat_free(sm);
+   if(fail)fprintf(stderr,"FAIL Spearman lag precision with tied ranks\n");
+   return fail;
+}
+
 /* Compare ordinary and every circular-lag entry to a double reference using
    the actual float inputs. Scales span float underflow/overflow in products;
    offset series exercise loss of precision before final float storage. */
@@ -758,6 +788,27 @@ static int design_identifiability_test(void)
    if(!THD_rdm_regress(neural,2,models,0,NULL,CMP_PEARSON,NULL,ws,beta,partial,p,NULL) ||
       !isnan(beta[0]) || p[0]!=1)fail=1;
    if(!THD_rdm_regress(neural,1,models,1,models+1,CMP_PEARSON,NULL,ws,beta,partial,p,NULL))fail=1;
+   /* A degenerate response must not bypass the rank check, including when
+      a nuisance column duplicates a predictor or the signed null is used. */
+   {
+     int metric,identity[20];
+     signed char signs[20];
+     float zero[190]={0},nulls[2];
+     PERM_set ps={0};
+     for(i=0;i<20;i++){identity[i]=i;signs[i]=1;}
+     ps.nperm=1;ps.nobs=20;ps.perm=identity;ps.sign=signs;
+     THD_tri_to_simmat(20,zero,neural);
+     for(metric=CMP_SPEARMAN;metric<=CMP_PEARSON;metric++){
+       nulls[0]=nulls[1]=9;
+       if(!THD_rdm_regress(neural,2,models,0,NULL,metric,&ps,ws,beta,partial,p,nulls) ||
+          !isnan(beta[0]) || !isnan(partial[1]) || p[0]!=1 || p[1]!=1 ||
+          nulls[0]!=0 || nulls[1]!=0)fail=1;
+       if(!THD_rdm_regress_signed(neural,1,models,1,models,metric,NULL,ws,beta,partial,p,NULL))fail=1;
+       if(THD_rdm_regress(neural,1,models,0,NULL,metric,NULL,ws,beta,partial,p,NULL) ||
+          beta[0]!=0 || partial[0]!=0 || p[0]!=1)fail=1;
+     }
+     THD_tri_to_simmat(20,y,neural);
+   }
    {
      int index[20],seen[20]; float by[190],bx[2][190],*cols[2]={bx[0],bx[1]};
      float coef[2],bounds[4],*lo[2]={bounds,bounds+1},*hi[2]={bounds+2,bounds+3};
@@ -774,6 +825,56 @@ static int design_identifiability_test(void)
       !isfinite(beta[0]) || !isfinite(beta[1]))fail=1;
    THD_simmat_free(models[0]);THD_simmat_free(models[1]);THD_simmat_free(neural);THD_rdm_ws_free(ws);
    if(fail)fprintf(stderr,"FAIL complete-design identifiability\n");return fail;
+}
+
+/* A, B and C are orthogonal, centered dyad vectors of equal length.
+   For y=A+.002 B, swapping 0/1 negates the B residual (a genuine tie).
+   Swapping 2/4 moves it off all three predictors, giving zero unique B.
+   Test both local counts and the magnitudes passed on to spatial FWE. */
+static int weak_commonality_test(void)
+{
+   enum { N=5, M=10, NP=3 };
+   float a[M]={1,0,0,0,0,0,0,0,0,-1},b[M]={0,1,0,0,-1},c[M]={0,0,1,0,0,-1};
+   float y[2*M],out[THD_NCOMMON3],p[THD_NCOMMON3],nulls[NP*THD_NCOMMON3];
+   int perm[NP*N]={0,1,2,3,4, 1,0,2,3,4, 0,1,4,3,2};
+   signed char signs[NP*N];
+   int i,mode,rc,fail=0;
+   PERM_set ps={0};
+   THD_simmat *A=THD_simmat_new(N),*B=THD_simmat_new(N),*C=THD_simmat_new(N),*Y=THD_simmat_new(N);
+   THD_rdm_ws *ws=THD_rdm_ws_new(N,3);
+   memset(signs,1,sizeof(signs));
+   ps.nobs=N;ps.nperm=NP;ps.perm=perm;ps.sign=signs;
+   for(i=0;i<M;i++)y[M+i]=y[i]=a[i]+.002f*b[i];
+   THD_tri_to_simmat(N,a,A);THD_tri_to_simmat(N,b,B);
+   THD_tri_to_simmat(N,c,C);THD_tri_to_simmat(N,y,Y);
+   for(mode=0;mode<3;mode++){
+     if(mode==0)rc=THD_commonality3(Y,A,B,C,CMP_PEARSON,&ps,ws,out,p,NULL,nulls);
+     else if(mode==1)rc=THD_classic_commonality3(2,N,y,A,B,C,CMP_PEARSON,&ps,ws,out,p,NULL,nulls,NULL);
+     else rc=THD_classic_commonality(2,N,y,A,B,CMP_PEARSON,&ps,ws,out,p,NULL,nulls,NULL);
+     if(rc || fabs(out[1]-4.e-6/(1+4.e-6))>1.e-11 || p[1]!=2.0f/3 ||
+        nulls[NP]!=out[1] || nulls[NP+1]!=out[1] || nulls[NP+2]>1.e-12){
+       fprintf(stderr,"FAIL weak commonality mode %d, p=%g\n",mode,p[1]);fail=1;
+     }
+   }
+   /* The same symmetry for a small regression coefficient. Run two
+      has no B component, so both the mean and difference keep the tie. */
+   {
+     THD_simmat *runs[2]={Y,A};
+     THD_rsa_run_model models[2]={{A,NULL},{B,NULL}};
+     float w[2]={1,-1},r[4],pr[4],rp[4],rz[4],rn[4*NP];
+     float mb[2],mp[2],mr[2],mz[2],mn[2*NP],cb[2],cp[2],cr[2],cz[2],cn[2*NP];
+     for(i=0;i<M;i++)y[i]=a[i]+2.e-6f*b[i];
+     THD_tri_to_simmat(N,y,Y);
+     rc=THD_rsa_runresolved_regress(runs,2,models,2,CMP_PEARSON,&ps,ws,
+          1,w,r,pr,rp,rz,mb,mr,mp,mz,cb,cr,cp,cz,rn,mn,cn);
+     if(rc || fabs(r[2]-2.e-6)>1.e-11 || rp[2]!=2.0f/3 || mp[1]!=2.0f/3 ||
+        cp[1]!=2.0f/3 || rn[2*NP+2]>1.e-12 || mn[NP+2]>1.e-12 || cn[NP+2]>1.e-12){
+       fprintf(stderr,"FAIL weak joint regression permutation counts\n");fail=1;
+     }
+   }
+   THD_simmat_free(A);THD_simmat_free(B);THD_simmat_free(C);THD_simmat_free(Y);
+   THD_rdm_ws_free(ws);
+   return fail;
 }
 
 /* Identity-only sets must give p=1 and store the observed statistic in every
@@ -926,12 +1027,12 @@ static int commonality_rank_test(void)
 int main( void )
 {
    int fail=condition_rdm_test()+second_order_test()+masked_rdm_test()+noise_failure_test()
-           +pearson_tie_precision_test()+pearson_lag_precision_test()
+           +pearson_tie_precision_test()+pearson_lag_precision_test()+spearman_lag_precision_test()
            +participant_outcome_test()+fitted_workflow_test()
            +resample_workflow_test()+bootstrap_workflow_test()+runresolved_test()
            +phase_surrogate_test()+temporal_inference_test()
            +feature_precision_test()+fit_scale_test()+measurement_grid_test()+commonality_rank_test()
-           +numerical_edges_test()+design_identifiability_test()
+           +numerical_edges_test()+design_identifiability_test()+weak_commonality_test()
            +identity_roundoff_test()+fit_collinear_weights_test()+runcontrast_precision_test() ;
    if( fail ) return 1 ;
    puts("PASS thd_rsa geometry, fitted CV, grouped resampling, bootstrap, run-resolved and temporal inference") ;

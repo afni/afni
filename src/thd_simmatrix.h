@@ -98,7 +98,8 @@ extern int THD_simmat_fill_from_features( THD_simmat *sm, int nfeat, float *F,
     Pearson and cosine reuse double means/norms for each pair's lags, rounding
     only final correlations to float; Euclidean accumulates squared differences
     in double and stores their square root. These metrics do not use prep/norm.
-    Spearman ranks and centers each series once in prep/norm.
+    Spearman stores average ranks in prep and uses the Pearson calculation.
+    Keep passing norm for compatibility. Its contents are unused.
     Returns 0 on success. */
 extern int THD_simmat_lag_table( int nit, int nfeat, float *F, int metric,
                                  unsigned char *need, float *table,

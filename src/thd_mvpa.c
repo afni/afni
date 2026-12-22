@@ -2410,6 +2410,14 @@ static double mvpa_constant_prediction_correlation(
    return varying_truth?0.0:NAN;
 }
 
+float THD_mvpa_score_float(double value)
+{
+   float stored;
+   if(!isfinite(value) || fabs(value)>FLT_MAX)return NAN;
+   stored=(float)value;
+   return (value!=0.0 && stored==0.0f) ? NAN : stored;
+}
+
 int THD_mvpa_run_ridge_permutations(THD_mvpa_ridge_workspace *w,
  const float *x,int p,const float *y,int q,const int *group,double lambda,
  const PERM_set *pset,int shuffle_predictors,int metric,int aggregate,
@@ -2453,7 +2461,7 @@ int THD_mvpa_run_ridge_permutations(THD_mvpa_ridge_workspace *w,
          }
          if(nvalid && (!isfinite(sum/nvalid) || fabs(sum/nvalid)>FLT_MAX))
             return pp_error(err,nerr,"continuous permutation score exceeds float range");
-         null_score[(size_t)ip*nout+o]=nvalid?(float)(sum/nvalid):NAN;
+         null_score[(size_t)ip*nout+o]=nvalid?THD_mvpa_score_float(sum/nvalid):NAN;
       }
    }
    if(!THD_mvpa_run_ridge_cv(w,x,p,y,q,group,lambda,why,sizeof(why)))

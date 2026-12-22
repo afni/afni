@@ -151,6 +151,10 @@ typedef struct {
    double pearson , spearman , cv_r2 , mae , rmse ;
 } THD_mvpa_continuous_score ;
 
+/* Return NaN for an unavailable map or permutation score, including a
+   finite nonzero value that would round to zero in float storage. */
+extern float THD_mvpa_score_float(double value);
+
 /* Descriptive comparison of saved held-out predictions. Keys are exact text:
    (unit_type, unit, response, sample), unique within each input. All strings
    must be non-NULL and remain alive through result use. Row order may differ;
@@ -369,8 +373,9 @@ extern int THD_mvpa_ridge_enable_patterns(THD_mvpa_ridge_workspace *w,char *err,
    folds fixed and refitting preprocessing, tuning, and models for each slot.
    permuted needs nsample*(shuffle_predictors?p:q) floats. null_score is
    [permutation][aggregate?1:q] in original metric units; undefined scores are
-   NAN, except constant predictions against varying tested truth have zero
-   Pearson/Spearman inference scores in ALL slots, including identity.
+   NAN, as are nonzero scores that underflow to zero. Constant predictions
+   against varying tested truth have zero Pearson/Spearman inference scores
+   in ALL slots, including identity.
    Descriptive scores retain NaN. Aggregate is the mean over defined response
    scores, including these zeros; constant truth remains excluded in encoding.
    Slot zero must be identity. Observed predictions/tuning are restored. */
