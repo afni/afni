@@ -133,9 +133,9 @@ PROGS_2  = 3dTshift 3dDetrend 1dfft 1dcat 3drename 1dnorm afni_vcheck 3ddot   \
            3dEntropy 3ddelay 3dRowFillin 1dgrayplot 3dToutcount 1dsum         \
            3dExtrema qhull strblast 3dConvolve 3dZcutup 3dZcat 3dTqual        \
            3dGetrow 3dTcorrelate 3dcopy Vecwarp 3dCM fdrval                   \
-           3dAFNItoANALYZE 3dAFNItoNIFTI 3dNIFTItoInfinityAndBeyond                   \
-           3dAutoTcorrelate 3dFDR rtfeedme 3dAutomask 3dBrickStat             \
-           3dThreetoRGB 3dresample 3dAutobox 3dLRflip                         \
+           3dAFNItoANALYZE 3dAFNItoNIFTI 3dCIFTI                              \
+           3dNIFTItoInfinityAndBeyond 3dAutoTcorrelate 3dFDR rtfeedme         \
+           3dAutomask 3dBrickStat 3dThreetoRGB 3dresample 3dAutobox 3dLRflip  \
            dicom_hdr 3dDespike dicom_to_raw file_tool rotcom 1ddot 1dsvd 2dcat
 
 PROGS_3  = 3dAnhist 3dAFNIto3D 3dWarp nicat                                   \
@@ -195,7 +195,8 @@ PROGRAMS_NOPLUG =                                                             \
         3dUndump cat_matvec 3dOverlap 3dClipLevel 3dZregrid 3dEntropy         \
         3dRowFillin 1dgrayplot 3dToutcount 1dsum 3dExtrema strblast           \
         3dConvolve 3dZcutup 3dZcat 3dTqual 3dTcorrelate Vecwarp               \
-        3dAFNItoANALYZE 3dAFNItoNIFTI 3dNIFTItoInfinityAndBeyond 3dAutoTcorrelate 3dFDR 3dAutomask       \
+        3dAFNItoANALYZE 3dAFNItoNIFTI 3dCIFTI                                 \
+        3dNIFTItoInfinityAndBeyond 3dAutoTcorrelate 3dFDR 3dAutomask          \
         3dThreetoRGB 3dresample 3dAutobox 3dLRflip dicom_hdr 3dDespike        \
         dicom_to_raw file_tool rotcom 3dWarp nicat 3dSpatNorm 3dWarpDrive     \
         3dretroicor 3dTnorm 3dAFNItoRaw DTIStudioFibertoSegments im2niml      \
@@ -236,7 +237,8 @@ PROGRAMS_EXE =                                                                \
         cat_matvec 3dOverlap 3dClipLevel 3dZregrid 3dEntropy 3ddelay          \
         3dRowFillin 1dgrayplot 3dToutcount 1dsum 3dExtrema qhull.exe strblast \
         3dConvolve 3dZcutup 3dZcat 3dTqual 3dTcorrelate 3dcopy Vecwarp        \
-        3dAFNItoNIFTI 3dNIFTItoInfinityAndBeyond 3dAFNItoANALYZE 1dsvd 3dAutoTcorrelate 3dFDR 3dAutomask \
+        3dAFNItoNIFTI 3dCIFTI 3dNIFTItoInfinityAndBeyond                      \
+        3dAFNItoANALYZE 1dsvd 3dAutoTcorrelate 3dFDR 3dAutomask               \
         3dThreetoRGB 3dAutobox 3dLRflip dicom_hdr 3dDespike nicat             \
         dicom_to_raw rotcom 3dWarp 3dWarpDrive file_tool 3dresample           \
         serial_helper im2niml 3dUpsample nifti_tool 3dAFNItoRaw               \
@@ -3810,6 +3812,15 @@ galler:galler.o
 	$(RM) $@
 	$(CC) -o 3dAFNItoNIFTI 3dAFNItoNIFTI.o nifti2_io.o znzlib.o $(LFLAGS) $(LLIBS)
 
+thd_cifti.o: thd_cifti.c thd_cifti.h mrilib.h 3ddata.h niml.h debugtrace.h \
+        nifti/nifti2/nifti2_io.h nifti/znzlib/znzlib.h
+	$(CC) -c $(INFLAGS) thd_cifti.c
+
+# libmri includes the bundled GIFTI implementation via gifti_choice.o.
+3dCIFTI: 3dCIFTI.c thd_cifti.o thd_cifti.h mrilib.h debugtrace.h AFNI_version.h \
+        gifti/gifti_io.h nifti/nifti2/nifti2_io.h $(LIBMRI_OBJ)
+	$(CC) -o $@ $(INFLAGS) -Igifti 3dCIFTI.c thd_cifti.o $(LFLAGS) $(LLIBS)
+
 3dNIFTItoInfinityAndBeyond:3dNIFTItoInfinityAndBeyond.o nifti2_io.o znzlib.o
 	$(CC) -o $@ $^ $(LFLAGS) $(LLIBS)
 
@@ -3878,7 +3889,8 @@ gifti_tool:nifti2_io.o znzlib.o
 		gifti/gifti_tool.c gifti/gifti_io.c gifti/gifti_xml.c 	\
 		nifti2_io.o znzlib.o $(LGIFTI) $(LZLIB) -lm
 
-gifti_choice.o:gifti_choice.c thd_gifti.c suma_gifti.c
+gifti_choice.o:gifti_choice.c thd_gifti.c suma_gifti.c \
+        gifti/gifti_io.c gifti/gifti_io.h gifti/gifti_xml.c gifti/gifti_xml.h
 	$(RM) $@
 	$(CC) -c gifti_choice.c -Igifti $(INFLAGS)
 

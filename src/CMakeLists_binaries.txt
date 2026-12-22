@@ -220,6 +220,10 @@ foreach(
   target_link_libraries(${target} PRIVATE AFNI::mri NIFTI::nifti2 m)
 endforeach(target)
 
+find_package(EXPAT REQUIRED)
+add_afni_executable(3dCIFTI 3dCIFTI.c thd_cifti.c thd_cifti.h)
+target_link_libraries(3dCIFTI PRIVATE AFNI::mri NIFTI::nifti2 GIFTI::giftiio EXPAT::EXPAT m)
+
 # OMP targets with mri and either nifti2 or nifticdf
 foreach(target
 	3dAllineate

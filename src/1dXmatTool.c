@@ -27,7 +27,7 @@
 /* Print the public CLI contract, including indexing and downstream examples. */
 static void usage(void)
 {
-   puts(
+   fprintf(stdout, "%s\n",
 "1dXmatTool: manipulate AFNI X.xmat.1D design matrices\n"
 "\n"
 "Split a multi-run 3dDeconvolve design into run-local matrices:\n"
@@ -519,7 +519,7 @@ static void xt_support_report(const THD_xmat *a,const THD_xmat *u,
       printf("# IMSupport Column=%d Run=%d RetainedSupportRows=%d FullSupportRows=%d SupportFraction=",
              c,owner<0?-1:owner+1,kept,known?full:-1);
       if(known && full)printf("%.9g PeakFraction=%.9g\n",fraction,ratio);
-      else puts("unknown PeakFraction=unknown");
+      else fprintf(stdout, "unknown PeakFraction=unknown\n");
       if(o->warn_support_set && known && full && fraction<o->warn_support_frac)
          fprintf(stderr,"# WARNING: IM column %d (%s), run %d: support fraction %.6g, peak fraction %.6g (support threshold %.6g).\n",
                  c,a->collab[c],owner<0?-1:owner+1,fraction,ratio,o->warn_support_frac);
@@ -551,7 +551,8 @@ static void xt_support_report(const THD_xmat *a,const THD_xmat *u,
          if(known)fprintf(json,"%d",original);else fputs("null",json);
          fprintf(json,", \"unassigned_columns\": %s}",ambiguous?"true":"false");}
    }
-   if(unequal)puts("# IMCounts: original counts differ across runs; unequal trial counts can be intentional.");
+   if(unequal)
+      fprintf(stdout, "# IMCounts: original counts differ across runs; unequal trial counts can be intentional.\n");
    if(json)fputs("],\n",json);
 }
 
@@ -593,21 +594,27 @@ static int xt_report(const THD_xmat *a,const THD_xmat *u,const XT_options *o,dou
               !input_timeline?"input":"uncensored reference",
               inferred?"-force_inferred_metadata uses reader defaults for diagnostics only; run/censor assignments may be wrong.":
                        "timeline-dependent diagnostics unavailable. Use -force_inferred_metadata only to inspect reader assumptions.");
-      if(inferred)puts("# INFERRED METADATA: missing RunStart assumes one run; missing GoodList assumes consecutive rows; missing NRowFull assumes the stored row count.");
+      if(inferred)
+         fprintf(stdout, "# INFERRED METADATA: missing RunStart assumes one run; "
+                         "missing GoodList assumes consecutive rows; missing NRowFull "
+                         "assumes the stored row count.\n");
    }
    if(json)fprintf(json,"  \"timeline_metadata_explicit\": %s, \"forced_inferred_metadata\": %s,\n",
                    explicit_timeline?"true":"false",inferred?"true":"false");
    if(reference_ok && (explicit_timeline || inferred))xt_support_report(a,u,o,zero_tol,json);
    else{
-      puts("# IMSupport/IMCounts unavailable: explicit timeline metadata and a matching reference (if supplied) are required.");
+      fprintf(stdout, "# IMSupport/IMCounts unavailable: explicit timeline metadata "
+                      "and a matching reference (if supplied) are required.\n");
       if(json)fputs("  \"im_support\": null, \"im_counts\": null,\n",json);
    }
    if(!input_timeline){
       failed=1;
-      puts("# RunIssue: run extraction requires explicit RunStart, NRowFull and GoodList; force does not waive this requirement.");
+      fprintf(stdout, "# RunIssue: run extraction requires explicit RunStart, NRowFull "
+                      "and GoodList; force does not waive this requirement.\n");
    }
    if(json)fputs("  \"runs\": [\n",json);
-   puts("# Columns: Run Start Length NKept NColumns Rank ResidualDF Condition ZeroColumns DuplicatePairs Valid");
+   fprintf(stdout, "# Columns: Run Start Length NKept NColumns Rank ResidualDF "
+                   "Condition ZeroColumns DuplicatePairs Valid\n");
    for(run=0;(input_timeline || inferred) && run<a->nrun;run++){
       THD_xmat_run_map *map=NULL;THD_xmat *x=THD_xmat_extract_run_censored(a,u,run,zero_tol,o->drop_censored,&map,err,sizeof(err));
       THD_xmat_diagnostic rd={0};int nr=0,nc=-1,r,diagnosed=0;ok=x!=NULL;
@@ -653,8 +660,8 @@ static int xt_compare(const THD_xmat *a,const XT_options *o)
    v=THD_xmat_attr(a,"ColumnGroups");if(v)ga=NI_decode_int_list((char *)v,",");
    v=THD_xmat_attr(b,"ColumnGroups");if(v)gb=NI_decode_int_list((char *)v,",");
    if((ga==NULL)!=(gb==NULL))groups=0;
-   puts("# Match columns by label and rows by full-timeline GoodList index.");
-   puts("# Columns: Column OtherColumn CommonRows ChangedValues MaxAbsDifference");
+   fprintf(stdout, "# Match columns by label and rows by full-timeline GoodList index.\n"
+                   "# Columns: Column OtherColumn CommonRows ChangedValues MaxAbsDifference\n");
    for(c=0;c<a->ncol;c++){
       int diff=0,common=0,sa,sb;double md=0;
       for(j=0;j<b->ncol;j++)if(!strcmp(a->collab[c],b->collab[j]))break;
