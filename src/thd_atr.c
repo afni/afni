@@ -152,12 +152,21 @@ ENTRY("THD_read_all_atr") ;
 
    do{
       char aname[THD_MAX_NAME] , atypestr[THD_MAX_NAME] ;
+      char afmt[64] ;                               /* 22 Dec 2026 [security] */
       int  atype , acount ;
 
       atypestr[0] = aname[0] = '\0' ; acount = 0 ;
 
-      code = fscanf( header_file ,
-                     " type = %s name = %s count = %d" ,
+      /* 22 Dec 2026 [security]: bound the %s field widths to the size of the
+         destination stack buffers.  Without a width limit, a type/name token
+         longer than THD_MAX_NAME bytes in a crafted .HEAD file overflows
+         atypestr[]/aname[] -- a stack buffer overflow reachable by opening
+         any AFNI-format dataset.  Cf. the already-bounded %255s read of the
+         float values below. */
+      snprintf( afmt , sizeof(afmt) , " type = %%%ds name = %%%ds count = %%d" ,
+                THD_MAX_NAME-1 , THD_MAX_NAME-1 ) ;
+
+      code = fscanf( header_file , afmt ,
                      atypestr , aname , &acount ) ;
 
       if( code == 3 && acount == 0 ) continue ;  /* 24 Nov 2009 */
